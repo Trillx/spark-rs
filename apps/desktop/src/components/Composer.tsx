@@ -477,6 +477,7 @@ export default function Composer({
             onMention={setMention}
             onKey={onBodyKey}
             onError={onError}
+            onAi={ai && ((edit, range) => ai.run({ ...edit, range }))}
           />
         </div>
         {mentionAnchor && (

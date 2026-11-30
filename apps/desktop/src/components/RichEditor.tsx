@@ -49,6 +49,8 @@ import { TERMINAL_FONT, TERMINAL_FONT_FACE, contrast, useTerminalPrefs } from ".
 import { useDarkTheme, useTerminalTheme } from "../lib/theme";
 import { tipAttrs, type Tip } from "../lib/tooltip";
 import { forwardWheelZoom } from "../lib/wheelZoom";
+import { AiEditPanel, type AiEdit } from "./AiMenu";
+import AiMark from "./AiMark";
 
 // The body is HTML anyone may have pasted from anywhere, so like a
 // signature it's edited in a frame sandboxed without `allow-scripts`, under
@@ -92,7 +94,7 @@ export interface RichEditorHandle {
 }
 
 type Block = "div" | "h1" | "h2";
-type Panel = "link" | "color" | "highlight" | "heading" | "font" | "size";
+type Panel = "ai" | "link" | "color" | "highlight" | "heading" | "font" | "size";
 
 interface Bar {
   /** The selection's middle, and its top and bottom, in window px. */
@@ -103,6 +105,8 @@ interface Bar {
   block: string;
   /** The link the selection is in, if any. */
   href: string | null;
+  /** There's text selected, not just a caret (a link's bar) or a picture. */
+  text: boolean;
 }
 
 /**
@@ -130,9 +134,24 @@ const RichEditor = forwardRef<
     /** Keys, first: true takes the key (the mention list's arrows and Enter). */
     onKey?: (e: KeyboardEvent) => boolean;
     onError?: (text: string) => void;
+    /** +AI on the bar: changes the selected text, given as offsets in the body's text. */
+    onAi?: (edit: AiEdit, range: [number, number]) => void;
   }
 >(function RichEditor(
-  { html, onChange, placeholder = "", readOnly = false, minHeight = 0, autoFocus, scroller, imageSize, onMention, onKey, onError },
+  {
+    html,
+    onChange,
+    placeholder = "",
+    readOnly = false,
+    minHeight = 0,
+    autoFocus,
+    scroller,
+    imageSize,
+    onMention,
+    onKey,
+    onError,
+    onAi,
+  },
   handle,
 ) {
   const frameRef = useRef<HTMLIFrameElement>(null);
@@ -142,8 +161,8 @@ const RichEditor = forwardRef<
   const { accent } = useTerminalPrefs();
   /** What the editor holds: the HTML it was given, then what's typed. */
   const held = useRef<string | null>(null);
-  const latest = useRef({ html, onChange, onMention, onKey, onError, readOnly, imageSize, scroller, placeholder });
-  latest.current = { html, onChange, onMention, onKey, onError, readOnly, imageSize, scroller, placeholder };
+  const latest = useRef({ html, onChange, onMention, onKey, onError, onAi, readOnly, imageSize, scroller, placeholder });
+  latest.current = { html, onChange, onMention, onKey, onError, onAi, readOnly, imageSize, scroller, placeholder };
   const [wired, setWired] = useState<HTMLElement | null>(null);
   const mention = useRef<{ node: Text; start: number; caret: number } | null>(null);
   const [bar, setBar] = useState<Bar | null>(null);
@@ -263,6 +282,7 @@ const RichEditor = forwardRef<
       active,
       block: d.queryCommandValue("formatBlock").toLowerCase(),
       href: element?.closest("a")?.getAttribute("href") ?? null,
+      text: !range.collapsed && !!range.toString().trim(),
     });
   }
 
@@ -400,6 +420,17 @@ const RichEditor = forwardRef<
     } else {
       run("createLink", url);
     }
+  }
+
+  /** Hands the text selected when +AI was opened to AI, which then has the body. */
+  function aiEdit(edit: AiEdit) {
+    const r = root();
+    const range = saved.current;
+    closePanel();
+    if (!r || !range || range.collapsed || !range.toString().trim()) return;
+    const start = textOffset(r, range.startContainer, range.startOffset);
+    const end = textOffset(r, range.endContainer, range.endOffset);
+    if (end > start) latest.current.onAi?.(edit, [start, end]);
   }
 
   function unlink() {
@@ -924,6 +955,7 @@ const RichEditor = forwardRef<
           }}
           link={link}
           unlink={unlink}
+          aiEdit={onAi && aiEdit}
         />
       )}
     </>
@@ -989,6 +1021,7 @@ function FormatBar({
   fontSize,
   link,
   unlink,
+  aiEdit,
 }: {
   bar: Bar;
   panel: Panel | null;
@@ -1003,6 +1036,8 @@ function FormatBar({
   fontSize: (px: number) => void;
   link: (url: string) => void;
   unlink: () => void;
+  /** Offers +AI over selected text; without it, no +AI. */
+  aiEdit?: (edit: AiEdit) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [style, setStyle] = useState<{ left: number; top: number }>({ left: -9999, top: -9999 });
@@ -1043,6 +1078,26 @@ function FormatBar({
       className="fixed z-[2010] flex items-center gap-px rounded-lg border border-hairline bg-popover p-1 shadow-popup"
       style={style}
     >
+      {aiEdit && bar.text && (
+        <>
+          <Anchor open={panel === "ai"} panel={<AiEditPanel onRun={aiEdit} />}>
+            <button
+              {...tipAttrs("Edit with +AI")}
+              aria-label="Edit with +AI"
+              aria-haspopup="dialog"
+              aria-expanded={panel === "ai"}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => onPanel("ai")}
+              className={`flex h-7 shrink-0 items-center rounded-md px-1.5 ${
+                panel === "ai" ? "bg-primary/10" : "hover:bg-base-content/10"
+              }`}
+            >
+              <AiMark className="text-xs" />
+            </button>
+          </Anchor>
+          <Divider />
+        </>
+      )}
       {button("bold", { label: "Bold", keys: `${MOD}B` }, Bold, () => run("bold"))}
       {button("italic", { label: "Italic", keys: `${MOD}I` }, Italic, () => run("italic"))}
       {button("underline", { label: "Underline", keys: `${MOD}U` }, Underline, () => run("underline"))}
@@ -1149,12 +1204,30 @@ function Divider() {
   return <span role="separator" className="mx-0.5 h-5 w-px shrink-0 bg-hairline" />;
 }
 
-/** A bar button with its panel under it. */
+/** A bar button with its panel under it, or over it where there's no room below, kept in the window. */
 function Anchor({ open, panel, children }: { open: boolean; panel: ReactNode; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  // Every render: the bar settles where it goes after its panel is open.
+  useLayoutEffect(() => {
+    const box = ref.current;
+    const anchor = box?.parentElement?.getBoundingClientRect();
+    if (!box || !anchor) return;
+    const { offsetWidth: width, offsetHeight: height } = box;
+    const centered = anchor.left + anchor.width / 2 - width / 2;
+    const left = Math.max(8, Math.min(centered, window.innerWidth - width - 8));
+    const up = anchor.bottom + 8 + height > window.innerHeight - 8 && anchor.top - 8 - height >= 8;
+    box.style.left = `${left - anchor.left}px`;
+    box.style.top = up ? "" : `${anchor.height + 8}px`;
+    box.style.bottom = up ? `${anchor.height + 8}px` : "";
+  });
   return (
     <div className="relative">
       {children}
-      {open && <div className="absolute left-1/2 top-full z-10 mt-2 -translate-x-1/2">{panel}</div>}
+      {open && (
+        <div ref={ref} className="absolute z-10">
+          {panel}
+        </div>
+      )}
     </div>
   );
 }

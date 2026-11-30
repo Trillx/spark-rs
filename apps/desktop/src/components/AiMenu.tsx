@@ -15,21 +15,23 @@ import {
   UserPlus,
   type LucideIcon,
 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useRef, useState, type RefObject } from "react";
 import { QUICK_REPLIES, type QuickReply, type Rewrite } from "../ai";
 import { tipAttrs } from "../lib/tooltip";
 import AiMark from "./AiMark";
 import { MenuItem, Popover } from "./Dropdown";
 
+/** A change to text that's there: one of the menu's, or put in the user's own words. */
+export type AiEdit = { type: "rewrite"; how: Rewrite } | { type: "refine"; instructions: string };
+
 /**
- * What the composer's +AI menu asks for. Edits apply to `range` of the body:
+ * What the composer's +AI asks for. Edits apply to `range` of the body:
  * the selected text, or all of it.
  */
 export type AiRequest =
   | { type: "write"; instructions: string }
   | { type: "quickReply"; reply: QuickReply }
-  | { type: "rewrite"; how: Rewrite; range: [number, number] }
-  | { type: "refine"; instructions: string; range: [number, number] };
+  | (AiEdit & { range: [number, number] });
 
 const EDITS: { key: Rewrite; label: string; Icon: LucideIcon }[] = [
   { key: "rephrase", label: "Rephrase", Icon: RefreshCw },
@@ -130,41 +132,19 @@ export default function AiMenu({
               </span>
               {selection && <span className="ml-auto text-xs text-text-2">Selected text</span>}
             </div>
-            <form
-              className="flex items-center gap-1 rounded-xl border border-hairline bg-base-100 py-1 pl-2.5 pr-1 focus-within:border-primary"
-              onSubmit={(e) => {
-                e.preventDefault();
-                const instructions = prompt.trim();
-                if (!instructions) return;
-                run(blank ? { type: "write", instructions } : { type: "refine", instructions, range });
-              }}
-            >
-              <input
-                ref={input}
-                autoFocus
-                aria-label={blank ? "What to write" : "How to change it"}
-                className="min-w-0 flex-1 bg-transparent py-1 outline-none placeholder:text-text-3"
-                placeholder={
-                  !blank
-                    ? "How should AI change it?"
-                    : quickReplies
-                      ? "What should the reply say?"
-                      : "Describe the email you want"
-                }
-                value={prompt}
-                onChange={(e) => setPrompt(e.target.value)}
-                // Keeps Ctrl+Enter from sending the email.
-                onKeyDown={(e) => e.stopPropagation()}
-              />
-              <button
-                type="submit"
-                aria-label={blank ? "Write" : "Rewrite"}
-                disabled={!prompt.trim()}
-                className="grid size-7 shrink-0 place-items-center rounded-lg bg-primary text-primary-content disabled:opacity-40"
-              >
-                <ArrowUp size={15} />
-              </button>
-            </form>
+            <PromptForm
+              inputRef={input}
+              label={blank ? "What to write" : "How to change it"}
+              placeholder={
+                !blank ? EDIT_PLACEHOLDER : quickReplies ? "What should the reply say?" : "Describe the email you want"
+              }
+              submitLabel={blank ? "Write" : "Rewrite"}
+              value={prompt}
+              onChange={setPrompt}
+              onSubmit={(instructions) =>
+                run(blank ? { type: "write", instructions } : { type: "refine", instructions, range })
+              }
+            />
             <ul className="menu menu-sm mt-2 w-full gap-0.5 p-0">
               {blank ? (
                 <>
@@ -186,30 +166,103 @@ export default function AiMenu({
                   ))}
                 </>
               ) : (
-                <>
-                  {EDITS.map(({ key, label, Icon }) => (
-                    <MenuItem
-                      key={key}
-                      label={label}
-                      icon={<Icon size={15} />}
-                      onSelect={() => run({ type: "rewrite", how: key, range })}
-                    />
-                  ))}
-                  <li role="none" className="my-0.5 h-px bg-hairline" />
-                  {TONES.map(({ key, label, Icon }) => (
-                    <MenuItem
-                      key={key}
-                      label={label}
-                      icon={<Icon size={15} />}
-                      onSelect={() => run({ type: "rewrite", how: key, range })}
-                    />
-                  ))}
-                </>
+                <EditItems onPick={(how) => run({ type: "rewrite", how, range })} />
               )}
             </ul>
           </>
         );
       }}
     </Popover>
+  );
+}
+
+const EDIT_PLACEHOLDER = "How should AI change it?";
+
+/** The request box: what to write, or how to change the text. */
+function PromptForm({
+  inputRef,
+  label,
+  placeholder,
+  submitLabel,
+  value,
+  onChange,
+  onSubmit,
+}: {
+  inputRef?: RefObject<HTMLInputElement | null>;
+  label: string;
+  placeholder: string;
+  submitLabel: string;
+  value: string;
+  onChange: (value: string) => void;
+  /** The request, trimmed; never empty. */
+  onSubmit: (instructions: string) => void;
+}) {
+  return (
+    <form
+      className="flex items-center gap-1 rounded-xl border border-hairline bg-base-100 py-1 pl-2.5 pr-1 focus-within:border-primary"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const instructions = value.trim();
+        if (instructions) onSubmit(instructions);
+      }}
+    >
+      <input
+        ref={inputRef}
+        autoFocus
+        aria-label={label}
+        className="min-w-0 flex-1 bg-transparent py-1 outline-none placeholder:text-text-3"
+        placeholder={placeholder}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        // Keeps Ctrl+Enter from sending the email.
+        onKeyDown={(e) => e.stopPropagation()}
+      />
+      <button
+        type="submit"
+        aria-label={submitLabel}
+        disabled={!value.trim()}
+        className="grid size-7 shrink-0 place-items-center rounded-lg bg-primary text-primary-content disabled:opacity-40"
+      >
+        <ArrowUp size={15} />
+      </button>
+    </form>
+  );
+}
+
+/** The rewrites and tones, as menu items. */
+function EditItems({ onPick }: { onPick: (how: Rewrite) => void }) {
+  return (
+    <>
+      {EDITS.map(({ key, label, Icon }) => (
+        <MenuItem key={key} label={label} icon={<Icon size={15} />} onSelect={() => onPick(key)} />
+      ))}
+      <li role="none" className="my-0.5 h-px bg-hairline" />
+      {TONES.map(({ key, label, Icon }) => (
+        <MenuItem key={key} label={label} icon={<Icon size={15} />} onSelect={() => onPick(key)} />
+      ))}
+    </>
+  );
+}
+
+/**
+ * +AI over text selected in the body, from the formatting bar: the same
+ * edits as the +AI menu, applied to the selection.
+ */
+export function AiEditPanel({ onRun }: { onRun: (edit: AiEdit) => void }) {
+  const [prompt, setPrompt] = useState("");
+  return (
+    <div role="dialog" aria-label="Edit with AI" className="w-72 rounded-xl border border-hairline bg-popover p-2 shadow-popup">
+      <PromptForm
+        label="How to change it"
+        placeholder={EDIT_PLACEHOLDER}
+        submitLabel="Rewrite"
+        value={prompt}
+        onChange={setPrompt}
+        onSubmit={(instructions) => onRun({ type: "refine", instructions })}
+      />
+      <ul className="menu menu-sm mt-2 w-full gap-0.5 p-0">
+        <EditItems onPick={(how) => onRun({ type: "rewrite", how })} />
+      </ul>
+    </div>
   );
 }
