@@ -1,7 +1,9 @@
 //! Real accounts: the mail engine and one background worker per account.
 //!
 //! A worker loops: send what's due, push local changes once they're past the
-//! undo window, and fetch new mail on Spark's schedule. IMAP inboxes are
+//! undo window, and fetch new mail on Spark's schedule. Mail it sends is
+//! looked for in the Sent folder at once and a few times after, until its
+//! copy is stored, so it shows in its thread. IMAP inboxes are
 //! watched with IDLE, so new mail comes in as it arrives; other inboxes are
 //! checked every 30 seconds (Settings → Inbox → Check for new mail), and
 //! when the window comes to the front. Every
@@ -58,6 +60,17 @@ const IDLE_RETRY: Duration = Duration::from_secs(30);
 const IDLE_RETRY_MAX: Duration = Duration::from_secs(5 * 60);
 /// How long a search waits for a server, as in Spark.
 const SEARCH_WAIT: Duration = Duration::from_secs(60);
+/// When, after mail is sent, the Sent folder is synced to find its copy, so
+/// it shows in its thread at once rather than with the next sweep. The
+/// server may take a moment to file it; once it's stored, the checks stop.
+const SENT_CHECKS: [Duration; 6] = [
+    Duration::ZERO,
+    Duration::from_secs(2),
+    Duration::from_secs(5),
+    Duration::from_secs(10),
+    Duration::from_secs(20),
+    Duration::from_secs(40),
+];
 
 pub struct Live {
     pub engine: Arc<Engine>,
@@ -458,6 +471,7 @@ async fn work(
     let mut schedule = Schedule::default();
     let mut last_sync: Option<i64> = None;
     let mut untold = Untold::default();
+    let mut sent_copies = SentCopies::default();
     loop {
         if !matches!(engine.store().account(account_id), Ok(Some(_))) {
             break;
@@ -482,10 +496,11 @@ async fn work(
                 // Answered once it's gone, not when it was queued (Undo and
                 // Send Later can still take it back), and before the next
                 // one goes.
-                if matches!(outcome.result, Ok(true))
-                    && let Some(original) = outcome.reply_to
-                {
-                    crate::automation::replied(&app, original);
+                if matches!(outcome.result, Ok(true)) {
+                    sent_copies.sent(Instant::now(), outcome.message_id.clone());
+                    if let Some(original) = outcome.reply_to {
+                        crate::automation::replied(&app, original);
+                    }
                 }
                 let event = match outcome.result {
                     Ok(true) => SendEvent {
@@ -534,6 +549,12 @@ async fn work(
         let mut folders: HashSet<i64> = std::mem::take(&mut *asks.folders.lock().unwrap());
         let older_inbox = asks.older_inbox.swap(false, Ordering::Relaxed);
         let older_folders = std::mem::take(&mut *asks.older_folders.lock().unwrap());
+        let stored = |id: &str| engine.has_message_id(account_id, id).unwrap_or(false);
+        if sent_copies.due(Instant::now(), stored)
+            && let Ok(Some(sent)) = engine.sent_folder_id(account_id)
+        {
+            folders.insert(sent);
+        }
         let wanted = Wanted {
             sweep: requested,
             inbox: inbox_asked,
@@ -671,6 +692,47 @@ async fn notice_waking(shared: Arc<Shared>, tick: Duration, wall: impl Fn() -> i
             shared.watcher.restart.notify_one();
             shared.wake.notify_one();
         }
+    }
+}
+
+/// Mail just sent whose copies the worker looks for in the Sent folder
+/// (`SENT_CHECKS`).
+#[derive(Default)]
+struct SentCopies {
+    /// Their Message-IDs, until each is stored.
+    ids: Vec<String>,
+    /// When the last of them went: the checks count from then.
+    since: Option<Instant>,
+    /// Checks made since.
+    checks: usize,
+}
+
+impl SentCopies {
+    /// Mail went at `now`, with `message_id` if it's known; one without is
+    /// looked for once.
+    fn sent(&mut self, now: Instant, message_id: Option<String>) {
+        self.ids.extend(message_id);
+        self.since = Some(now);
+        self.checks = 0;
+    }
+
+    /// Whether to sync the Sent folder now. `stored`: whether an email
+    /// with that Message-ID is in the store.
+    fn due(&mut self, now: Instant, stored: impl Fn(&str) -> bool) -> bool {
+        let Some(since) = self.since else {
+            return false;
+        };
+        self.ids.retain(|id| !stored(id));
+        let after = SENT_CHECKS.get(self.checks);
+        let Some(after) = after.filter(|_| self.checks == 0 || !self.ids.is_empty()) else {
+            *self = Self::default();
+            return false;
+        };
+        if now - since < *after {
+            return false;
+        }
+        self.checks += 1;
+        true
     }
 }
 
@@ -944,6 +1006,57 @@ mod tests {
     use std::sync::atomic::AtomicI64;
 
     use super::*;
+
+    #[test]
+    fn sent_copy_is_looked_for_at_once_then_less_often_till_stored() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut copies = SentCopies::default();
+        assert!(!copies.due(at(0), |_| false), "nothing sent");
+        copies.sent(at(0), Some("<a@x>".into()));
+        assert!(copies.due(at(0), |_| false), "at once");
+        assert!(!copies.due(at(1_000), |_| false));
+        assert!(copies.due(at(2_000), |_| false), "not filed yet: again");
+        assert!(!copies.due(at(4_000), |_| false));
+        // Stored by the round that just ran: no more checks.
+        assert!(!copies.due(at(5_000), |id| id == "<a@x>"));
+        assert!(!copies.due(at(60_000), |_| false));
+    }
+
+    #[test]
+    fn sent_copy_never_filed_is_given_up_on() {
+        let start = Instant::now();
+        let mut copies = SentCopies::default();
+        copies.sent(start, Some("<a@x>".into()));
+        let checks = (0..120)
+            .filter(|s| copies.due(start + Duration::from_secs(*s), |_| false))
+            .count();
+        assert_eq!(checks, SENT_CHECKS.len());
+    }
+
+    #[test]
+    fn sent_without_message_id_is_looked_for_once() {
+        let start = Instant::now();
+        let mut copies = SentCopies::default();
+        copies.sent(start, None);
+        let checks = (0..120)
+            .filter(|s| copies.due(start + Duration::from_secs(*s), |_| false))
+            .count();
+        assert_eq!(checks, 1);
+    }
+
+    #[test]
+    fn another_send_starts_the_checks_over() {
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        let mut copies = SentCopies::default();
+        copies.sent(at(0), Some("<a@x>".into()));
+        assert!(copies.due(at(0), |_| false));
+        copies.sent(at(1), Some("<b@x>".into()));
+        assert!(copies.due(at(1), |_| false), "the new one at once");
+        // The first is stored, the second not yet: still looked for.
+        assert!(copies.due(at(3), |id| id == "<a@x>"));
+    }
 
     /// A schedule that swept at `start`, and the time `n` seconds later.
     fn swept() -> (Schedule, impl Fn(u64) -> Instant) {

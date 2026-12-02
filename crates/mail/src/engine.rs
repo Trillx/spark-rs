@@ -224,6 +224,8 @@ pub struct SendOutcome {
     pub draft_id: Option<i64>,
     /// The email it replies to, if it's a reply.
     pub reply_to: Option<i64>,
+    /// Its Message-ID once sent, if known: its copy in Sent has it.
+    pub message_id: Option<String>,
     /// `Ok(true)` sent; `Ok(false)` will be retried; `Err` failed for good,
     /// unless `queued`.
     pub result: Result<bool>,
@@ -1411,6 +1413,29 @@ impl Engine {
     }
 
     /// The account's Sent folder, as an IMAP mailbox name.
+    /// The account's Sent folder, by its stored id.
+    pub fn sent_folder_id(&self, account_id: i64) -> Result<Option<i64>> {
+        Ok(self
+            .store()
+            .folders()?
+            .into_iter()
+            .find(|f| f.account_id == account_id && f.role == Some(FolderRole::Sent))
+            .map(|f| f.id))
+    }
+
+    /// Whether an email with this Message-ID (bare or in brackets) is stored
+    /// in the account.
+    pub fn has_message_id(&self, account_id: i64, message_id: &str) -> Result<bool> {
+        let store = self.store();
+        let bare = crate::parse::bare_id(message_id);
+        for id in [bare.as_str(), message_id] {
+            if store.find_message_id(account_id, id)?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn sent_folder(&self, account_id: i64) -> Result<Option<String>> {
         Ok(self
             .store()
@@ -2044,6 +2069,7 @@ impl Engine {
         };
         let mut draft_id = None;
         let mut queued = false;
+        let mut sent_id = None;
         if !matches!(result, Err(Error::Network { .. })) {
             self.failing_sends_lock().remove(&id);
         }
@@ -2080,6 +2106,7 @@ impl Engine {
                 }
                 // Delivery is complete even if learning its recipients fails.
                 let _ = self.store().record_sent(&recipients, now_ms());
+                sent_id = message_id;
                 Ok(true)
             }
             // Offline or the server is busy: keep it queued.
@@ -2118,6 +2145,7 @@ impl Engine {
             id,
             draft_id,
             reply_to,
+            message_id: sent_id,
             result,
             queued,
         })
