@@ -254,6 +254,22 @@ export const IMAGE_SIZES: { key: ImageSize; label: string; pixels: number }[] = 
   { key: "actual", label: "Actual", pixels: Infinity },
 ];
 
+/**
+ * How a `width`×`height` picture goes in the body at `size`: as it came
+ * (`width` null), or `width` pixels wide. `redraw` says whether to make it
+ * that small, which also makes the file smaller. A GIF is only shown smaller:
+ * redrawing keeps its first frame alone, and a GIF is usually sent to move.
+ */
+export function fitImage(url: string, width: number, height: number, size: ImageSize) {
+  const pixels = IMAGE_SIZES.find((s) => s.key === size)!.pixels;
+  const longest = Math.max(width, height);
+  if (longest <= pixels) return { width: null, redraw: false };
+  return {
+    width: Math.max(1, Math.round(width * (pixels / longest))),
+    redraw: !/^data:image\/gif[;,]/i.test(url),
+  };
+}
+
 /** Spark's text and highlight colors (CKEditor's palette), in hex, which every mail client reads. */
 export const COLORS: { label: string; color: string }[] = [
   { label: "Black", color: "#000000" },

@@ -34,9 +34,9 @@ import {
   DEFAULT_FONT_SIZE,
   FONT_FAMILIES,
   FONT_SIZES,
-  IMAGE_SIZES,
   bodyText,
   escapeHtml,
+  fitImage,
   linkUrl,
   loadRecentFonts,
   noteFont,
@@ -450,17 +450,15 @@ const RichEditor = forwardRef<
 
   /** A picture as it goes in: as it came, or no bigger than the size chosen. */
   async function sized(original: string, size: ImageSize) {
-    const pixels = IMAGE_SIZES.find((s) => s.key === size)!.pixels;
     const img = await loadImage(original);
-    const longest = Math.max(img.naturalWidth, img.naturalHeight);
-    if (longest <= pixels) return { url: original, width: null };
-    const scale = pixels / longest;
+    const fit = fitImage(original, img.naturalWidth, img.naturalHeight, size);
+    if (!fit.width || !fit.redraw) return { url: original, width: fit.width };
     const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
-    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    canvas.width = fit.width;
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * (fit.width / img.naturalWidth)));
     canvas.getContext("2d")!.drawImage(img, 0, 0, canvas.width, canvas.height);
     // Screenshots and logos stay sharp as PNG; photos are smaller as JPEG.
-    const png = /^data:image\/(png|gif)/i.test(original);
+    const png = /^data:image\/png/i.test(original);
     return { url: canvas.toDataURL(png ? "image/png" : "image/jpeg", 0.9), width: canvas.width };
   }
 

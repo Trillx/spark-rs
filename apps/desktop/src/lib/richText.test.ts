@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { linkUrl, loadRecentFonts, noteFont, textToHtml } from "./richText.ts";
+import { fitImage, linkUrl, loadRecentFonts, noteFont, textToHtml } from "./richText.ts";
 
 test("plain text becomes a line per div", () => {
   assert.equal(textToHtml(""), "");
@@ -30,4 +30,16 @@ test("recent fonts put the last used first", () => {
   for (const family of ["Arial", "Georgia", "Verdana", "Arial", "Tahoma"]) recent = noteFont(recent, { family });
   recent = noteFont(recent, { size: 18 });
   assert.deepEqual(loadRecentFonts(), { families: ["Tahoma", "Arial", "Verdana"], size: 18 });
+});
+
+test("pictures over the image size shrink, and GIFs keep moving", () => {
+  const png = "data:image/png;base64,iVBORw0KGgo=";
+  const gif = "data:image/gif;base64,R0lGODlh";
+  assert.deepEqual(fitImage(png, 300, 200, "small"), { width: null, redraw: false });
+  assert.deepEqual(fitImage(png, 2000, 1000, "actual"), { width: null, redraw: false });
+  assert.deepEqual(fitImage(png, 1000, 500, "small"), { width: 320, redraw: true });
+  assert.deepEqual(fitImage(png, 500, 1000, "medium"), { width: 320, redraw: true });
+  // A GIF redrawn on a canvas keeps only its first frame, so it's shown smaller instead.
+  assert.deepEqual(fitImage(gif, 480, 270, "small"), { width: 320, redraw: false });
+  assert.deepEqual(fitImage("DATA:IMAGE/GIF;base64,R0lG", 480, 270, "small"), { width: 320, redraw: false });
 });
