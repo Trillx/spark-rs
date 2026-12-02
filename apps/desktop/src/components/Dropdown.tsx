@@ -2,7 +2,7 @@ import { Check } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 
 /** Open state that closes on an outside click or Esc. */
-function useDismissable(): [boolean, (open: boolean | ((o: boolean) => boolean)) => void, RefObject<HTMLDivElement | null>] {
+export function useDismissable(): [boolean, (open: boolean | ((o: boolean) => boolean)) => void, RefObject<HTMLDivElement | null>] {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 

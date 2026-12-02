@@ -4418,6 +4418,7 @@ dependencies = [
  "linux-keyutils-keyring-store",
  "open",
  "pulldown-cmark",
+ "reqwest",
  "rfd",
  "semver",
  "serde",

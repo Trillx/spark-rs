@@ -64,6 +64,7 @@ import {
   type Preset,
   type ProviderConfig,
 } from "../ai";
+import { hasGifKey, saveGifKey } from "../gifs";
 import {
   addGmailAccount,
   addImapAccount,
@@ -2157,6 +2158,9 @@ function ComposerPage() {
           ))}
         </Group>
       )}
+      <Group title="GIFs" note="The GIF button in the composer searches GIPHY with this key. Searches go straight to GIPHY.">
+        <GifKeyRow />
+      </Group>
       <Group title="Recipients">
         <Row
           label="Suggest recipients"
@@ -2171,6 +2175,94 @@ function ComposerPage() {
         </Row>
       </Group>
       <StatusLine status={status} />
+    </>
+  );
+}
+
+/** The GIPHY key: saved or not, never shown. */
+function GifKeyRow() {
+  const [hasKey, setHasKey] = useState<boolean | null>(null);
+  const [replacing, setReplacing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [status, setStatus] = useState<Status>({ kind: "idle" });
+  useEffect(() => {
+    const load = () => void hasGifKey().then(setHasKey, (error) => setStatus({ kind: "error", text: String(error) }));
+    load();
+    return onSettingsChanged(load);
+  }, []);
+
+  async function save(key: string) {
+    try {
+      setHasKey(await saveGifKey(key));
+      setDraft("");
+      setReplacing(false);
+      setStatus({ kind: "idle" });
+    } catch (error) {
+      setStatus({ kind: "error", text: String(error) });
+    }
+  }
+
+  return (
+    <>
+      <Row
+        label="GIPHY API key"
+        htmlFor="gif-key"
+        description={
+          hasKey && !replacing ? `Saved in ${KEY_STORE}.` : `Free from developers.giphy.com. Stored in ${KEY_STORE}.`
+        }
+      >
+        {hasKey === null ? null : !hasKey || replacing ? (
+          <form
+            className="flex items-center gap-1.5"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (draft.trim()) void save(draft);
+            }}
+          >
+            <input
+              id="gif-key"
+              type="password"
+              autoComplete="off"
+              spellCheck={false}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              className={`${INPUT} w-48`}
+            />
+            <button type="submit" className="btn btn-sm h-8 rounded-lg" disabled={!draft.trim()}>
+              Save
+            </button>
+            {replacing && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm h-8 rounded-lg"
+                onClick={() => {
+                  setReplacing(false);
+                  setDraft("");
+                }}
+              >
+                Cancel
+              </button>
+            )}
+          </form>
+        ) : (
+          <div className="flex items-center gap-1.5">
+            <span className="flex h-8 items-center gap-1.5 rounded-lg bg-base-200 px-3 text-[13px] text-text-2">
+              <KeyRound size={14} /> ••••••••••••
+            </span>
+            <button className="btn btn-sm h-8 rounded-lg" onClick={() => setReplacing(true)}>
+              Replace
+            </button>
+            <button className="btn btn-ghost btn-sm h-8 rounded-lg text-error" onClick={() => void save("")}>
+              Remove
+            </button>
+          </div>
+        )}
+      </Row>
+      {status.kind !== "idle" && (
+        <div className="px-4 py-2">
+          <StatusLine status={status} />
+        </div>
+      )}
     </>
   );
 }

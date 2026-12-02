@@ -10,6 +10,7 @@ mod calendar;
 mod chime;
 mod demo;
 mod files;
+mod gifs;
 mod live;
 mod mailbox;
 mod mailto;
@@ -61,6 +62,7 @@ fn main() {
             app.manage(meetings::Meetings::default());
             app.manage(alerts::Alerts::default());
             app.manage(ai::AiState::new(config_dir.clone(), ai::Keys::platform()));
+            app.manage(gifs::Gifs::platform());
             app.manage(ai::assistant::AssistantState::new(
                 app.path().app_local_data_dir()?.join("assistant"),
             ));
@@ -178,6 +180,10 @@ fn main() {
             mailto::take_mailto,
             mailto::mail_app,
             mailto::make_default_mail_app,
+            gifs::has_gif_key,
+            gifs::save_gif_key,
+            gifs::search_gifs,
+            gifs::download_gif,
             ai::get_ai_settings,
             ai::save_ai_settings,
             ai::test_ai_connection,

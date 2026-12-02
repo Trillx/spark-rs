@@ -4,6 +4,7 @@ import {
   ChevronsUpDown,
   CircleCheck,
   ImageDown,
+  ImagePlay,
   LayoutTemplate,
   Maximize2,
   Minimize2,
@@ -49,6 +50,7 @@ import AiMenu, { type AiRequest } from "./AiMenu";
 import { DateTimeDialog } from "./Dialog";
 import { AttachmentChip } from "./Attachments";
 import Dropdown, { MenuItem } from "./Dropdown";
+import GifPicker from "./GifPicker";
 import Recipients, { SuggestionList, displayName, useSuggestions, type RecipientsHandle } from "./Recipients";
 import RichEditor, { type MentionQuery, type RichEditorHandle } from "./RichEditor";
 import { tipAttrs, tipLabel, type Tip } from "../lib/tooltip";
@@ -686,6 +688,14 @@ export default function Composer({
         >
           <Paperclip size={17} />
         </IconButton>
+        <GifPicker
+          trigger={({ open, toggle }) => (
+            <IconButton title="Insert a GIF" active={open} onClick={toggle}>
+              <ImagePlay size={17} />
+            </IconButton>
+          )}
+          onPick={(url) => editorRef.current?.insertImages([url])}
+        />
         <span data-templates className="contents">
           <Dropdown
             direction="up"
