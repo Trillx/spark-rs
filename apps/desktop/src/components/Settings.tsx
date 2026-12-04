@@ -2907,7 +2907,8 @@ function AiPage() {
   const [form, setForm] = useState<ProviderConfig>(presetDefaults("anthropic"));
   const [keyDraft, setKeyDraft] = useState("");
   const [replacingKey, setReplacingKey] = useState(false);
-  const [models, setModels] = useState<string[]>([]);
+  /** What the provider listed; `null` until it has answered. */
+  const [models, setModels] = useState<string[] | null>(null);
   const [status, setStatus] = useState<Status>({ kind: "idle" });
   /** Each provider's last form this session, so switching back restores it. */
   const remembered = useRef<Partial<Record<Preset, ProviderConfig>>>({});
@@ -2922,7 +2923,7 @@ function AiPage() {
           // from it rather than putting its old copy back. Another setting changing leaves
           // its fields as they are.
           if (!first && JSON.stringify(view) === JSON.stringify(savedNow.current)) return;
-          if (!first && view?.preset !== savedNow.current?.preset) setModels([]);
+          if (!first && view?.preset !== savedNow.current?.preset) setModels(null);
           setSaved(view);
           if (view) {
             setPreset(view.preset);
@@ -2966,7 +2967,7 @@ function AiPage() {
     const config = remembered.current[p] ?? presetDefaults(p);
     setPreset(p);
     setForm(config);
-    setModels([]);
+    setModels(null);
     setKeyDraft("");
     setReplacingKey(false);
     setStatus({ kind: "idle" });
@@ -3024,7 +3025,8 @@ function AiPage() {
     return <LoaderCircle size={18} className="animate-spin text-text-2" />;
   }
 
-  const suggestions = [...new Set([...models, ...KNOWN_MODELS[preset]])];
+  // The provider's own list once it has answered; the models we know until then.
+  const suggestions = models ?? KNOWN_MODELS[preset];
 
   return (
     <>
@@ -3154,7 +3156,7 @@ function AiPage() {
               }}
               onCommit={() => commit({})}
               onOpen={() => {
-                if (models.length === 0 && (hasKey || keyOptional) && status.kind !== "busy") void loadModels();
+                if (models === null && (hasKey || keyOptional) && status.kind !== "busy") void loadModels();
               }}
             />
             <button

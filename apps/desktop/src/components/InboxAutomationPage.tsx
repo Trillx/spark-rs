@@ -424,8 +424,8 @@ export default function InboxAutomationPage({ onOpenAi }: { onOpenAi: () => void
 }
 
 /**
- * The models Settings → AI's provider offers, fetched the first time a picker
- * opens. Until then, or if fetching fails, the ones we know for that provider.
+ * The models Settings → AI's provider lists, fetched the first time a picker
+ * opens. Until it answers, or if it fails, the ones we know for that provider.
  */
 function useModelList() {
   const [options, setOptions] = useState<string[]>([]);
@@ -440,11 +440,11 @@ function useModelList() {
       const settings = await getAiSettings().catch(() => null);
       const known = settings ? KNOWN_MODELS[settings.preset] : [];
       setOptions(known);
-      const listed = await listAiModels().catch(() => {
+      try {
+        setOptions(await listAiModels());
+      } catch {
         fetched.current = false; // try again next time the menu opens
-        return [];
-      });
-      setOptions([...new Set([...listed, ...known])]);
+      }
       setLoading(false);
     })();
   }

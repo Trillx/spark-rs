@@ -54,6 +54,33 @@ pub(crate) fn models_request(
     authorize(http.get(format!("{base}/models")), api_key)
 }
 
+/// Whether `id`, from OpenAI's own model list, can write mail over Chat
+/// Completions. That list also holds embedding, speech, image and moderation
+/// models, and ones served only by the Responses API (`-pro`, `codex`).
+pub(crate) fn is_chat_model(id: &str) -> bool {
+    const NOT_CHAT: [&str; 10] = [
+        "audio",
+        "realtime",
+        "transcribe",
+        "tts",
+        "image",
+        "embedding",
+        "moderation",
+        "instruct",
+        "codex",
+        "deep-research",
+    ];
+    let reasoning = id
+        .strip_prefix('o')
+        .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+    let family = id.starts_with("gpt-") || id.starts_with("chatgpt-") || reasoning;
+    family
+        && !NOT_CHAT.iter().any(|word| id.contains(word))
+        && !id
+            .split('-')
+            .any(|part| part == "pro" || part == "computer")
+}
+
 /// Local servers often need no key at all.
 fn authorize(builder: reqwest::RequestBuilder, api_key: Option<&str>) -> reqwest::RequestBuilder {
     match api_key {
@@ -344,6 +371,43 @@ fn tool_input(raw: &str) -> Value {
 mod tests {
     use super::*;
     use crate::{Message, ProviderKind};
+
+    #[test]
+    fn chat_models_are_kept_and_the_rest_of_openais_list_dropped() {
+        for id in [
+            "gpt-5.5",
+            "gpt-5.5-mini",
+            "gpt-4.1",
+            "gpt-4o-2024-08-06",
+            "chatgpt-4o-latest",
+            "o3",
+            "o4-mini",
+        ] {
+            assert!(is_chat_model(id), "{id} should be listed");
+        }
+        for id in [
+            "text-embedding-3-large",
+            "whisper-1",
+            "tts-1",
+            "gpt-4o-mini-tts",
+            "gpt-4o-transcribe",
+            "gpt-4o-audio-preview",
+            "gpt-realtime",
+            "gpt-image-1",
+            "dall-e-3",
+            "omni-moderation-latest",
+            "gpt-3.5-turbo-instruct",
+            "gpt-5-codex",
+            "o3-pro",
+            "gpt-5-pro",
+            "o3-deep-research",
+            "computer-use-preview",
+            "davinci-002",
+            "babbage-002",
+        ] {
+            assert!(!is_chat_model(id), "{id} should be dropped");
+        }
+    }
 
     fn config(base_url: &str) -> ProviderConfig {
         ProviderConfig {

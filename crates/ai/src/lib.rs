@@ -373,9 +373,14 @@ impl AiClient {
         let models = body["data"]
             .as_array()
             .ok_or_else(|| AiError::Protocol("model list has no `data` array".into()))?;
+        // Other OpenAI-compatible servers list only what they can chat with.
+        let openai_api = self.config.kind == ProviderKind::OpenAiCompatible
+            && self.config.base_url.trim_end_matches('/') == openai::DEFAULT_BASE_URL;
         Ok(models
             .iter()
-            .filter_map(|m| m["id"].as_str().map(str::to_owned))
+            .filter_map(|m| m["id"].as_str())
+            .filter(|id| !openai_api || openai::is_chat_model(id))
+            .map(str::to_owned)
             .collect())
     }
 }
