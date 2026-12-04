@@ -99,6 +99,24 @@ pub fn sort_request(user: &User, emails: &[Email]) -> ChatRequest {
 /// What AI said of the emails `sort_request` numbered, in their order;
 /// `None` for one it skipped or answered with something unreadable.
 pub fn read_verdicts(answer: &str, count: usize) -> Result<Vec<Option<Verdict>>, String> {
+    let json = between(answer, '[', ']').ok_or("The answer had no list of labels.")?;
+    let sorted: Vec<serde_json::Value> =
+        serde_json::from_str(json).map_err(|e| format!("The list of labels didn't read: {e}"))?;
+    let mut verdicts = vec![None; count];
+    for item in sorted {
+        // An email named twice keeps the first, as `VerdictStream` does.
+        if let Some((i, verdict)) = verdict_of(item, count)
+            && verdicts[i].is_none()
+        {
+            verdicts[i] = Some(verdict);
+        }
+    }
+    Ok(verdicts)
+}
+
+/// One object of `sort_request`'s answer: which of the `count` emails it's
+/// about (from 0), and what AI said of it.
+fn verdict_of(item: serde_json::Value, count: usize) -> Option<(usize, Verdict)> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Sorted {
@@ -108,32 +126,112 @@ pub fn read_verdicts(answer: &str, count: usize) -> Result<Vec<Option<Verdict>>,
         #[serde(default)]
         needs_reply: bool,
     }
-    let json = between(answer, '[', ']').ok_or("The answer had no list of labels.")?;
-    let sorted: Vec<serde_json::Value> =
-        serde_json::from_str(json).map_err(|e| format!("The list of labels didn't read: {e}"))?;
-    let mut verdicts = vec![None; count];
-    for item in sorted {
-        let Ok(sorted) = serde_json::from_value::<Sorted>(item) else {
-            continue;
-        };
-        let id = match &sorted.id {
-            serde_json::Value::Number(n) => n.as_u64(),
-            serde_json::Value::String(s) => s.trim().parse().ok(),
-            _ => None,
-        };
-        let Some(slot) = id
-            .and_then(|id| (id as usize).checked_sub(1))
-            .and_then(|i| verdicts.get_mut(i))
-        else {
-            continue;
-        };
-        let label = sorted.label.as_deref().and_then(AutoLabel::parse);
-        *slot = Some(Verdict {
+    let sorted = serde_json::from_value::<Sorted>(item).ok()?;
+    let id = match &sorted.id {
+        serde_json::Value::Number(n) => n.as_u64(),
+        serde_json::Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    };
+    let i = id
+        .and_then(|id| (id as usize).checked_sub(1))
+        .filter(|&i| i < count)?;
+    let label = sorted.label.as_deref().and_then(AutoLabel::parse);
+    Some((
+        i,
+        Verdict {
             label,
             needs_reply: sorted.needs_reply,
-        });
+        },
+    ))
+}
+
+/// Reads `sort_request`'s answer as it streams in: each email's verdict
+/// once its object in the answer's list is complete, so its label can go on
+/// before the rest are answered. Only objects directly in the first list
+/// count, as words or an example around it aren't the answer. An email
+/// named twice keeps the first.
+pub struct VerdictStream {
+    count: usize,
+    text: String,
+    /// How far `text` is read.
+    read: usize,
+    /// How many `{` and `[` are open, and where the object being read starts.
+    depth: usize,
+    start: usize,
+    /// Whether the list has started, and whether it's over.
+    in_list: bool,
+    done: bool,
+    in_string: bool,
+    escaped: bool,
+    seen: Vec<bool>,
+}
+
+impl VerdictStream {
+    pub fn new(count: usize) -> Self {
+        Self {
+            count,
+            text: String::new(),
+            read: 0,
+            depth: 0,
+            start: 0,
+            in_list: false,
+            done: false,
+            in_string: false,
+            escaped: false,
+            seen: vec![false; count],
+        }
     }
-    Ok(verdicts)
+
+    /// The verdicts `piece` completes, by email (from 0).
+    pub fn push(&mut self, piece: &str) -> Vec<(usize, Verdict)> {
+        self.text.push_str(piece);
+        let mut found = Vec::new();
+        for (at, c) in self.text[self.read..].char_indices() {
+            if self.done {
+                break;
+            }
+            let at = self.read + at;
+            if self.in_string {
+                match c {
+                    _ if self.escaped => self.escaped = false,
+                    '\\' => self.escaped = true,
+                    '"' => self.in_string = false,
+                    _ => {}
+                }
+                continue;
+            }
+            match c {
+                '"' if self.depth > 0 => self.in_string = true,
+                '[' | '{' => {
+                    if self.depth == 0 && c == '[' {
+                        self.in_list = true;
+                    }
+                    if self.in_list && self.depth == 1 && c == '{' {
+                        self.start = at;
+                    }
+                    self.depth += 1;
+                }
+                ']' | '}' if self.depth > 0 => {
+                    self.depth -= 1;
+                    if self.in_list && self.depth == 0 {
+                        self.done = true;
+                    } else if self.in_list && self.depth == 1 && c == '}' {
+                        let object = &self.text[self.start..=at];
+                        if let Some((i, verdict)) = serde_json::from_str(object)
+                            .ok()
+                            .and_then(|item| verdict_of(item, self.count))
+                            && !std::mem::replace(&mut self.seen[i], true)
+                        {
+                            found.push((i, verdict));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.read = self.text.len();
+        found
+    }
 }
 
 /// What a reply is written with besides the email.
@@ -359,6 +457,50 @@ mod tests {
         );
         assert!(read_verdicts("I can't help with that.", 1).is_err());
         assert!(read_verdicts("[not json]", 1).is_err());
+    }
+
+    #[test]
+    fn verdicts_come_out_as_their_objects_complete_however_the_answer_is_cut() {
+        // Words and an example around the list, and a list inside it, don't count.
+        let answer = "Like {\"id\": 1, \"label\": \"fyi\"}, sorted:\n\
+                      [{\"id\": 2, \"label\": \"news\", \"needsReply\": false}, \
+                      [{\"id\": 3, \"label\": \"fyi\"}], \
+                      {\"id\": \"1\", \"label\": \"to\\\"Re}{spond\", \"needsReply\": true}, \
+                      {\"id\": 3, \"label\": \"toRespond\", \"needsReply\": true}, \
+                      {\"id\": 9, \"label\": \"fyi\"}, \
+                      {\"id\": 2, \"label\": \"fyi\"}, \"junk\"] then [{\"id\": 4, \"label\": \"fyi\"}]";
+        let news = Verdict {
+            label: Some(AutoLabel::News),
+            needs_reply: false,
+        };
+        let unknown = Verdict {
+            label: None,
+            needs_reply: true,
+        };
+        let respond = Verdict {
+            label: Some(AutoLabel::ToRespond),
+            needs_reply: true,
+        };
+        let whole = [(1, news), (0, unknown), (2, respond)];
+        // In one piece, a character at a time, and cut in two at each place.
+        let mut stream = VerdictStream::new(4);
+        assert_eq!(stream.push(answer), whole);
+        let mut stream = VerdictStream::new(4);
+        let mut found = Vec::new();
+        for c in answer.chars() {
+            found.extend(stream.push(&c.to_string()));
+        }
+        assert_eq!(found, whole);
+        for cut in (0..=answer.len()).filter(|&i| answer.is_char_boundary(i)) {
+            let mut stream = VerdictStream::new(4);
+            let mut found = stream.push(&answer[..cut]);
+            found.extend(stream.push(&answer[cut..]));
+            assert_eq!(found, whole, "cut at {cut}");
+        }
+        // The first email's verdict is out before the second's object ends.
+        let mut stream = VerdictStream::new(4);
+        let first = answer.find("false}, ").unwrap() + "false}".len();
+        assert_eq!(stream.push(&answer[..first + 10]), [(1, news)]);
     }
 
     #[test]

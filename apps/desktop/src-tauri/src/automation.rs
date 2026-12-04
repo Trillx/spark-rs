@@ -17,7 +17,7 @@ use spark_mail::draft::Draft;
 use spark_mail::{Engine, OwnDraft, signature};
 use spark_store::{
     AccountKind, AutoLabel, AutomationSettings, Candidate, Category, DRAFT_GRACE_MS,
-    DraftInstruction, DraftOption, MessageState, Store, now_ms,
+    DraftInstruction, DraftOption, MessageState, Store, Verdict, now_ms,
 };
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::Notify;
@@ -29,9 +29,9 @@ use prompts::{Email, User, Writing};
 
 /// Emails sorted with one request.
 const BATCH: usize = 8;
-/// Drafts written in a round at most, so sorting the rest isn't held up.
+/// Replies looked for at a time.
 const DRAFTS_PER_ROUND: usize = 3;
-/// How often the worker looks without being woken, and after AI failed.
+/// How often the workers look without being woken, and after AI failed.
 const LOOK_EVERY: Duration = Duration::from_secs(60);
 const AFTER_FAILING: Duration = Duration::from_secs(5 * 60);
 /// How often untouched auto-drafts are cleaned up.
@@ -41,10 +41,20 @@ const EARLIER: usize = 4;
 
 const NOTHING_TO_DRAFT: &str = "There was nothing in this email to reply to.";
 
+/// The two workers: one sorts new mail, the other writes the replies due,
+/// so a reply being written never holds up labels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Worker {
+    Sorting,
+    Drafting,
+}
+
 pub struct Automation {
-    wake: Notify,
-    /// Why the last round couldn't finish, for Settings; `None` once one does.
-    problem: Mutex<Option<String>>,
+    sorting: Notify,
+    drafting: Notify,
+    /// Why each worker's last round couldn't finish, by `Worker`; `None`
+    /// once one does. Settings shows the first.
+    problems: Mutex<[Option<String>; 2]>,
     /// Emails a reply is being written for, so one isn't written twice.
     writing: Mutex<HashSet<i64>>,
 }
@@ -52,34 +62,85 @@ pub struct Automation {
 impl Automation {
     pub fn new() -> Self {
         Self {
-            wake: Notify::new(),
-            problem: Mutex::new(None),
+            sorting: Notify::new(),
+            drafting: Notify::new(),
+            problems: Mutex::new([None, None]),
             writing: Mutex::new(HashSet::new()),
         }
     }
 
-    /// Why it isn't working now, if it isn't: Settings hears of a change
+    /// Why it isn't working now, if it isn't.
+    fn shown(&self) -> Option<String> {
+        self.problems
+            .lock()
+            .unwrap()
+            .iter()
+            .flatten()
+            .next()
+            .cloned()
+    }
+
+    /// What `worker` found wrong, if anything: Settings hears of a change
     /// (`inbox-automation-problem`) while it's open.
-    fn problem(&self, app: &AppHandle, problem: Option<String>) {
-        let mut now = self.problem.lock().unwrap();
-        if *now != problem {
-            let _ = app.emit("inbox-automation-problem", &problem);
-            *now = problem;
+    fn problem(&self, app: &AppHandle, worker: Worker, problem: Option<String>) {
+        self.set_problem(worker, problem, |shown| {
+            let _ = app.emit("inbox-automation-problem", shown);
+        });
+    }
+
+    /// Keeps `worker`'s problem. If what Settings shows changed, returns it,
+    /// and `tell`s it with the lock held, so the two workers' news can't
+    /// arrive out of order.
+    fn set_problem(
+        &self,
+        worker: Worker,
+        problem: Option<String>,
+        tell: impl FnOnce(&Option<String>),
+    ) -> Option<Option<String>> {
+        let mut problems = self.problems.lock().unwrap();
+        let first = |p: &[Option<String>; 2]| p.iter().flatten().next().cloned();
+        let before = first(&problems);
+        problems[worker as usize] = problem;
+        let after = first(&problems);
+        let changed = (after != before).then_some(after);
+        if let Some(shown) = &changed {
+            tell(shown);
+        }
+        changed
+    }
+
+    /// The provider failed: `problem`, unless `worker`'s part of inbox
+    /// automation was turned off while it was asked. With `store` held, as
+    /// a save holds it to clear the problem, the two come in the order they
+    /// happened.
+    fn failed(&self, app: &AppHandle, worker: Worker, store: &Store, problem: String) {
+        if store
+            .automation_settings()
+            .is_ok_and(|s| Self::wanted(worker, &s))
+        {
+            self.problem(app, worker, Some(problem));
         }
     }
 
-    /// The provider failed: `problem`, unless inbox automation was turned
-    /// off while it was asked. With `store` held, as a save holds it to
-    /// clear the problem, the two come in the order they happened.
-    fn failed(&self, app: &AppHandle, store: &Store, problem: String) {
-        if store.automation_settings().is_ok_and(|s| s.is_on()) {
-            self.problem(app, Some(problem));
+    /// Whether `worker` has work with `settings`: sorting while anything is
+    /// on, as drafts go by its verdicts, drafting while Auto-Drafts is.
+    fn wanted(worker: Worker, settings: &AutomationSettings) -> bool {
+        match worker {
+            Worker::Sorting => settings.is_on(),
+            Worker::Drafting => !settings.draft_accounts.is_empty(),
+        }
+    }
+
+    fn wake(&self, worker: Worker) -> &Notify {
+        match worker {
+            Worker::Sorting => &self.sorting,
+            Worker::Drafting => &self.drafting,
         }
     }
 }
 
-/// Starts the worker, and the cleanup of untouched auto-drafts beside it:
-/// asking a slow server about those mustn't hold up new mail.
+/// Starts the workers, and the cleanup of untouched auto-drafts beside
+/// them: asking a slow server about those mustn't hold up new mail.
 pub fn start(app: &AppHandle) {
     let cleaner = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -88,32 +149,41 @@ pub fn start(app: &AppHandle) {
             tokio::time::sleep(CLEANUP_EVERY).await;
         }
     });
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        loop {
-            let wait = round(&app).await;
-            // After the provider failed, new mail doesn't cut the wait short.
-            let held = wait == AFTER_FAILING;
-            let until = tokio::time::Instant::now() + wait;
-            let automation = app.state::<Automation>();
+    for worker in [Worker::Sorting, Worker::Drafting] {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
             loop {
-                tokio::select! {
-                    _ = automation.wake.notified() => if !held { break },
-                    _ = tokio::time::sleep_until(until) => break,
+                let wait = match worker {
+                    Worker::Sorting => sort_round(&app).await,
+                    Worker::Drafting => draft_round(&app).await,
+                };
+                // After the provider failed, new mail doesn't cut the wait short.
+                let held = wait == AFTER_FAILING;
+                let until = tokio::time::Instant::now() + wait;
+                let automation = app.state::<Automation>();
+                loop {
+                    tokio::select! {
+                        _ = automation.wake(worker).notified() => if !held { break },
+                        _ = tokio::time::sleep_until(until) => break,
+                    }
                 }
             }
-        }
-    });
+        });
+    }
 }
 
-/// New mail came in, or the settings changed: the worker looks now.
+/// New mail came in, or the settings changed: the workers look now.
 pub fn wake(app: &AppHandle) {
-    app.state::<Automation>().wake.notify_one();
+    let automation = app.state::<Automation>();
+    automation.sorting.notify_one();
+    automation.drafting.notify_one();
 }
 
-/// Looks at the mail waiting for it, and writes the replies due, until
-/// there's nothing left. Returns how long to wait before looking again.
-async fn round(app: &AppHandle) -> Duration {
+/// Sorts the mail waiting for it until there's none left. Each label goes
+/// on as soon as AI's answer names it (`prompts::VerdictStream`), not when
+/// the whole batch is answered. Returns how long to wait before looking
+/// again.
+async fn sort_round(app: &AppHandle) -> Duration {
     let mailbox = app.state::<Mailbox>();
     if !mailbox.live() {
         return LOOK_EVERY;
@@ -121,10 +191,8 @@ async fn round(app: &AppHandle) -> Duration {
     let engine = mailbox.live.engine.clone();
     let automation = app.state::<Automation>();
     // What the last batch was: one that comes back the same wasn't recorded,
-    // and isn't sent to AI again until the next round. Replies tried this
-    // round aren't tried again in it either.
+    // and isn't sent to AI again until the next round.
     let mut last: Vec<i64> = Vec::new();
-    let mut tried: HashSet<i64> = HashSet::new();
     // Emails whose bodies couldn't be downloaded this round, and accounts
     // found offline in it, whose others aren't tried (`with_bodies`).
     let mut unready: HashSet<i64> = HashSet::new();
@@ -134,26 +202,20 @@ async fn round(app: &AppHandle) -> Duration {
             return LOOK_EVERY;
         };
         if !settings.is_on() {
-            automation.problem(app, None);
+            automation.problem(app, Worker::Sorting, None);
             return LOOK_EVERY;
         }
-        // Sorting runs on a small, fast model (`AiState::sorting_client`),
-        // drafts on the one chosen for them. Both use the saved provider's key.
-        let ai = app.state::<AiState>();
-        let clients = ai
-            .sorting_client(settings.sort_model.as_deref(), settings.model.as_deref())
-            .and_then(|(sorter, _)| {
-                let (client, key) = ai.background_client(settings.model.as_deref())?;
-                Ok((sorter, client, key))
-            });
-        let (sorter, client, key) = match clients {
+        // A small, fast model (`AiState::sorting_client`).
+        let sorter = app
+            .state::<AiState>()
+            .sorting_client(settings.sort_model.as_deref(), settings.model.as_deref());
+        let (sorter, key) = match sorter {
             Ok(ready) => ready,
             Err(message) => {
-                automation.failed(app, &engine.store(), message);
+                automation.failed(app, Worker::Sorting, &engine.store(), message);
                 return LOOK_EVERY;
             }
         };
-        let mut worked = false;
 
         let batch = next_batch(&engine.store(), &settings, &automation, &unready);
         let batch = match batch {
@@ -163,84 +225,146 @@ async fn round(app: &AppHandle) -> Duration {
                 return LOOK_EVERY;
             }
         };
-        if let Some(mut batch) = batch {
-            worked = true;
-            last = batch.ids.clone();
-            let fetch = |id| {
-                let engine = engine.clone();
-                async move { engine.fetch_body(id).await }
-            };
-            let offline = offline.entry(batch.account).or_default();
-            let (ready, filled) =
-                with_bodies(&engine, &batch.ids, &mut unready, offline, fetch).await;
-            if filled {
-                let _ = app.emit("mailbox-changed", ());
+        let Some(mut batch) = batch else {
+            automation.problem(app, Worker::Sorting, None);
+            return LOOK_EVERY;
+        };
+        last = batch.ids.clone();
+        let fetch = |id| {
+            let engine = engine.clone();
+            async move { engine.fetch_body(id).await }
+        };
+        let offline = offline.entry(batch.account).or_default();
+        let (ready, filled) = with_bodies(&engine, &batch.ids, &mut unready, offline, fetch).await;
+        if filled {
+            let _ = app.emit("mailbox-changed", ());
+        }
+        batch.ids = ready;
+        // None of them ready, or their account gone: the next batch.
+        let request = match sort_request(&engine.store(), &batch) {
+            Ok(Some(request)) if !batch.ids.is_empty() => request,
+            Ok(_) => continue,
+            Err(e) => {
+                eprintln!("spark-rs: inbox automation: {e}");
+                return LOOK_EVERY;
             }
-            batch.ids = ready;
-            // None of them ready, or their account gone: the replies due go on.
-            'sort: {
-                let request = match sort_request(&engine.store(), &batch) {
-                    Ok(Some(request)) if !batch.ids.is_empty() => request,
-                    Ok(_) => break 'sort,
-                    Err(e) => {
-                        eprintln!("spark-rs: inbox automation: {e}");
-                        return LOOK_EVERY;
-                    }
-                };
-                let answer = complete(&sorter, &request).await;
-                let now = now_ms();
-                let verdicts = match answer {
-                    Ok(Some(text)) => prompts::read_verdicts(&text, batch.ids.len())
-                        .unwrap_or_else(|e| {
-                            eprintln!("spark-rs: inbox automation: {e}");
-                            vec![None; batch.ids.len()]
-                        }),
-                    // Declined: these emails are tried again later, the rest go on.
-                    Ok(None) => vec![None; batch.ids.len()],
-                    Err(e) => {
-                        // The provider can't be reached or refuses the key: nothing
-                        // is held against the emails, which wait for it.
-                        let problem = redact(describe(&e), key.as_deref());
-                        automation.failed(app, &engine.store(), problem);
-                        return AFTER_FAILING;
-                    }
-                };
-                // What the user wants now, not when the request went out.
-                let Some(settings) = saved_settings(&engine) else {
-                    return LOOK_EVERY;
-                };
-                let push = push_labels(&engine, batch.account);
-                let mut changed = false;
-                {
-                    let mut store = engine.store();
-                    for (&id, verdict) in batch.ids.iter().zip(verdicts) {
-                        let recorded = match verdict {
-                            Some(verdict) => store
-                                .record_verdict(id, verdict, &settings, push, now)
-                                .map(|c| changed |= c),
-                            None => store.record_check_failed(id, now),
-                        };
-                        if let Err(e) = recorded {
-                            eprintln!("spark-rs: inbox automation: {e}");
-                        }
-                    }
-                }
-                if changed {
-                    let _ = app.emit("mailbox-changed", ());
-                    mailbox.live.nudge(batch.account);
-                }
+        };
+        let told = |changed: bool, needs_reply: bool| {
+            if changed {
+                let _ = app.emit("mailbox-changed", ());
+                mailbox.live.nudge(batch.account);
+            }
+            if needs_reply {
+                automation.drafting.notify_one();
+            }
+        };
+        if let Err(e) = sort_batch(&engine, &sorter, &request, &batch, told).await {
+            // The provider can't be reached or refuses the key: nothing
+            // is held against the emails, which wait for it.
+            let problem = redact(describe(&e), key.as_deref());
+            automation.failed(app, Worker::Sorting, &engine.store(), problem);
+            return AFTER_FAILING;
+        }
+        automation.problem(app, Worker::Sorting, None);
+    }
+}
+
+/// Asks `sorter` about `batch`'s emails and records what it says of each
+/// as soon as that part of the answer is in, not when all of it is.
+/// `told(changed, needs_reply)` hears of each email recorded: whether its
+/// label changed, and whether it needs a reply. Only the provider's errors
+/// come back; the emails wait for it then.
+async fn sort_batch(
+    engine: &Engine,
+    sorter: &AiClient,
+    request: &ChatRequest,
+    batch: &Batch,
+    told: impl Fn(bool, bool),
+) -> Result<(), spark_ai::AiError> {
+    let push = push_labels(engine, batch.account);
+    let record = |id: i64, verdict: Option<Verdict>| {
+        // What the user wants now, not when the request went out.
+        let settings = saved_settings(engine)?;
+        let mut store = engine.store();
+        let recorded = match verdict {
+            Some(verdict) => store.record_verdict(id, verdict, &settings, push, now_ms()),
+            None => store.record_check_failed(id, now_ms()).map(|()| false),
+        };
+        drop(store);
+        recorded
+            .inspect_err(|e| eprintln!("spark-rs: inbox automation: {e}"))
+            .ok()
+    };
+    // A declined or failed answer still leaves these standing: each is
+    // AI's own word on one email, and the rest are tried again later.
+    let mut streamed = prompts::VerdictStream::new(batch.ids.len());
+    let answer = complete(sorter, request, |piece| {
+        for (i, verdict) in streamed.push(piece) {
+            let needs_reply = verdict.needs_reply;
+            if let Some(changed) = record(batch.ids[i], Some(verdict)) {
+                told(changed, needs_reply);
             }
         }
+    })
+    .await?;
+    let verdicts = match answer {
+        Some(text) => prompts::read_verdicts(&text, batch.ids.len()).unwrap_or_else(|e| {
+            eprintln!("spark-rs: inbox automation: {e}");
+            vec![None; batch.ids.len()]
+        }),
+        // Declined: these emails are tried again later, the rest go on.
+        None => vec![None; batch.ids.len()],
+    };
+    // Those the stream didn't record; one recorded already stays as it is.
+    let mut changed = false;
+    let mut needs_reply = false;
+    for (&id, verdict) in batch.ids.iter().zip(verdicts) {
+        needs_reply |= verdict.is_some_and(|v| v.needs_reply);
+        changed |= record(id, verdict).unwrap_or(false);
+    }
+    told(changed, needs_reply);
+    Ok(())
+}
 
-        let due = engine
+/// Writes the replies due, a few at a time, until there are none left.
+/// Returns how long to wait before looking again.
+async fn draft_round(app: &AppHandle) -> Duration {
+    let mailbox = app.state::<Mailbox>();
+    if !mailbox.live() {
+        return LOOK_EVERY;
+    }
+    let engine = mailbox.live.engine.clone();
+    let automation = app.state::<Automation>();
+    // Replies tried this round aren't tried again in it.
+    let mut tried: HashSet<i64> = HashSet::new();
+    loop {
+        let Some(settings) = saved_settings(&engine) else {
+            return LOOK_EVERY;
+        };
+        let due: Vec<i64> = engine
             .store()
-            .draft_candidates(&settings, now_ms(), DRAFTS_PER_ROUND)
-            .unwrap_or_default();
-        for id in due {
-            if !tried.insert(id) {
-                continue;
+            .draft_candidates(&settings, now_ms(), DRAFTS_PER_ROUND + tried.len())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|id| !tried.contains(id))
+            .take(DRAFTS_PER_ROUND)
+            .collect();
+        if due.is_empty() {
+            automation.problem(app, Worker::Drafting, None);
+            return LOOK_EVERY;
+        }
+        let (client, key) = match app
+            .state::<AiState>()
+            .background_client(settings.model.as_deref())
+        {
+            Ok(ready) => ready,
+            Err(message) => {
+                automation.failed(app, Worker::Drafting, &engine.store(), message);
+                return LOOK_EVERY;
             }
-            worked = true;
+        };
+        for id in due {
+            tried.insert(id);
             // Asked again before each request: the user may have turned
             // Auto-Drafts off, or answered, meanwhile.
             let Some(settings) = saved_settings(&engine) else {
@@ -266,7 +390,7 @@ async fn round(app: &AppHandle) -> Duration {
                     store.draft_failed(id, now_ms())
                 }
                 Err(Failed::Provider(message)) => {
-                    automation.failed(app, &store, message);
+                    automation.failed(app, Worker::Drafting, &store, message);
                     return AFTER_FAILING;
                 }
             };
@@ -274,11 +398,7 @@ async fn round(app: &AppHandle) -> Duration {
                 eprintln!("spark-rs: inbox automation: {e}");
             }
         }
-
-        if !worked {
-            automation.problem(app, None);
-            return LOOK_EVERY;
-        }
+        automation.problem(app, Worker::Drafting, None);
     }
 }
 
@@ -530,7 +650,7 @@ async fn write_draft(
         };
         (prompts::reply_request(&writing, &conversation), account)
     };
-    let answer = complete(client, &request)
+    let answer = complete(client, &request, |_| {})
         .await
         .map_err(|e| Failed::Provider(redact(describe(&e), key)))?
         .ok_or_else(|| Failed::Email("The AI provider declined to write it.".into()))?;
@@ -621,11 +741,14 @@ fn entry(name: &str, address: &str) -> String {
 }
 
 /// The answer's text; `None` when the provider declined or said nothing.
+/// `request`'s answer, `None` if it was declined or empty. `on_text` hears
+/// each piece as it comes, declined answers' too.
 async fn complete(
     client: &AiClient,
     request: &ChatRequest,
+    on_text: impl FnMut(&str),
 ) -> Result<Option<String>, spark_ai::AiError> {
-    let completion = client.complete(request, |_| {}).await?;
+    let completion = client.complete(request, on_text).await?;
     Ok(match completion.stop_reason {
         StopReason::Refusal { .. } => None,
         _ if completion.text.trim().is_empty() => None,
@@ -858,10 +981,7 @@ fn view(
     sort_default: Option<&'static str>,
 ) -> Result<AutomationView, String> {
     let settings = store.automation_settings().map_err(text)?;
-    let problem = settings
-        .is_on()
-        .then(|| automation.problem.lock().unwrap().clone())
-        .flatten();
+    let problem = settings.is_on().then(|| automation.shown()).flatten();
     Ok(AutomationView {
         label_accounts: settings.label_accounts.keys().copied().collect(),
         labels_off: settings.labels_off,
@@ -919,10 +1039,14 @@ pub fn save_inbox_automation(
         let before = store.automation_settings().map_err(text)?;
         let settings = merged(&before, change, now_ms());
         store.set_automation_settings(&settings).map_err(text)?;
-        // Nothing on, nothing wrong: a worker holding off after a failure
-        // would otherwise leave its problem up until it looks again.
-        if !settings.is_on() {
-            automation.problem(&app, None);
+        // A worker whose part is off has nothing wrong: holding off after a
+        // failure, it would otherwise leave its problem up until it looks again.
+        // Drafting's first: Settings shows sorting's ahead of it, so clearing
+        // never brings up one about to be cleared too.
+        for worker in [Worker::Drafting, Worker::Sorting] {
+            if !Automation::wanted(worker, &settings) {
+                automation.problem(&app, worker, None);
+            }
         }
         view(&store, &automation, ai.sorting_default())?
     };
@@ -1236,6 +1360,145 @@ mod tests {
         };
         let engine = Engine::new(Arc::new(Mutex::new(store)), Arc::new(NoSecrets));
         (engine, account.id, id)
+    }
+
+    /// One streamed Anthropic answer to a sort request: `first`'s text,
+    /// then, once `go` is sent, `rest`'s. Returns the base URL.
+    async fn answer_in_two(
+        first: &str,
+        rest: &str,
+        go: tokio::sync::oneshot::Receiver<()>,
+    ) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let event = |json: serde_json::Value| format!("event: x\ndata: {json}\n\n");
+        let text = |t: &str| {
+            event(
+                serde_json::json!({ "type": "content_block_delta", "index": 0,
+                "delta": { "type": "text_delta", "text": t } }),
+            )
+        };
+        let head = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n{}{}",
+            event(serde_json::json!({ "type": "message_start",
+                "message": { "model": "claude-haiku-5-5", "usage": { "input_tokens": 1 } } })),
+            text(first)
+        );
+        let tail = format!(
+            "{}{}",
+            text(rest),
+            event(serde_json::json!({ "type": "message_delta",
+                "delta": { "stop_reason": "end_turn" }, "usage": { "output_tokens": 1 } }))
+        );
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            // The request: headers, then the body its length says.
+            let mut request = Vec::new();
+            let mut buf = [0u8; 8192];
+            loop {
+                let n = socket.read(&mut buf).await.unwrap();
+                request.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&request);
+                if let Some(end) = text.find("\r\n\r\n") {
+                    let length: usize = text[..end]
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse().unwrap())
+                        })
+                        .unwrap_or(0);
+                    if request.len() >= end + 4 + length {
+                        break;
+                    }
+                }
+            }
+            socket.write_all(head.as_bytes()).await.unwrap();
+            socket.flush().await.unwrap();
+            let _ = go.await;
+            socket.write_all(tail.as_bytes()).await.unwrap();
+            socket.shutdown().await.unwrap();
+        });
+        url
+    }
+
+    #[tokio::test]
+    async fn a_label_goes_on_before_the_rest_of_the_answer_is_in() {
+        use spark_store::{Added, Incoming};
+        let (engine, account, first) = one_email();
+        let Added::New(second) = engine
+            .store()
+            .add_incoming(
+                &Incoming {
+                    account_id: account,
+                    mailbox: Some("INBOX".into()),
+                    uid: Some(2),
+                    message_id: Some("<2@x.com>".into()),
+                    from_address: "news@x.com".into(),
+                    subject: "Weekly digest".into(),
+                    date: now_ms(),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap()
+        else {
+            panic!("new");
+        };
+        let settings = AutomationSettings {
+            label_accounts: [(account, now_ms())].into(),
+            ..Default::default()
+        };
+        engine.store().set_automation_settings(&settings).unwrap();
+        let (go, wait) = tokio::sync::oneshot::channel();
+        let url = answer_in_two(
+            r#"[{"id": 1, "label": "toRespond", "needsReply": true}, {"id": 2, "lab"#,
+            r#"el": "news", "needsReply": false}]"#,
+            wait,
+        )
+        .await;
+        let sorter = AiClient::new(
+            spark_ai::ProviderConfig {
+                base_url: url,
+                ..spark_ai::ProviderConfig::anthropic()
+            },
+            Some("key".into()),
+        )
+        .unwrap();
+        let batch = Batch {
+            account,
+            ids: vec![first, second],
+        };
+        let request = sort_request(&engine.store(), &batch).unwrap().unwrap();
+        // The answer stops after the first email's verdict until its label
+        // is on: were labels put on only at the end, this would never end.
+        let go = Mutex::new(Some(go));
+        let heard = Mutex::new(Vec::new());
+        let told = |changed: bool, needs_reply: bool| {
+            heard.lock().unwrap().push((changed, needs_reply));
+            if engine.store().auto_label(first).unwrap() == Some(AutoLabel::ToRespond)
+                && let Some(go) = go.lock().unwrap().take()
+            {
+                assert_eq!(engine.store().verdict(second).unwrap(), None);
+                let _ = go.send(());
+            }
+        };
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            sort_batch(&engine, &sorter, &request, &batch, told),
+        )
+        .await
+        .expect("the first label went on while the answer was held")
+        .unwrap();
+        let store = engine.store();
+        assert_eq!(store.auto_label(first).unwrap(), Some(AutoLabel::ToRespond));
+        assert_eq!(store.auto_label(second).unwrap(), Some(AutoLabel::News));
+        // Each as its object came in.
+        assert_eq!(
+            heard.into_inner().unwrap()[..2],
+            [(true, true), (true, false)]
+        );
     }
 
     #[test]
@@ -1614,6 +1877,36 @@ mod tests {
             wanted(&engine.store(), &settings, never_mind).unwrap(),
             Wanted::Yes
         );
+    }
+
+    #[test]
+    fn settings_shows_a_problem_until_the_worker_that_had_it_works_again() {
+        let automation = Automation::new();
+        let no_key = || Some("Add your API key.".to_owned());
+        assert_eq!(
+            automation.set_problem(Worker::Drafting, no_key(), |_| {}),
+            Some(no_key())
+        );
+        // Sorting finding nothing wrong doesn't clear what drafting found.
+        assert_eq!(automation.set_problem(Worker::Sorting, None, |_| {}), None);
+        assert_eq!(automation.shown(), no_key());
+        assert_eq!(
+            automation.set_problem(Worker::Sorting, no_key(), |_| {}),
+            None
+        );
+        assert_eq!(automation.set_problem(Worker::Drafting, None, |_| {}), None);
+        assert_eq!(
+            automation.set_problem(Worker::Sorting, None, |_| {}),
+            Some(None)
+        );
+        assert_eq!(automation.shown(), None);
+        // Labels on, drafts off: only sorting has anything to be wrong with.
+        let labels_only = AutomationSettings {
+            label_accounts: [(1, 0)].into(),
+            ..Default::default()
+        };
+        assert!(Automation::wanted(Worker::Sorting, &labels_only));
+        assert!(!Automation::wanted(Worker::Drafting, &labels_only));
     }
 
     #[test]
