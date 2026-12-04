@@ -245,9 +245,13 @@ pub struct AutomationSettings {
     pub cleanup_days: Option<u32>,
     /// Drafts for senders still waiting in the Gatekeeper.
     pub gatekeeper_drafts: bool,
-    /// The model to use instead of the one in Settings → AI.
+    /// The model drafts are written with, instead of the one in Settings → AI.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The model mail is sorted with. `None`: a small, fast one where the
+    /// provider has one to offer, else `model`'s.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sort_model: Option<String>,
 }
 
 impl Default for AutomationSettings {
@@ -259,6 +263,7 @@ impl Default for AutomationSettings {
             cleanup_days: Some(7),
             gatekeeper_drafts: false,
             model: None,
+            sort_model: None,
         }
     }
 }

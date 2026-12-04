@@ -61,12 +61,14 @@ export default function InboxAutomationPage({ onOpenAi }: { onOpenAi: () => void
   const [instructionAccount, setInstructionAccount] = useState<AccountId | "all">("all");
   const [excluding, setExcluding] = useState("");
   const [model, setModel] = useState("");
+  const [sortModel, setSortModel] = useState("");
 
   useEffect(() => {
     void getInboxAutomation().then(
       (v) => {
         show(v);
         setModel(v.model ?? "");
+        setSortModel(v.sortModel ?? "");
       },
       (error) => setStatus({ kind: "error", text: String(error) }),
     );
@@ -107,7 +109,14 @@ export default function InboxAutomationPage({ onOpenAi }: { onOpenAi: () => void
     if (!asked) return;
     const next = change(asked);
     // Shown at once; the last save's answer replaces it.
-    show({ ...asked, ...next, model: next.model === undefined ? asked.model : (next.model ?? undefined) });
+    const kept = (field: string | null | undefined, before: string | undefined) =>
+      field === undefined ? before : (field ?? undefined);
+    show({
+      ...asked,
+      ...next,
+      model: kept(next.model, asked.model),
+      sortModel: kept(next.sortModel, asked.sortModel),
+    });
     const mine = ++saves.current;
     saving.current = saving.current
       .then(() => saveInboxAutomation(next))
@@ -378,38 +387,76 @@ export default function InboxAutomationPage({ onOpenAi }: { onOpenAi: () => void
 
       {(labelsOn || draftsOn) && (
         <Group
-          title="Model"
-          note="Sorting runs on every new email, so a small, fast model keeps the cost down. Leave it empty to use the model in Settings → AI."
+          title="Models"
+          note={`Sorting runs on every new email, so a small, fast model has labels up in a moment and keeps the cost down${
+            view.sortDefault ? ` (${view.sortDefault} unless you choose another)` : ""
+          }. Drafts are written with the model in Settings → AI unless you choose another here.`}
         >
-          <Row label="Model for inbox automation" htmlFor="automation-model">
-            <form
-              className="flex items-center gap-1.5"
-              onSubmit={(e) => {
-                e.preventDefault();
-                save(() => ({ model: model.trim() || null }));
-              }}
-            >
-              <input
-                id="automation-model"
-                spellCheck={false}
-                placeholder="Same as Settings → AI"
-                value={model}
-                onChange={(e) => setModel(e.target.value)}
-                className={`${INPUT} w-56`}
-              />
-              <button
-                type="submit"
-                className="btn btn-sm h-8 rounded-lg"
-                disabled={model.trim() === (view.model ?? "")}
-              >
-                Save
-              </button>
-            </form>
-          </Row>
+          <ModelRow
+            id="automation-sort-model"
+            label="Model for sorting"
+            placeholder={view.sortDefault ?? "Same as drafts"}
+            value={sortModel}
+            saved={view.sortModel}
+            onChange={setSortModel}
+            onSave={() => save(() => ({ sortModel: sortModel.trim() || null }))}
+          />
+          <ModelRow
+            id="automation-model"
+            label="Model for drafts"
+            placeholder="Same as Settings → AI"
+            value={model}
+            saved={view.model}
+            onChange={setModel}
+            onSave={() => save(() => ({ model: model.trim() || null }))}
+          />
         </Group>
       )}
 
       <StatusLine status={status} />
     </>
+  );
+}
+
+/** A model field with its own Save: empty goes back to `placeholder`'s model. */
+function ModelRow({
+  id,
+  label,
+  placeholder,
+  value,
+  saved,
+  onChange,
+  onSave,
+}: {
+  id: string;
+  label: string;
+  placeholder: string;
+  value: string;
+  saved: string | undefined;
+  onChange: (value: string) => void;
+  onSave: () => void;
+}) {
+  return (
+    <Row label={label} htmlFor={id}>
+      <form
+        className="flex items-center gap-1.5"
+        onSubmit={(e) => {
+          e.preventDefault();
+          onSave();
+        }}
+      >
+        <input
+          id={id}
+          spellCheck={false}
+          placeholder={placeholder}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          className={`${INPUT} w-56`}
+        />
+        <button type="submit" className="btn btn-sm h-8 rounded-lg" disabled={value.trim() === (saved ?? "")}>
+          Save
+        </button>
+      </form>
+    </Row>
   );
 }

@@ -5,9 +5,14 @@ use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use serde::{Deserialize, Serialize};
-use spark_ai::{Effort, OPENAI_BASE_URL, ProviderConfig};
+use spark_ai::{ANTHROPIC_BASE_URL, Effort, OPENAI_BASE_URL, ProviderConfig};
 
 const FILE_NAME: &str = "ai.json";
+
+/// What inbox automation sorts mail with on Anthropic's own API when no
+/// model is chosen for it: sorting runs on every new email, and a small,
+/// fast model has labels up in a moment.
+pub const SORTING_MODEL: &str = "claude-haiku-5-5";
 
 /// The three choices in Settings → AI. Each keeps its own key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,6 +121,35 @@ impl AiSettings {
             .and_then(|()| fs::write(&temp, json))
             .and_then(|()| fs::rename(&temp, &path))
             .map_err(|e| format!("Couldn't save {}: {e}", path.display()))
+    }
+
+    /// The model inbox automation sorts with when none is chosen for it:
+    /// [`SORTING_MODEL`] on Anthropic's own API. A proxy or another provider
+    /// may not have it, so there it's `None`, and sorting uses drafts' model.
+    pub fn sorting_default(&self) -> Option<&'static str> {
+        (self.preset == Preset::Anthropic
+            && self.config.base_url.trim_end_matches('/') == ANTHROPIC_BASE_URL)
+            .then_some(SORTING_MODEL)
+    }
+
+    /// Fits these settings to sorting inbox mail: `sort_model` if one is
+    /// chosen, else [`Self::sorting_default`], else drafts' `model`, else the
+    /// saved one; at low effort, as picking a label is a quick call.
+    pub fn for_sorting(&mut self, sort_model: Option<&str>, model: Option<&str>) {
+        let chosen = |m: Option<&str>| {
+            m.map(str::trim)
+                .filter(|m| !m.is_empty())
+                .map(str::to_owned)
+        };
+        if let Some(model) = chosen(sort_model)
+            .or_else(|| self.sorting_default().map(str::to_owned))
+            .or_else(|| chosen(model))
+        {
+            self.config.model = model;
+        }
+        if self.config.effort.is_some() {
+            self.config.effort = Some(Effort::Low);
+        }
     }
 
     /// What has to be filled in before AI can run, in words for the UI.
@@ -231,6 +265,61 @@ mod tests {
                 })
                 .is_err()
         );
+    }
+
+    fn anthropic(base_url: &str) -> AiSettings {
+        AiSettings {
+            preset: Preset::Anthropic,
+            config: ProviderConfig {
+                base_url: base_url.into(),
+                ..ProviderConfig::anthropic()
+            },
+        }
+    }
+
+    #[test]
+    fn sorting_runs_on_a_fast_model_at_low_effort() {
+        let sorting = |mut s: AiSettings, sort: Option<&str>, drafts: Option<&str>| {
+            s.for_sorting(sort, drafts);
+            (s.config.model, s.config.effort)
+        };
+        let low = Some(Effort::Low);
+        // Anthropic's own API: Haiku, whatever drafts are written with.
+        let official = anthropic(ANTHROPIC_BASE_URL);
+        assert_eq!(official.sorting_default(), Some(SORTING_MODEL));
+        assert_eq!(
+            sorting(official.clone(), None, Some("big")),
+            (SORTING_MODEL.into(), low)
+        );
+        assert_eq!(
+            sorting(anthropic("https://api.anthropic.com/"), Some(" "), None).0,
+            SORTING_MODEL
+        );
+        // One chosen for sorting wins.
+        assert_eq!(
+            sorting(official, Some(" mine "), Some("big")),
+            ("mine".into(), low)
+        );
+        // A proxy may not have Haiku: drafts' model, else the saved one.
+        let proxy = anthropic("https://gateway.example/anthropic");
+        assert_eq!(proxy.sorting_default(), None);
+        assert_eq!(
+            sorting(proxy.clone(), None, Some("big")),
+            ("big".into(), low)
+        );
+        assert_eq!(
+            sorting(proxy, None, None),
+            (ANTHROPIC_DEFAULT_MODEL.into(), low)
+        );
+        // Other providers have no effort to lower, and no default to offer.
+        let openai = AiSettings {
+            preset: Preset::OpenAi,
+            config: Preset::OpenAi
+                .normalize(ProviderConfig::openai_compatible("", "gpt"))
+                .unwrap(),
+        };
+        assert_eq!(openai.sorting_default(), None);
+        assert_eq!(sorting(openai, None, None), ("gpt".into(), None));
     }
 
     #[test]

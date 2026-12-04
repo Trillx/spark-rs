@@ -137,10 +137,16 @@ async fn round(app: &AppHandle) -> Duration {
             automation.problem(app, None);
             return LOOK_EVERY;
         }
-        let (client, key) = match app
-            .state::<AiState>()
-            .background_client(settings.model.as_deref())
-        {
+        // Sorting runs on a small, fast model (`AiState::sorting_client`),
+        // drafts on the one chosen for them. Both use the saved provider's key.
+        let ai = app.state::<AiState>();
+        let clients = ai
+            .sorting_client(settings.sort_model.as_deref(), settings.model.as_deref())
+            .and_then(|(sorter, _)| {
+                let (client, key) = ai.background_client(settings.model.as_deref())?;
+                Ok((sorter, client, key))
+            });
+        let (sorter, client, key) = match clients {
             Ok(ready) => ready,
             Err(message) => {
                 automation.failed(app, &engine.store(), message);
@@ -181,7 +187,7 @@ async fn round(app: &AppHandle) -> Duration {
                         return LOOK_EVERY;
                     }
                 };
-                let answer = complete(&client, &request).await;
+                let answer = complete(&sorter, &request).await;
                 let now = now_ms();
                 let verdicts = match answer {
                     Ok(Some(text)) => prompts::read_verdicts(&text, batch.ids.len())
@@ -774,6 +780,11 @@ pub struct AutomationView {
     gatekeeper_drafts: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sort_model: Option<String>,
+    /// What sorting uses with no `sort_model`; `None`: drafts' model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sort_default: Option<&'static str>,
     excluded: Vec<String>,
     instructions: Vec<DraftInstruction>,
     /// Why it isn't working, if it isn't.
@@ -796,6 +807,9 @@ pub struct AutomationChange {
     /// `Some(None)`: Settings → AI's model.
     #[serde(deserialize_with = "present")]
     model: Option<Option<String>>,
+    /// `Some(None)`: the default for sorting (`AutomationView::sort_default`).
+    #[serde(deserialize_with = "present")]
+    sort_model: Option<Option<String>>,
 }
 
 /// A field that's there, `null` too, as `Some`; one left out stays `None`.
@@ -825,14 +839,24 @@ fn merged(before: &AutomationSettings, change: AutomationChange, now: i64) -> Au
         draft_accounts: since(&before.draft_accounts, change.draft_accounts),
         cleanup_days: change.cleanup_days.unwrap_or(before.cleanup_days),
         gatekeeper_drafts: change.gatekeeper_drafts.unwrap_or(before.gatekeeper_drafts),
-        model: match change.model {
-            Some(model) => model.map(|m| m.trim().to_owned()).filter(|m| !m.is_empty()),
-            None => before.model.clone(),
-        },
+        model: chosen(change.model, &before.model),
+        sort_model: chosen(change.sort_model, &before.sort_model),
     }
 }
 
-fn view(store: &Store, automation: &Automation) -> Result<AutomationView, String> {
+/// A model field after a save: as it was if left out, `None` if cleared.
+fn chosen(change: Option<Option<String>>, before: &Option<String>) -> Option<String> {
+    match change {
+        Some(model) => model.map(|m| m.trim().to_owned()).filter(|m| !m.is_empty()),
+        None => before.clone(),
+    }
+}
+
+fn view(
+    store: &Store,
+    automation: &Automation,
+    sort_default: Option<&'static str>,
+) -> Result<AutomationView, String> {
     let settings = store.automation_settings().map_err(text)?;
     let problem = settings
         .is_on()
@@ -845,6 +869,8 @@ fn view(store: &Store, automation: &Automation) -> Result<AutomationView, String
         cleanup_days: settings.cleanup_days,
         gatekeeper_drafts: settings.gatekeeper_drafts,
         model: settings.model,
+        sort_model: settings.sort_model,
+        sort_default,
         excluded: store.auto_draft_excluded().map_err(text)?,
         instructions: store.draft_instructions().map_err(text)?,
         problem,
@@ -863,8 +889,13 @@ fn live(mailbox: &Mailbox) -> Result<(), String> {
 pub fn get_inbox_automation(
     mailbox: State<'_, Mailbox>,
     automation: State<'_, Automation>,
+    ai: State<'_, AiState>,
 ) -> Result<AutomationView, String> {
-    view(&mailbox.live.engine.store(), &automation)
+    view(
+        &mailbox.live.engine.store(),
+        &automation,
+        ai.sorting_default(),
+    )
 }
 
 #[tauri::command]
@@ -872,6 +903,7 @@ pub fn save_inbox_automation(
     app: AppHandle,
     mailbox: State<'_, Mailbox>,
     automation: State<'_, Automation>,
+    ai: State<'_, AiState>,
     change: AutomationChange,
 ) -> Result<AutomationView, String> {
     live(&mailbox)?;
@@ -892,7 +924,7 @@ pub fn save_inbox_automation(
         if !settings.is_on() {
             automation.problem(&app, None);
         }
-        view(&store, &automation)?
+        view(&store, &automation, ai.sorting_default())?
     };
     let _ = app.emit("mailbox-changed", ());
     wake(&app);
@@ -1151,7 +1183,7 @@ mod tests {
     #[test]
     fn the_default_view_is_off() {
         let store = Store::open_in_memory().unwrap();
-        let view = view(&store, &Automation::new()).unwrap();
+        let view = view(&store, &Automation::new(), None).unwrap();
         assert!(view.label_accounts.is_empty() && view.draft_accounts.is_empty());
         assert_eq!(view.cleanup_days, Some(7));
         assert_eq!(view.problem, None);
@@ -1613,6 +1645,17 @@ mod tests {
         let after = merged(&before, change(r#"{"model":"  big "}"#), 900);
         assert_eq!(after.model.as_deref(), Some("big"));
         assert_eq!(after.cleanup_days, Some(7));
+        // The sorting model is its own: saving one leaves drafts' alone.
+        let after = merged(&before, change(r#"{"sortModel":" fast "}"#), 900);
+        assert_eq!(
+            (after.sort_model.as_deref(), after.model.as_deref()),
+            (Some("fast"), Some("small"))
+        );
+        let after = merged(&after, change(r#"{"sortModel":null}"#), 900);
+        assert_eq!(
+            (after.sort_model, after.model.as_deref()),
+            (None, Some("small"))
+        );
     }
 
     #[test]

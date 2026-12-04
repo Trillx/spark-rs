@@ -26,8 +26,12 @@ export interface InboxAutomation {
   cleanupDays: number | null;
   /** Drafts for senders still waiting in the Gatekeeper. */
   gatekeeperDrafts: boolean;
-  /** Used instead of Settings → AI's model. */
+  /** Drafts are written with it instead of Settings → AI's model. */
   model?: string;
+  /** Mail is sorted with it. */
+  sortModel?: string;
+  /** What sorting uses with no `sortModel` (a small, fast model); left out, it's drafts' model. */
+  sortDefault?: string;
   excluded: string[];
   instructions: DraftInstruction[];
   /** Why it isn't working, if it isn't (e.g. no API key). */
@@ -36,11 +40,12 @@ export interface InboxAutomation {
 
 /**
  * What a save changes. What it leaves out stays as saved, so a page open in another window can't put
- * back what this one changed. `model: null` goes back to Settings → AI's.
+ * back what this one changed. `model: null` goes back to Settings → AI's, `sortModel: null` to `sortDefault`.
  */
 export type InboxAutomationChange = Partial<
   Pick<InboxAutomation, "labelAccounts" | "labelsOff" | "draftAccounts" | "cleanupDays" | "gatekeeperDrafts"> & {
     model: string | null;
+    sortModel: string | null;
   }
 >;
 

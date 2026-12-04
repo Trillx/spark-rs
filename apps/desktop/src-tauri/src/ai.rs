@@ -138,12 +138,41 @@ impl AiState {
         &self,
         model: Option<&str>,
     ) -> Result<(AiClient, Option<String>), String> {
+        self.background(|settings| {
+            if let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) {
+                settings.config.model = model.to_owned();
+            }
+        })
+    }
+
+    /// The client inbox automation sorts mail with: `sort_model`, else a
+    /// small, fast one where the provider has it, else drafts' `model`
+    /// (`AiSettings::for_sorting`).
+    pub(crate) fn sorting_client(
+        &self,
+        sort_model: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<(AiClient, Option<String>), String> {
+        self.background(|settings| settings.for_sorting(sort_model, model))
+    }
+
+    /// The model sorting uses when none is chosen for it, for Settings;
+    /// `None` when it's drafts' model, or AI isn't set up.
+    pub(crate) fn sorting_default(&self) -> Option<&'static str> {
+        AiSettings::load(&self.config_dir)
+            .ok()
+            .flatten()
+            .and_then(|s| s.sorting_default())
+    }
+
+    fn background(
+        &self,
+        fit: impl FnOnce(&mut AiSettings),
+    ) -> Result<(AiClient, Option<String>), String> {
         let Some(mut settings) = AiSettings::load(&self.config_dir)? else {
             return Err("Choose a provider and add your API key in Settings → AI.".into());
         };
-        if let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) {
-            settings.config.model = model.to_owned();
-        }
+        fit(&mut settings);
         let key = self.keys.get(settings.preset)?;
         if let Some(missing) = settings.missing(key.is_some(), true) {
             return Err(missing);
