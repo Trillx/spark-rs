@@ -94,7 +94,7 @@ export const EFFORTS: { key: Effort; label: string }[] = [
 
 /** Suggestions before the provider's own list is loaded. */
 export const KNOWN_MODELS: Record<Preset, string[]> = {
-  anthropic: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-1"],
+  anthropic: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"],
   openai: [],
   custom: [],
 };

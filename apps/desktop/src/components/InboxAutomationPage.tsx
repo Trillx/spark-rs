@@ -10,11 +10,13 @@ import {
   type InboxAutomation,
   type InboxAutomationChange,
 } from "../automation";
+import { KNOWN_MODELS, getAiSettings, listAiModels } from "../ai";
 import { onSettingsChanged } from "../api";
 import { isDemoMode, useAccounts } from "../lib/accounts";
 import { AUTO_LABELS, AUTO_LABEL_ORDER } from "../lib/autoLabels";
 import type { AccountId, AutoLabel } from "../types";
 import AccountMark from "./AccountMark";
+import ModelPicker from "./ModelPicker";
 import { Group, INPUT, Row, StatusLine, Switch, type Status } from "./Settings";
 
 /** What each Auto-Label is for, under its switch. */
@@ -62,6 +64,7 @@ export default function InboxAutomationPage({ onOpenAi }: { onOpenAi: () => void
   const [excluding, setExcluding] = useState("");
   const [model, setModel] = useState("");
   const [sortModel, setSortModel] = useState("");
+  const models = useModelList();
 
   useEffect(() => {
     void getInboxAutomation().then(
@@ -398,8 +401,9 @@ export default function InboxAutomationPage({ onOpenAi }: { onOpenAi: () => void
             placeholder={view.sortDefault ?? "Same as drafts"}
             value={sortModel}
             saved={view.sortModel}
+            models={models}
             onChange={setSortModel}
-            onSave={() => save(() => ({ sortModel: sortModel.trim() || null }))}
+            onSave={(chosen) => save(() => ({ sortModel: chosen.trim() || null }))}
           />
           <ModelRow
             id="automation-model"
@@ -407,8 +411,9 @@ export default function InboxAutomationPage({ onOpenAi }: { onOpenAi: () => void
             placeholder="Same as Settings → AI"
             value={model}
             saved={view.model}
+            models={models}
             onChange={setModel}
-            onSave={() => save(() => ({ model: model.trim() || null }))}
+            onSave={(chosen) => save(() => ({ model: chosen.trim() || null }))}
           />
         </Group>
       )}
@@ -418,13 +423,43 @@ export default function InboxAutomationPage({ onOpenAi }: { onOpenAi: () => void
   );
 }
 
-/** A model field with its own Save: empty goes back to `placeholder`'s model. */
+/**
+ * The models Settings → AI's provider offers, fetched the first time a picker
+ * opens. Until then, or if fetching fails, the ones we know for that provider.
+ */
+function useModelList() {
+  const [options, setOptions] = useState<string[]>([]);
+  const [loading, setLoading] = useState(false);
+  const fetched = useRef(false);
+
+  function load() {
+    if (fetched.current) return;
+    fetched.current = true;
+    setLoading(true);
+    void (async () => {
+      const settings = await getAiSettings().catch(() => null);
+      const known = settings ? KNOWN_MODELS[settings.preset] : [];
+      setOptions(known);
+      const listed = await listAiModels().catch(() => {
+        fetched.current = false; // try again next time the menu opens
+        return [];
+      });
+      setOptions([...new Set([...listed, ...known])]);
+      setLoading(false);
+    })();
+  }
+
+  return { options, loading, load };
+}
+
+/** A model field with its own Save: empty goes back to `placeholder`'s model. Picking from the menu saves at once. */
 function ModelRow({
   id,
   label,
   placeholder,
   value,
   saved,
+  models,
   onChange,
   onSave,
 }: {
@@ -433,8 +468,9 @@ function ModelRow({
   placeholder: string;
   value: string;
   saved: string | undefined;
+  models: ReturnType<typeof useModelList>;
   onChange: (value: string) => void;
-  onSave: () => void;
+  onSave: (value: string) => void;
 }) {
   return (
     <Row label={label} htmlFor={id}>
@@ -442,16 +478,22 @@ function ModelRow({
         className="flex items-center gap-1.5"
         onSubmit={(e) => {
           e.preventDefault();
-          onSave();
+          onSave(value);
         }}
       >
-        <input
+        <ModelPicker
           id={id}
-          spellCheck={false}
+          className="w-56"
           placeholder={placeholder}
           value={value}
-          onChange={(e) => onChange(e.target.value)}
-          className={`${INPUT} w-56`}
+          options={models.options}
+          loading={models.loading}
+          onChange={onChange}
+          onPick={(chosen) => {
+            onChange(chosen);
+            if (chosen !== (saved ?? "")) onSave(chosen);
+          }}
+          onOpen={models.load}
         />
         <button type="submit" className="btn btn-sm h-8 rounded-lg" disabled={value.trim() === (saved ?? "")}>
           Save

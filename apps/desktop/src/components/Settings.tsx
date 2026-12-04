@@ -142,6 +142,7 @@ import About from "./About";
 import { CertificateDialog } from "./Dialog";
 import type { Updates } from "../lib/updates";
 import Dropdown, { MenuItem } from "./Dropdown";
+import ModelPicker from "./ModelPicker";
 import SignatureFrame, { type SignatureFrameHandle } from "./SignatureFrame";
 import TemplatesPage, { type TemplateDraft } from "./TemplatesPage";
 import InboxAutomationPage from "./InboxAutomationPage";
@@ -3140,22 +3141,22 @@ function AiPage() {
         </Row>
         <Row label="Model" htmlFor="ai-model" description={preset === "anthropic" ? "Claude Opus 5.5 by default." : undefined}>
           <div className="flex items-center gap-1.5">
-            <input
+            <ModelPicker
               id="ai-model"
-              list="ai-models"
-              spellCheck={false}
-              placeholder={preset === "custom" ? "e.g. llama3.3" : "e.g. gpt-5.5"}
               value={form.model}
-              onChange={(e) => setForm({ ...form, model: e.target.value })}
-              onBlur={() => commit({})}
-              onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
-              className={`${INPUT} w-[220px]`}
+              options={suggestions}
+              loading={status.kind === "busy"}
+              placeholder={preset === "custom" ? "e.g. llama3.3" : "e.g. gpt-5.5"}
+              onChange={(model) => setForm({ ...form, model })}
+              onPick={(model) => {
+                setForm({ ...form, model });
+                commit({ model });
+              }}
+              onCommit={() => commit({})}
+              onOpen={() => {
+                if (models.length === 0 && (hasKey || keyOptional) && status.kind !== "busy") void loadModels();
+              }}
             />
-            <datalist id="ai-models">
-              {suggestions.map((id) => (
-                <option key={id} value={id} />
-              ))}
-            </datalist>
             <button
               className="btn btn-ghost btn-sm btn-square h-8 rounded-lg text-text-2"
               data-tip="Load the provider's models"
