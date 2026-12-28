@@ -4833,7 +4833,18 @@ fn graph_mail_keyed_anew_is_stored_once() {
         "busy has a change to push"
     );
 
-    // The search's copy goes, its priority and reminder kept on the sync's.
+    // A rule sorted the search's copy.
+    store
+        .conn
+        .execute_batch(&format!(
+            "INSERT INTO rules_checked (message_id, checked_at) VALUES ({twin}, 10);
+             INSERT INTO rule_runs (rule_name, message_id, at, did, undo)
+             VALUES ('Bills', {twin}, 10, '[]', '{{}}');"
+        ))
+        .unwrap();
+
+    // The search's copy goes, its priority, its reminder and what rules did
+    // kept on the sync's.
     assert!(
         store
             .rekey_remote(account_id, twin, Some("immutable-1"))
@@ -4850,6 +4861,13 @@ fn graph_mail_keyed_anew_is_stored_once() {
         )
         .unwrap();
     assert_eq!(reply_to, Some(synced));
+    for table in ["rules_checked", "rule_runs"] {
+        let on: i64 = store
+            .conn
+            .query_row(&format!("SELECT message_id FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(on, synced, "{table}");
+    }
 
     // Mail stored once takes its new id; mail the server lost goes.
     assert!(

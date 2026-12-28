@@ -36,3 +36,25 @@ _Avoid_: Out of date, versions behind
 **Release**:
 A build whose version number was bumped, which gets a name and release notes.
 _Avoid_: Stable, channel
+
+### Sorting mail
+
+**Rule**:
+What the user set to happen to new mail that meets its conditions. Rules run in spark-rs, not on the mail server.
+_Avoid_: Filter, server rule, automation
+
+**Label**:
+A name and color the user made to put on emails, as many on one as they like. It never moves an email.
+_Avoid_: Tag, category, Gmail label
+
+**Auto-Label**:
+The one built-in label AI gives an email, such as To respond or FYI.
+_Avoid_: Smart label, AI label
+
+**Folder**:
+A place on the mail server an email is in, one at a time.
+_Avoid_: Label, mailbox
+
+**Smart folder**:
+A saved search, shown as a list. No email is kept in it.
+_Avoid_: Virtual folder, saved search

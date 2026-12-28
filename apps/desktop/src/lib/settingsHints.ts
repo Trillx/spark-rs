@@ -206,8 +206,8 @@ export const HINTS = {
       example: "You read an email and leave it for later. The next time you open the Inbox, it's here.",
     },
     folderCards: {
-      text: "Useful when a rule on your mail server moves mail to a folder before it gets to the Inbox. Once you've read an email, it leaves the card and stays in its folder.",
-      example: "Mail from orders@example.com goes to your Orders folder. Star Orders, and new orders show in the Inbox too.",
+      text: "Shows mail that a rule, here or on your mail server, moves straight to a starred folder. Once read, it leaves the card and stays in its folder.",
+      example: "A rule moves mail from orders@example.com to your Orders folder. Star Orders, and new orders show in the Inbox too.",
     },
   },
   gatekeeper: {
