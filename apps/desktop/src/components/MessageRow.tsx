@@ -14,7 +14,7 @@ import {
   Zap,
   type LucideIcon,
 } from "lucide-react";
-import { memo, useEffect, useReducer } from "react";
+import { memo, useEffect, useReducer, type MouseEvent } from "react";
 import type { Message } from "../types";
 import { dragMessage } from "../lib/drag";
 import { formatFullDate, formatLater, formatLaterShort, formatListDate } from "../lib/format";
@@ -39,6 +39,8 @@ export interface RowActions {
   read: (m: Message) => void;
   /** Opens the Command Center for this row. */
   more: (m: Message) => void;
+  /** Right-click: the email's menu at the pointer, or the selection's if the row is in it. */
+  menu: (m: Message, e: MouseEvent<HTMLElement>) => void;
   /** Copies the email's sign-in code (see `rowCode`). */
   copyCode: (m: Message) => void;
 }
@@ -105,6 +107,7 @@ function MessageRow({
         if (e.ctrlKey || e.metaKey || e.shiftKey) actions.pick(m.id, e.shiftKey);
         else actions.open(m.id);
       }}
+      onContextMenu={(e) => actions.menu(m, e)}
       // Onto a sidebar list: a folder, Inbox, Archive, Trash, Spam or Pins.
       onPointerDown={(e) => dragMessage(e, m)}
       style={{ height: ROW_HEIGHT }}

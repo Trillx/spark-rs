@@ -26,6 +26,7 @@ import {
   House,
   Inbox,
   KeyRound,
+  ListFilter,
   LayoutGrid,
   List,
   ListChecks,
@@ -62,7 +63,15 @@ import {
   ZoomOut,
   type LucideIcon,
 } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
 import {
   QUICK_REPLIES,
   cancelCompose,
@@ -157,12 +166,16 @@ import {
   announceMailEdited,
 } from "./api";
 import { labelMessages } from "./labels";
+import type { RuleDraft } from "./rules";
+import { ruleFromMessage } from "./lib/rules";
 import BulkPanel, { type BulkActions, type Selection } from "./components/BulkPanel";
 import PlannedList, { type ReminderActions, type ScheduledActions } from "./components/PlannedList";
 import type { AiRequest } from "./components/AiMenu";
 import CalendarScreen from "./components/CalendarScreen";
 import CommandCenter, { type Command } from "./components/CommandCenter";
+import ContextMenu from "./components/ContextMenu";
 import HomeScreen from "./components/HomeScreen";
+import RuleBuilder from "./components/RuleBuilder";
 import { LabelPickerDialog } from "./components/LabelPicker";
 import Composer, {
   draftHasContent,
@@ -198,9 +211,11 @@ import type { DraftCard, EmailRef } from "./assistant";
 import { AccountsContext, isDemoMode, isFromYou } from "./lib/accounts";
 import { joinAddresses, parseEntry, replyRecipients, splitAddresses } from "./lib/addresses";
 import { badgeIcon } from "./lib/badge";
+import { hasSelectedText, keepsBrowserMenu } from "./lib/browserMenu";
 import { changeLabel, createLabel, reloadLabels, removeLabel, useLabels, useLabelsLoaded } from "./lib/labels";
-import { hasLabel, withLabel } from "./lib/userLabels";
+import { hasLabel, labelStates, withLabel } from "./lib/userLabels";
 import { clearContent, forgetContent, loadContent } from "./lib/content";
+import type { Menu } from "./lib/contextMenu";
 import { remoteImagesAllowed } from "./lib/remoteImages";
 import {
   asThread,
@@ -211,6 +226,7 @@ import {
   saveMinimize,
 } from "./lib/conversation";
 import { isDraft } from "./lib/drafts";
+import { emailMenu, labelMenu, reminderMenu, scheduledMenu } from "./lib/emailMenu";
 import { andMore, canUnsubscribe, settleEach, unsubscribeTargets } from "./lib/unsubscribe";
 import { copiedText } from "./lib/signInCode";
 import { draftLeft, goneNotice, markTrying, stuckNotice } from "./lib/outbox";
@@ -372,6 +388,27 @@ type Palette =
   | { kind: "remind"; targetIds: number[]; ifNoReply: boolean }
   | { kind: "move"; targetIds: number[] }
   | { kind: "label"; targetIds: number[] };
+
+/** What a right-click menu is for. */
+type MenuTarget =
+  /** A row's conversation; with `card`, one email's card in the open conversation. */
+  | { kind: "email"; id: number; card?: boolean }
+  /** A group row, by its newest email: all of its conversations. */
+  | { kind: "group"; id: number }
+  /** The selected rows. */
+  | { kind: "selection" }
+  | { kind: "scheduled" | "reminder"; id: number };
+
+interface OpenMenu {
+  target: MenuTarget;
+  /** Where it was asked for, in the window. */
+  x: number;
+  y: number;
+  /** The row it's for, marked while it's open. */
+  anchor: Element | null;
+  /** Tells one menu from the next, which starts afresh. */
+  nonce: number;
+}
 
 /** Folders moved to lately, newest first, per account: the Move picker offers them first. */
 const MOVE_RECENT_KEY = "spark-rs.move-recent";
@@ -636,6 +673,12 @@ export default function App() {
   /** Emails a reply is being written for by "Auto-Draft a reply". */
   const [drafting, setDrafting] = useState<ReadonlySet<number>>(new Set());
   const [palette, setPalette] = useState<Palette | null>(null);
+  /** The right-click menu that's open. */
+  const [menu, setMenu] = useState<OpenMenu | null>(null);
+  /** Emails to move to a new folder, while its name is asked for. */
+  const [movingToNew, setMovingToNew] = useState<number[] | null>(null);
+  /** The rule builder is open, started from an email. */
+  const [ruleFor, setRuleFor] = useState<RuleDraft | null>(null);
   /** List rows (conversations) selected for a batch action. */
   const [picked, setPicked] = useState<ReadonlySet<number>>(new Set());
   /** Where Shift-click and Shift+arrow selections reach from. */
@@ -2359,8 +2402,8 @@ export default function App() {
     setSelectedId(next);
   }
 
-  /** A batch action on the selected conversations (or `rows`); a big one asks first. */
-  function batch(run: (rows: Message[]) => void, rows = batchRows) {
+  /** A batch action on the conversations `rows`; a big one asks first. */
+  function batch(rows: Message[], run: (rows: Message[]) => void) {
     if (!rows.length) return;
     const emails = rows.reduce((n, m) => n + threadOf(m).length, 0);
     if (emails <= HEAVY_BATCH) return run(rows);
@@ -2377,28 +2420,31 @@ export default function App() {
   const pinnedThread = (m: Message) => threadOf(m).some((x) => x.pinned);
   const priorityThread = (m: Message) => threadOf(m).some((x) => x.priority);
 
-  const selection: Selection = {
-    count: pickedMessages.length,
-    allDone: pickedMessages.every((m) => m.state === "done"),
-    anyUnread: pickedMessages.some((m) => threadOf(m).some((x) => x.unread)),
-    allPinned: pickedMessages.every(pinnedThread),
-    allPriority: pickedMessages.every(priorityThread),
-    allAside: pickedMessages.every((m) => m.state === "aside"),
-    allSnoozed: pickedMessages.every((m) => m.state === "snoozed"),
-    allSpam: pickedMessages.every(inSpam),
-    allDeleted: pickedMessages.every((m) => m.state === "deleted"),
-    anyUnsubscribe: pickedMessages.some((m) => threadOf(m).some((x) => canUnsubscribe(x) && !fromYou(x))),
-  };
+  /** What conversations have in common, for the names of what can be done to them. */
+  const selectionOf = (rows: Message[]): Selection => ({
+    count: rows.length,
+    allDone: rows.every((m) => m.state === "done"),
+    anyUnread: rows.some((m) => threadOf(m).some((x) => x.unread)),
+    allPinned: rows.every(pinnedThread),
+    allPriority: rows.every(priorityThread),
+    allAside: rows.every((m) => m.state === "aside"),
+    allSnoozed: rows.every((m) => m.state === "snoozed"),
+    allSpam: rows.every(inSpam),
+    allDeleted: rows.every((m) => m.state === "deleted"),
+    anyUnsubscribe: rows.some((m) => threadOf(m).some((x) => canUnsubscribe(x) && !fromYou(x))),
+  });
+  const selection = selectionOf(pickedMessages);
 
-  const bulk: BulkActions = {
+  /** What can be done to all of `targets` at once. */
+  const bulkFor = (targets: Message[]): BulkActions => ({
     done: () =>
-      batch((rows) =>
+      batch(targets, (rows) =>
         rows.every((m) => m.state === "done" && !remindedIn(m).length)
           ? act(rows.flatMap(together), { state: "inbox" }, `${conversationCount(rows)} moved to Inbox`, ICONS.inbox)
           : doneAll(rows),
       ),
     trash: () =>
-      batch((rows) => {
+      batch(targets, (rows) => {
         if (rows.every((m) => m.state === "deleted")) return deleteForeverAsk(rows.flatMap(together));
         const drafts = rows.filter((m) => isDraft(m, folders)).map((m) => m.id);
         const mail = rows.filter((m) => !isDraft(m, folders) && m.state !== "deleted").flatMap(trashedWith);
@@ -2411,7 +2457,7 @@ export default function App() {
         } else showToast(text, undo, ICONS.trash);
       }),
     read: () =>
-      batch((rows) => {
+      batch(targets, (rows) => {
         const unread = rows.flatMap(threadOf).filter((x) => x.unread);
         if (unread.length) {
           holdRows(unread);
@@ -2419,13 +2465,13 @@ export default function App() {
         } else act(rows.map(own), { unread: true }, `${conversationCount(rows)} marked as unread`, ICONS.read);
       }),
     pin: () =>
-      batch((rows) =>
+      batch(targets, (rows) =>
         rows.every(pinnedThread)
           ? act(rows.flatMap(threadOf).filter((x) => x.pinned), { pinned: false }, `${conversationCount(rows)} unpinned`, ICONS.pin)
           : act(rows.filter((m) => !pinnedThread(m)).map(own), { pinned: true }, `${conversationCount(rows)} pinned`, ICONS.pin),
       ),
     priority: () =>
-      batch((rows) =>
+      batch(targets, (rows) =>
         rows.every(priorityThread)
           ? act(
               rows.flatMap(threadOf).filter((x) => x.priority),
@@ -2441,7 +2487,7 @@ export default function App() {
             ),
       ),
     aside: () =>
-      batch((rows) =>
+      batch(targets, (rows) =>
         rows.every((m) => m.state === "aside" && !remindedIn(m).length)
           ? act(rows.flatMap(together), backOnTop(), `${conversationCount(rows)} moved to Inbox`, ICONS.inbox)
           : act(
@@ -2452,19 +2498,20 @@ export default function App() {
               rows.flatMap(remindedIn),
             ),
       ),
-    snooze: (p) => batch((rows) => snoozeRows(rows, p)),
-    snoozeCustom: () => askSnoozeTime(batchRows),
-    remind: () => remindMenu(batchRows),
+    snooze: (p) => batch(targets, (rows) => snoozeRows(rows, p)),
+    snoozeCustom: () => askSnoozeTime(targets),
+    remind: () => remindMenu(targets),
     unsnooze: () =>
-      batch((rows) =>
+      batch(targets, (rows) =>
         act(rows.flatMap(together), { state: "inbox" }, `${conversationCount(rows)} back in the Inbox`, ICONS.inbox),
       ),
-    spam: () => batch(spam),
-    move: () => openMove(batchRows),
-    label: () => openLabels(batchRows),
-    unsubscribe: () => unsubscribeAll(batchRows),
+    spam: () => batch(targets, spam),
+    move: () => openMove(targets),
+    label: () => openLabels(targets),
+    unsubscribe: () => unsubscribeAll(targets),
     clear: clearPicked,
-  };
+  });
+  const bulk = bulkFor(batchRows);
 
   function snoozeRows(rows: Message[], p: LaterPreset) {
     snoozeUntil(rows, laterTime(p), p.label.toLowerCase());
@@ -2692,7 +2739,7 @@ export default function App() {
       title: "Snooze until",
       confirmLabel: "Snooze",
       initial: laterTime(presetOf("tomorrow")),
-      run: (at) => batch((targets) => snoozeUntil(targets, at), rows),
+      run: (at) => batch(rows, (targets) => snoozeUntil(targets, at)),
     });
   }
 
@@ -3923,6 +3970,11 @@ export default function App() {
         }
         return;
       }
+      // With text selected, the browser's menu is the one that can copy it.
+      if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
+        if (!typing && !calendarOpen && !hasSelectedText(e.target) && openMenuByKey(e.target)) e.preventDefault();
+        return;
+      }
       const action = matchShortcut(e);
       if (!action) return;
       // The Home Screen hides the list: only its own keys, or the open email's, act.
@@ -4045,6 +4097,259 @@ export default function App() {
       }
     }
     return commands;
+  }
+
+  // ---- right-click menus ----
+
+  /** Opens a menu at the pointer, unless the browser's own is wanted there (selected text). */
+  function openMenu(e: ReactMouseEvent<HTMLElement>, target: MenuTarget) {
+    const el = e.target as Element;
+    if (keepsBrowserMenu(el, e.clientX, e.clientY)) return;
+    // Inside a menu or popover of the row's own.
+    const over = el.closest("[role='menu'], [role='dialog']");
+    if (over && e.currentTarget.contains(over)) return;
+    e.preventDefault();
+    showMenu(target, e.clientX, e.clientY, e.currentTarget);
+  }
+
+  function showMenu(target: MenuTarget, x: number, y: number, anchor: Element | null) {
+    setMenu({ target, x, y, anchor, nonce: Date.now() });
+  }
+
+  /** A row's menu: the selection's if the row is in it. A row outside it leaves the selection as it is. */
+  const rowTarget = (id: number): MenuTarget =>
+    pickedRows.length > 1 && pickedRows.includes(id)
+      ? { kind: "selection" }
+      : { kind: model.groups.has(id) ? "group" : "email", id };
+
+  /** A row of Scheduled or Reminders, whose rows are in the order of their items. */
+  function openPlannedMenu(e: ReactMouseEvent<HTMLElement>, kind: "scheduled" | "reminder") {
+    const row = (e.target as Element).closest("[role='listitem']");
+    if (!row?.parentElement) return;
+    const items: { id: number }[] = inAccount<ScheduledView | ReminderView>(kind === "scheduled" ? scheduled : reminders);
+    const item = items[[...row.parentElement.children].indexOf(row)];
+    if (item) showMenu({ kind, id: item.id }, e.clientX, e.clientY, row);
+  }
+
+  /**
+   * The Menu key and Shift+F10: the menu of the email that has the focus (one of the Home Screen's,
+   * a new sender's, or a card of the open conversation), else of the selection or the current row.
+   * False if there's none.
+   */
+  function openMenuByKey(focus: EventTarget | null): boolean {
+    const at = (target: MenuTarget, el: Element | null | undefined) => {
+      const box = el?.getBoundingClientRect();
+      if (box) showMenu(target, box.left + Math.min(48, box.width / 2), Math.max(box.top, 0) + Math.min(40, box.height), el!);
+      else showMenu(target, window.innerWidth / 3, window.innerHeight / 4, null);
+      return true;
+    };
+    const focused = focus instanceof Element ? focus.closest<HTMLElement>("[data-email], [data-message]") : null;
+    if (focused?.dataset.email) return at({ kind: "email", id: Number(focused.dataset.email) }, focused);
+    if (focused?.dataset.message) return at({ kind: "email", id: Number(focused.dataset.message), card: true }, focused);
+
+    const cursor = selectedId === null ? null : rowOf(selectedId);
+    const several = !homeShown && pickedRows.length > 0;
+    const id = several ? (cursor !== null && pickedRows.includes(cursor) ? cursor : pickedRows[0]) : (current?.id ?? null);
+    if (id === null) return false;
+    const target: MenuTarget = several
+      ? { kind: "selection" }
+      : { kind: cursorGroup && !homeShown ? "group" : "email", id };
+    const group = model.groups.get(rowOf(id));
+    const row = listScroll.current?.querySelector(
+      group ? `[data-group="${CSS.escape(group.key)}"]` : `[data-row="${rowOf(id)}"]`,
+    );
+    // The list doesn't show it (one column, a window of its own): the open conversation does.
+    if (!row) return at(target, document.querySelector("[data-thread-header]"));
+    const [box, list] = [row.getBoundingClientRect(), listScroll.current!.getBoundingClientRect()];
+    if (box.top >= list.top && box.bottom <= list.bottom) return at(target, row);
+    // Scrolled away: back in view first, as a scroll closes the menu.
+    row.scrollIntoView({ block: "nearest" });
+    requestAnimationFrame(() => at(target, row));
+    return true;
+  }
+
+  /** The open menu's entries, and a line saying what it acts on; null once that's gone. */
+  function menuFor(target: MenuTarget): { menu: Menu; title?: string } | null {
+    switch (target.kind) {
+      case "email":
+        return emailMenuOf(target.id, target.card);
+      case "group":
+        return rowsMenu(model.groups.get(target.id)?.items.flatMap((m) => byId.get(m.id) ?? []) ?? []);
+      case "selection":
+        return rowsMenu(pickedMessages);
+      case "scheduled": {
+        const item = scheduled.find((x) => x.id === target.id);
+        if (!item) return null;
+        const { edit, sendNow, reschedule, cancel } = scheduledActions;
+        return {
+          menu: scheduledMenu({
+            edit: () => edit(item),
+            sendNow: () => sendNow(item),
+            reschedule: () => reschedule(item),
+            cancel: () => cancel(item),
+          }),
+        };
+      }
+      case "reminder": {
+        const item = reminders.find((x) => x.id === target.id);
+        if (!item) return null;
+        const { open, done, change, remove } = reminderActions;
+        return {
+          menu: reminderMenu({
+            open: item.message === undefined ? undefined : () => open(item),
+            done: item.due ? () => done(item) : undefined,
+            change: () => change(item),
+            remove: () => remove(item),
+          }),
+        };
+      }
+    }
+  }
+
+  /**
+   * One conversation's menu. On an email's `card` in the open conversation, answering, trashing and the
+   * sender are about that email, and the rest about the conversation, as its toolbar has it.
+   */
+  function emailMenuOf(id: number, card = false): { menu: Menu } | null {
+    const email = byId.get(id);
+    if (!email) return null;
+    const opened = (card ? (openMessage ?? ownMessage) : undefined) ?? email;
+    const m = asThread(opened, threadOf(opened));
+    const one = card && threadOf(opened).length > 1;
+    return {
+      menu: emailMenu(
+        {
+          count: 1,
+          card: one,
+          draft: isDraft(m, folders),
+          waiting: email.screening && email.state === "inbox",
+          blocked: email.state === "blocked",
+          spam: inSpam(m),
+          deleted: (one ? email : m).state === "deleted",
+          // On an email a reminder brought back, Done ends the reminder.
+          done: m.state === "done" && !own(m).reminder,
+          aside: m.state === "aside",
+          snoozed: m.state === "snoozed",
+          unread: m.unread,
+          pinned: m.pinned,
+          priority: m.priority,
+          muted: m.muted === true,
+          reminded: reminderIndex.has(m.id),
+          yours: fromYou(email),
+          canUnsubscribe: canUnsubscribe(email),
+          domain: decidableDomain(email.address),
+        },
+        {
+          reply: () => reply(email),
+          replyAll: () => void replyAll(email),
+          forward: () => void forward(email),
+          editDraft: () => void editDraft(m),
+          sendDraft: () => actions.sendDraft(m),
+          accept: () => actions.accept(email),
+          acceptAndOpen: () => actions.acceptAndOpen(email),
+          acceptAndDone: () => actions.acceptAndDone(email),
+          acceptDomain: () => actions.acceptDomain(email),
+          block: () => actions.block(email),
+          blockDomain: () => actions.blockDomain(email),
+          done: () => actions.done(m),
+          read: () => actions.read(one ? email : m),
+          pin: () => actions.pin(m),
+          priority: () => actions.priority(m),
+          aside: () => actions.aside(m),
+          snooze: laterPresets().map((p) => ({ ...p, detail: presetDetail(p), run: () => actions.snooze(m, p) })),
+          snoozeCustom: () => actions.snoozeCustom(m),
+          unsnooze: () => actions.unsnooze(m),
+          remind: () => actions.remind(m),
+          mute: () => actions.mute(m),
+          ...moveRuns([own(m)]),
+          labels: labelsFor([own(m)]),
+          // Rules leave your own mail alone.
+          createRule: fromYou(email) ? undefined : () => setRuleFor(ruleFromMessage(email)),
+          notSpam: () => actions.spam(m),
+          unsubscribe: () => actions.unsubscribe(email),
+          popOut: THREAD_WINDOW === null ? () => popOut(m) : undefined,
+          trash: () => (one ? actions.trashOne(email) : actions.trash(m)),
+          deleteForever: () => actions.deleteForever(m),
+        },
+      ),
+    };
+  }
+
+  /** The menu of several rows' conversations; what only makes sense for one email isn't in it. */
+  function rowsMenu(targets: Message[]): { menu: Menu; title?: string } | null {
+    if (targets.length <= 1) return targets.length ? emailMenuOf(targets[0].id) : null;
+    const s = selectionOf(targets);
+    const run = bulkFor(targets);
+    const others = targets.filter((m) => !fromYou(m));
+    return {
+      title: plural(targets.length, "email"),
+      menu: emailMenu(
+        {
+          count: targets.length,
+          draft: targets.every((m) => isDraft(m, folders)),
+          waiting: targets.every((m) => m.screening && m.state === "inbox"),
+          blocked: targets.every((m) => m.state === "blocked"),
+          spam: s.allSpam,
+          deleted: s.allDeleted,
+          done: s.allDone,
+          aside: s.allAside,
+          snoozed: s.allSnoozed,
+          unread: s.anyUnread,
+          pinned: s.allPinned,
+          priority: s.allPriority,
+          muted: false,
+          yours: others.length === 0,
+          canUnsubscribe: s.anyUnsubscribe,
+        },
+        {
+          accept: () => batch(targets, gatekeeper.acceptSender),
+          block: () => batch(others, gatekeeper.blockSender),
+          done: run.done,
+          read: run.read,
+          pin: run.pin,
+          priority: run.priority,
+          aside: run.aside,
+          snooze: laterPresets().map((p) => ({ ...p, detail: presetDetail(p), run: () => run.snooze(p) })),
+          snoozeCustom: run.snoozeCustom,
+          unsnooze: run.unsnooze,
+          remind: run.remind,
+          ...moveRuns(targets),
+          labels: labelsFor(targets),
+          notSpam: run.spam,
+          unsubscribe: run.unsubscribe,
+          trash: run.trash,
+        },
+      ),
+    };
+  }
+
+  /** The Label submenu, for these conversations; drafts have no labels. */
+  function labelsFor(rows: Message[]): Menu | undefined {
+    const mail = rows.filter((m) => !isDraft(m, folders));
+    if (!mail.length) return undefined;
+    const states = labelStates(mail.map((m) => asThread(m, threadOf(m))), labels);
+    return labelMenu(labels, states, (label, on) => batch(mail, (all) => setLabel(all, label, on)), () => openLabels(mail));
+  }
+
+  /** Move to Folder's submenu. Emails of several accounts only get the picker, which says why they can't move. */
+  function moveRuns(targets: Message[]) {
+    const movable = targets.filter((m) => !isDraft(m, folders));
+    const sameAccount = new Set(movable.map((m) => m.account)).size === 1;
+    const inAlready = (id: string) => movable.every((m) => id === `folder-${m.folder}`);
+    return {
+      recentFolders: sameAccount
+        ? moveCommands(movable).filter((c) => c.detail === "Recent" && !inAlready(c.id))
+        : [],
+      newFolder: sameAccount ? () => setMovingToNew(movable.map((m) => m.id)) : undefined,
+      moreFolders: () => openMove(targets),
+    };
+  }
+
+  /** The New Folder dialog's Create, for emails to move there. */
+  async function moveToNewFolder(ids: number[], name: string) {
+    const create = createAndMove(ids.flatMap((id) => byId.get(id) ?? []), name);
+    if (!create) throw `There's already a folder called “${name}”.`;
+    await create.run();
   }
 
   function actionCommands(targetId?: number): Command[] {
@@ -4190,6 +4495,17 @@ export default function App() {
                   shortcut: shortcutLabel("label"),
                   run: () => openLabels([own(m)]),
                 },
+                ...(fromYou(m)
+                  ? []
+                  : [
+                      {
+                        id: "create-rule",
+                        label: "Create Rule from This Email…",
+                        keywords: "filter automatic sort sender",
+                        Icon: ListFilter,
+                        run: () => setRuleFor(ruleFromMessage(m)),
+                      },
+                    ]),
                 ...labels.map((l) => {
                   const on = hasLabel(m, l.id);
                   return {
@@ -4500,6 +4816,13 @@ export default function App() {
         run: () => openSettings("signatures"),
       },
       {
+        id: "rule-settings",
+        label: "Manage rules",
+        keywords: "settings filters automatic sort folders create",
+        Icon: ListFilter,
+        run: () => openSettings("rules"),
+      },
+      {
         id: "label-settings",
         label: "Manage labels",
         keywords: "settings tags categories create rename color delete",
@@ -4557,7 +4880,7 @@ export default function App() {
                 label: "Discard Snooze",
                 Icon: Inbox,
                 run: () =>
-                  batch((rows) => act(rows.flatMap(together), { state: "inbox" }, "Snooze discarded", ICONS.inbox), snoozeTargets),
+                  batch(snoozeTargets, (rows) => act(rows.flatMap(together), { state: "inbox" }, "Snooze discarded", ICONS.inbox)),
               },
             ]
           : []),
@@ -4566,7 +4889,7 @@ export default function App() {
           label: p.label,
           Icon: Clock,
           detail: presetDetail(p),
-          run: () => batch((rows) => snoozeRows(rows, p), snoozeTargets),
+          run: () => batch(snoozeTargets, (rows) => snoozeRows(rows, p)),
         })),
         {
           id: "custom",
@@ -4587,7 +4910,7 @@ export default function App() {
       ? "Only if it's not answered"
       : "Only if I haven't replied";
   const remindAtTime = (at: number) => () =>
-    batch((rows) => remindRows(rows, at, remindIfNoReply), remindTargets);
+    batch(remindTargets, (rows) => remindRows(rows, at, remindIfNoReply));
   const remindCommands: Command[] = remindTargets.length
     ? [
         ...(remindTargets.some((m) => reminderIndex.has(m.id))
@@ -4651,11 +4974,13 @@ export default function App() {
     priority: actions.priority,
     read: actions.read,
     more: (m) => setPalette({ kind: "actions", targetId: m.id }),
+    menu: (m, e) => openMenu(e, rowTarget(m.id)),
     copyCode: actions.copyCode,
   });
 
   const threadActions: ThreadActions = {
     ...actions,
+    menu: (m, e, card) => openMenu(e, { kind: "email", id: m.id, card }),
     setAutoLabel: (thread, label) => void setConversationLabel(thread, label),
     labels: {
       set: (m, label, on) => setLabel([own(m)], label, on),
@@ -4881,6 +5206,12 @@ export default function App() {
   const windowShown = THREAD_WINDOW === null ? null : (openMessage ?? (toast?.undo ? ownMessage : undefined) ?? null);
   const windowConversation =
     windowShown && windowShown !== openMessage ? conversationOf(conversations, windowShown) : conversation;
+  /** What the open right-click menu says, as things are now. */
+  const menuShown = menu && menuFor(menu.target);
+  // What it was for is gone: it doesn't come back with it.
+  useEffect(() => {
+    if (menu && !menuShown) setMenu(null);
+  });
   const showList = twoColumns || !openMessage;
   const showReader = twoColumns || openMessage !== null;
   const readerLeft = THREAD_WINDOW !== null ? 0 : sidebarSpace + (twoColumns && !homeShown ? listWidthUsed : 0);
@@ -4947,7 +5278,10 @@ export default function App() {
   return (
     <AccountsContext value={accounts}>
       <RemindersContext value={reminderIndex}>
-      <div className="flex h-full bg-base-100 text-base-content">
+      <div
+        // The row a right-click menu is for stays outlined while the menu is open.
+        className="flex h-full bg-base-100 text-base-content [&_[data-menu-open]]:ring-2 [&_[data-menu-open]]:ring-inset [&_[data-menu-open]]:ring-primary/70"
+      >
         {THREAD_WINDOW === null ? (
           <>
         <Sidebar
@@ -4990,6 +5324,7 @@ export default function App() {
                 setPicked(new Set());
                 openConversation(m.id);
               }}
+              onMenu={(m, e) => openMenu(e, { kind: "email", id: m.id })}
               onDismiss={(m) => updateHome((s) => dismissFromHome(s, m.id))}
               onClearAll={() => updateHome((s) => clearHomeFeed(s, Date.now()))}
               onSearch={openSearch}
@@ -5036,11 +5371,16 @@ export default function App() {
               onPointerDownCapture={() => (scrollPane.current = "list")}
             >
               {isPlannedList(view.folder) && view.search === null ? (
-                view.folder === "scheduled" ? (
-                  <PlannedList kind="scheduled" items={inAccount(scheduled)} actions={scheduledActions} />
-                ) : (
-                  <PlannedList kind="reminders" items={inAccount(reminders)} actions={reminderActions} />
-                )
+                <div
+                  className="contents"
+                  onContextMenu={(e) => openPlannedMenu(e, view.folder === "scheduled" ? "scheduled" : "reminder")}
+                >
+                  {view.folder === "scheduled" ? (
+                    <PlannedList kind="scheduled" items={inAccount(scheduled)} actions={scheduledActions} />
+                  ) : (
+                    <PlannedList kind="reminders" items={inAccount(reminders)} actions={reminderActions} />
+                  )}
+                </div>
               ) : (
                 <MessageList
                   model={model}
@@ -5059,6 +5399,7 @@ export default function App() {
                     act(unread, { unread: false }, `${plural(unread.length, "email")} marked as read`, ICONS.read);
                   }}
                   onOpenGroup={(key) => changeView({ sub: { kind: "group", key } }, true)}
+                  onGroupMenu={(id, e) => openMenu(e, rowTarget(id))}
                   onBack={() => changeView({ sub: null }, true)}
                   onModeChange={setMode}
                   onSearchOpen={openSearch}
@@ -5178,6 +5519,18 @@ export default function App() {
 
         {draft && !replyInline && composerElement}
 
+        {menu && menuShown && (
+          <ContextMenu
+            key={menu.nonce}
+            menu={menuShown.menu}
+            label={menuShown.title ? `${menuShown.title}: actions` : "Email actions"}
+            title={menuShown.title}
+            x={menu.x}
+            y={menu.y}
+            anchor={menu.anchor}
+            onClose={() => setMenu(null)}
+          />
+        )}
         {palette?.kind === "actions" && (
           <CommandCenter
             key="actions"
@@ -5213,7 +5566,7 @@ export default function App() {
                 : `Label · ${labelTargets[0].subject || "No subject"}`
             }
             messages={labelTargets.map((m) => asThread(m, threadOf(m)))}
-            onToggle={(label, on) => batch((rows) => setLabel(rows, label, on), labelTargets)}
+            onToggle={(label, on) => batch(labelTargets, (rows) => setLabel(rows, label, on))}
             onCreate={(name) => createAndLabel(labelTargets, name)}
             onManage={() => openSettings("labels")}
             onClose={() => setPalette(null)}
@@ -5231,7 +5584,7 @@ export default function App() {
             }
             placeholder="Snooze until… (try “fri 3pm” or “in 2 hours”)"
             commands={snoozeCommands}
-            fallback={typedTime(Clock, (at) => () => batch((rows) => snoozeUntil(rows, at), snoozeTargets))}
+            fallback={typedTime(Clock, (at) => () => batch(snoozeTargets, (rows) => snoozeUntil(rows, at)))}
             onRun={(c) => {
               setPalette(null);
               c.run();
@@ -5301,6 +5654,23 @@ export default function App() {
           />
         )}
 
+        {ruleFor && (
+          <RuleBuilder
+            initial={ruleFor}
+            onApplied={({ text, undo }) => showToast(text, undo, ICONS.done)}
+            onClose={() => setRuleFor(null)}
+          />
+        )}
+        {movingToNew !== null && (
+          <PromptDialog
+            title="New Folder"
+            label={movingToNew.length === 1 ? "The email moves there." : `The ${movingToNew.length} emails move there.`}
+            placeholder="Folder name"
+            confirmLabel="Create and Move"
+            onSubmit={(name) => moveToNewFolder(movingToNew, name)}
+            onClose={() => setMovingToNew(null)}
+          />
+        )}
         {confirm && (
           <ConfirmDialog
             title={confirm.title}

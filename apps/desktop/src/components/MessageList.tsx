@@ -20,6 +20,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type MouseEvent,
   type ReactNode,
   type RefObject,
   type UIEvent,
@@ -87,6 +88,8 @@ interface Props {
   /** A starred folder's card: marks its emails read, which takes them off the card. */
   onReadAll: (items: Message[]) => void;
   onOpenGroup: (key: GroupKey) => void;
+  /** Right-click on a group row, by its newest email: a menu for all of its emails. */
+  onGroupMenu: (id: number, e: MouseEvent<HTMLElement>) => void;
   onBack: () => void;
   onModeChange: (mode: InboxMode) => void;
   onSearchOpen: () => void;
@@ -214,6 +217,7 @@ export default function MessageList(props: Props) {
             layout={b.layout}
             openId={props.openId}
             onOpen={rows.open}
+            onMenu={rows.menu}
             onShowAll={props.onOpenGatekeeper}
             onAccept={props.gatekeeper.acceptSender}
             onBlock={props.gatekeeper.blockSender}
@@ -232,6 +236,7 @@ export default function MessageList(props: Props) {
             picked={props.picked.has(b.items[0].id)}
             onOpen={() => props.onOpenGroup(b.key)}
             onPick={(range) => rows.pick(b.items[0].id, range)}
+            onMenu={(e) => props.onGroupMenu(b.items[0].id, e)}
           />,
         );
     }

@@ -1,5 +1,5 @@
 import { Check, CheckCheck, ChevronRight, Ellipsis, Mail, Minus, Plus, ThumbsDown, ThumbsUp, Zap } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useState, type MouseEvent, type ReactNode } from "react";
 import type { Message } from "../types";
 import { CARDS, GATEKEEPER, groupInfo, type CardKey, type GroupKey } from "../lib/layout";
 import type { ListLook } from "../lib/listIcons";
@@ -229,6 +229,7 @@ export function GatekeeperCard({
   layout,
   openId,
   onOpen,
+  onMenu,
   onShowAll,
   onAccept,
   onBlock,
@@ -239,6 +240,8 @@ export function GatekeeperCard({
   layout: "strip" | "grid";
   openId: number | null;
   onOpen: (id: number) => void;
+  /** Right-click on a sender's card: their newest email's menu. */
+  onMenu: (m: Message, e: MouseEvent<HTMLElement>) => void;
   onShowAll: () => void;
   /** All of one sender's messages. */
   onAccept: (items: Message[]) => void;
@@ -254,6 +257,7 @@ export function GatekeeperCard({
       items={group}
       open={group.some((m) => m.id === openId)}
       onOpen={() => onOpen(group[0].id)}
+      onMenu={(e) => onMenu(group[0], e)}
       onAccept={() => onAccept(group)}
       onBlock={() => onBlock(group)}
     />
@@ -318,12 +322,14 @@ function SenderCard({
   items,
   open,
   onOpen,
+  onMenu,
   onAccept,
   onBlock,
 }: {
   items: Message[];
   open: boolean;
   onOpen: () => void;
+  onMenu: (e: MouseEvent<HTMLElement>) => void;
   onAccept: () => void;
   onBlock: () => void;
 }) {
@@ -334,7 +340,9 @@ function SenderCard({
   };
   return (
     <div
+      data-email={m.id}
       onClick={onOpen}
+      onContextMenu={onMenu}
       className={`flex w-[236px] shrink-0 cursor-default snap-start flex-col rounded-2xl border p-3.5 ${
         open ? "border-primary bg-row-selected" : "border-hairline bg-card hover:bg-row-hover"
       }`}
@@ -394,6 +402,7 @@ export function GroupRow({
   picked = false,
   onOpen,
   onPick,
+  onMenu,
 }: {
   groupKey: GroupKey;
   items: Message[];
@@ -403,6 +412,7 @@ export function GroupRow({
   onOpen: () => void;
   /** Ctrl/⌘-click and Shift-click, as on rows. */
   onPick?: (range: boolean) => void;
+  onMenu?: (e: MouseEvent<HTMLElement>) => void;
 }) {
   const { label, Icon } = groupInfo(groupKey, items);
   const unread = items.filter((m) => m.unread).length;
@@ -421,6 +431,7 @@ export function GroupRow({
         if (onPick && (e.ctrlKey || e.metaKey || e.shiftKey)) onPick(e.shiftKey);
         else onOpen();
       }}
+      onContextMenu={onMenu}
       className={`group grid min-h-[60px] cursor-default grid-cols-[28px_26px_minmax(0,1fr)] rounded-lg py-[5px] pr-2.5 ${
         selected || picked ? "bg-row-selected" : "hover:bg-row-hover"
       }`}

@@ -4,6 +4,7 @@ import { LucideProvider } from "lucide-react";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import MeetingPopup from "./components/MeetingPopup";
+import { limitBrowserMenu } from "./lib/browserMenu";
 import { applyTerminal, loadTerminal } from "./lib/terminal";
 import { applyTheme, loadTheme } from "./lib/theme";
 import "./styles.css";
@@ -12,6 +13,7 @@ import "./styles.css";
 // which can change it while the pop-up is open.
 applyTheme(loadTheme());
 applyTerminal(loadTerminal());
+limitBrowserMenu();
 window.addEventListener("storage", () => {
   applyTheme(loadTheme());
   applyTerminal(loadTerminal());

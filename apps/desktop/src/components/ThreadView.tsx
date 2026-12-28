@@ -42,7 +42,7 @@ import {
   Zap,
   type LucideIcon,
 } from "lucide-react";
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { QUICK_REPLIES, SUMMARY_STYLES, type QuickReply, type SummaryStyle } from "../ai";
 import { senderStatus } from "../api";
 import type { AccountView, Attachment, AutoLabel, Category, Message, MessageContent, SenderStatus } from "../types";
@@ -98,6 +98,8 @@ import SummaryCard, { type SummaryState } from "./SummaryCard";
 
 export interface ThreadActions {
   close: () => void;
+  /** Right-click: the conversation's menu, or with `card`, that email's card's. */
+  menu: (m: Message, e: MouseEvent<HTMLElement>, card?: boolean) => void;
   done: (m: Message) => void;
   /** Its conversation to Trash; deleted for good if it's there already. */
   trash: (m: Message) => void;
@@ -394,6 +396,8 @@ export default function ThreadView({
         />
       )}
       <div
+        data-thread-header
+        onContextMenu={(e) => actions.menu(m, e)}
         className={`mx-3 flex items-center gap-x-2 gap-y-1 border-b px-3 pb-3 pt-2 ${
           scrolled ? "border-hairline" : "flex-wrap border-transparent"
         }`}
@@ -482,7 +486,7 @@ export default function ThreadView({
               <Fragment key={x.id}>
                 {i === firstNew && i > 0 && <NewMessagesLine />}
                 {collapsed.has(x.id) ? (
-                  <CollapsedCard message={x} onExpand={() => toggle(x.id)} />
+                  <CollapsedCard message={x} onExpand={() => toggle(x.id)} onMenu={(e) => actions.menu(x, e, true)} />
                 ) : (
                   <MessageCard
                     message={x}
@@ -734,9 +738,21 @@ function NewMessagesLine() {
 }
 
 /** An email collapsed to one line: who, the start of what they wrote, and when. */
-function CollapsedCard({ message: m, onExpand }: { message: Message; onExpand: () => void }) {
+function CollapsedCard({
+  message: m,
+  onExpand,
+  onMenu,
+}: {
+  message: Message;
+  onExpand: () => void;
+  onMenu: (e: MouseEvent<HTMLElement>) => void;
+}) {
   return (
-    <article data-message={m.id} className="scroll-mt-2 rounded-2xl border border-hairline bg-card">
+    <article
+      data-message={m.id}
+      onContextMenu={onMenu}
+      className="scroll-mt-2 rounded-2xl border border-hairline bg-card"
+    >
       <button
         className="flex w-full items-center gap-3 rounded-2xl px-5 py-2.5 text-left hover:bg-base-content/[0.03]"
         aria-expanded={false}
@@ -1487,6 +1503,7 @@ function CardHeader({
     <header
       className={`flex items-center gap-3 px-5 pb-1.5 pt-3.5 ${onCollapse ? "cursor-pointer" : ""}`}
       onClick={onCollapse}
+      onContextMenu={(e) => actions.menu(m, e, true)}
     >
       <Avatar name={m.from} size="lg" account={m.account} />
       {content ? (

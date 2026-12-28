@@ -485,6 +485,24 @@ that email again.
 If a folder, label or account a rule uses is deleted, the rule says so in
 Settings, and the rest of it keeps working.
 
+## The email menu
+
+Right-click an email anywhere it's listed (the Inbox's cards and lists, a
+folder, search results, new senders, the Home Screen) for what you can do with
+it, each with its shortcut: reply, mark as Done, snooze, get reminded of it,
+move it to a recent or a new folder, put your labels on it or take them off,
+make a rule from it, block the sender, open it in its own window. The Menu key or
+Shift+F10 opens the same menu for the current email. In an open conversation,
+right-click the subject for the conversation, or an email's header for that
+email: replying, moving to Trash and blocking the sender are then about that
+one.
+
+With several emails selected (Ctrl- or Shift-click), a right-click on one of
+them acts on them all; a right-click on another email acts on that one and
+leaves the selection alone. Arrows, Enter, Esc and an entry's first letters
+work in the menu. In the text of an email, and in text fields, a right-click
+still opens the usual menu for copying and pasting.
+
 ## Search
 
 Ctrl+F opens the search field at the top of the list. spark-rs keeps a

@@ -1,5 +1,5 @@
 import { ArrowUpDown, Bell, BellOff, Inbox, Pen, Search, Users, X, Zap } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
 import {
   greetingLine,
   secondLine,
@@ -71,6 +71,7 @@ export default function HomeScreen({
   onNewEmails,
   onFilter,
   onOpen,
+  onMenu,
   onDismiss,
   onClearAll,
   onSearch,
@@ -88,6 +89,8 @@ export default function HomeScreen({
   onNewEmails: () => void;
   onFilter: (filter: PreviewFilter) => void;
   onOpen: (m: Message) => void;
+  /** Right-click on an email of the feed. */
+  onMenu: (m: Message, e: MouseEvent<HTMLElement>) => void;
   onDismiss: (m: Message) => void;
   onClearAll: () => void;
   onSearch: () => void;
@@ -190,6 +193,7 @@ export default function HomeScreen({
             items={items}
             now={now}
             onOpen={onOpen}
+            onMenu={onMenu}
             onDismiss={onDismiss}
             onClearAll={onClearAll}
           />
@@ -227,6 +231,7 @@ function Feed({
   items,
   now,
   onOpen,
+  onMenu,
   onDismiss,
   onClearAll,
 }: {
@@ -234,6 +239,7 @@ function Feed({
   items: Message[];
   now: number;
   onOpen: (m: Message) => void;
+  onMenu: (m: Message, e: MouseEvent<HTMLElement>) => void;
   onDismiss: (m: Message) => void;
   onClearAll: () => void;
 }) {
@@ -251,7 +257,7 @@ function Feed({
       </div>
       <ul className="space-y-1">
         {items.map((m) => (
-          <li key={m.id} className="group/row relative">
+          <li key={m.id} data-email={m.id} className="group/row relative rounded-lg" onContextMenu={(e) => onMenu(m, e)}>
             <button
               onClick={() => onOpen(m)}
               aria-label={`Open the email from ${m.from || m.address}: ${m.subject || "No subject"}`}
