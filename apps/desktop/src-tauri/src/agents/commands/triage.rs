@@ -516,7 +516,8 @@ fn all_accounts(env: &Env) -> Result<Vec<i64>, Fail> {
 }
 
 /// Spark's follow-up reminder: the email comes back to the top of the Inbox
-/// at `date` unless someone answered. spark-rs sets them on email you sent.
+/// at `date` unless it was answered: by someone else if the user sent it, by
+/// the user if they received it.
 fn remind(env: &Env, a: &Args, view: &View, named: &[&Message], set: bool) -> Done {
     let at = if set {
         let date = a
@@ -537,16 +538,6 @@ fn remind(env: &Env, a: &Args, view: &View, named: &[&Message], set: bool) -> Do
         .iter()
         .map(|a| a.email.to_lowercase())
         .collect();
-    if set
-        && let Some(m) = named
-            .iter()
-            .find(|m| !own.contains(&m.from_address.to_lowercase()))
-    {
-        return Err(Fail::Error(format!(
-            "Email {} isn't one the user sent. spark-rs reminds about email you sent if nobody answers; snooze this one instead.",
-            m.id
-        )));
-    }
     // A reminder can belong to another account than the email it's on
     // (a reply sent from one account to another's email): it needs triage
     // in its own account too.
@@ -582,16 +573,25 @@ fn remind(env: &Env, a: &Args, view: &View, named: &[&Message], set: bool) -> Do
                 }
                 Some(at) => {
                     let header = store.headers(m.id).map_err(db)?.and_then(|h| h.message_id);
+                    let received = !own.contains(&m.from_address.to_lowercase());
+                    let sent_to = m.to.join(", ");
+                    let from = Some(m.from_name.trim()).filter(|name| !name.is_empty());
                     let id = store
                         .add_reminder(&NewReminder {
                             account_id: m.account_id,
                             message_id: header.as_deref().map(|h| h.trim_matches(['<', '>'])),
                             reply_to: None,
                             subject: &m.subject,
-                            to: &m.to.join(", "),
-                            sent_at: m.date,
+                            to: if received {
+                                from.unwrap_or(&m.from_address)
+                            } else {
+                                &sent_to
+                            },
+                            sent_at: if received { now_ms() } else { m.date },
                             remind_at: at,
                             if_no_reply: true,
+                            about: Some(m.id),
+                            on_received: received,
                         })
                         .map_err(db)?;
                     undo.push(Step::Reminder {

@@ -45,7 +45,7 @@ pub use gatekeeper::{
     Change, Decision, GatekeeperMode, Screen, SenderStatus, domain_of, is_public_domain,
 };
 pub use priority::PriorityUndo;
-pub use reminders::{NewReminder, Reminder, RemovedReminder};
+pub use reminders::{NewReminder, Reminder, ReminderChange, RemovedReminder, Woken};
 pub use rusqlite::Error;
 pub use search::{Query, Term};
 pub use signatures::{DefaultSignature, Signature};
@@ -312,9 +312,12 @@ pub struct Message {
     /// The conversation it's part of (see `conversations`): messages that
     /// share it show together in the thread view.
     pub conversation: i64,
-    /// When it last came back from Snooze (Unix ms): the Inbox puts it
-    /// there, at the top, rather than at its date.
+    /// When it last came back from Snooze or Set Aside (Unix ms): the Inbox
+    /// puts it there, at the top, rather than at its date.
     pub returned_at: Option<i64>,
+    /// While it's set aside, since when (Unix ms); `None` for mail set aside
+    /// before that was kept.
+    pub aside_at: Option<i64>,
     /// Its conversation is muted: new mail in it doesn't notify.
     pub muted: bool,
     /// A reminder that came due on it: it waits in the Inbox until Done.
@@ -386,6 +389,9 @@ pub struct Patch {
     /// or Deleted for the Archive or Trash folder. Takes precedence over
     /// `state`.
     pub folder: Option<i64>,
+    /// Puts it in the Inbox at this time rather than at its date
+    /// (`Message::returned_at`).
+    pub returned_at: Option<i64>,
 }
 
 /// A local change the server hasn't seen yet.
@@ -506,6 +512,9 @@ pub struct Store {
     people: RefCell<Option<contacts::People>>,
     /// Names this opening's log of changed messages (see `changes`).
     log: i64,
+    /// Reminders seen past their time and waiting for a sync, by id and
+    /// time, with when that was first seen (see `wake_reminders`).
+    overdue: HashMap<(i64, i64), i64>,
 }
 
 /// Sync writes that commit together, so a fetched chunk or page of mail
@@ -710,10 +719,10 @@ static WAKE_SNOOZED: LazyLock<String> = LazyLock::new(|| {
             state = CASE WHEN {blocked} THEN 'blocked' ELSE 'inbox' END,
             screening = CASE WHEN {blocked} THEN 0 ELSE screening END,
             returned_at = CASE WHEN {blocked} THEN NULL ELSE snoozed_until END,
-            snoozed_until = NULL, unread = 1,
-            changed_at = CASE WHEN remote_unread = 1 AND NOT {blocked} THEN changed_at ELSE ?1 END
+            snoozed_until = NULL,
+            changed_at = CASE WHEN {blocked} THEN ?1 ELSE changed_at END
          WHERE state = 'snoozed' AND snoozed_until IS NOT NULL AND snoozed_until <= ?1
-         RETURNING id"
+         RETURNING id, COALESCE(conversation, id), date"
     )
 });
 
@@ -750,7 +759,7 @@ const MESSAGE_COLUMNS: &str = "id, account_id, category, state, snoozed_until, u
      json_extract(invite, '$.kind'), \
      (SELECT label FROM auto_labels WHERE message_id = messages.id), \
      (SELECT draft_id FROM auto_drafts WHERE message_id = messages.id ORDER BY created_at DESC, draft_id DESC LIMIT 1), \
-     content_rev, unsubscribe, sign_in_code";
+     content_rev, unsubscribe, sign_in_code, aside_at";
 
 /// The messages the list shows: all but drafts waiting in the outbox to be sent.
 const LISTED: &str = "id NOT IN (SELECT draft_message FROM outbox WHERE draft_message IS NOT NULL)";
@@ -988,6 +997,12 @@ impl Store {
             tx.pragma_update(None, "user_version", 30)?;
             tx.commit()?;
         }
+        if version < 31 {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(reminders::SCHEMA_ON_RECEIVED)?;
+            tx.pragma_update(None, "user_version", 31)?;
+            tx.commit()?;
+        }
         conn.execute_batch(contacts::WATCH_CONTACTS)?;
         conn.execute_batch(&changes::WATCH_MESSAGES)?;
         conn.execute_batch(drafts::WATCH_SENDS)?;
@@ -995,6 +1010,7 @@ impl Store {
             conn,
             people: RefCell::default(),
             log: changes::new_log(),
+            overdue: HashMap::new(),
         })
     }
 
@@ -1367,7 +1383,11 @@ impl Store {
             .conn
             .prepare_cached("SELECT account_id, cc_list, bcc_list FROM messages")?;
         let rows = stmt.query_map([], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
         })?;
         let mut out = Vec::new();
         for row in rows {
@@ -1561,6 +1581,9 @@ impl Store {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         let mut state = patch.state;
+        if let Some(at) = patch.returned_at {
+            m.returned_at = Some(at);
+        }
         if let Some(folder_id) = patch.folder {
             let filed = filing(&tx, m.account_id, folder_id)?;
             if filed == MessageState::Filed {
@@ -1573,6 +1596,11 @@ impl Store {
             if state != MessageState::Snoozed {
                 m.snoozed_until = None;
             }
+        }
+        if m.state != MessageState::Aside {
+            m.aside_at = None;
+        } else if before.state != MessageState::Aside {
+            m.aside_at = Some(now);
         }
         // Filed without a folder (an older undo): back where it was kept,
         // else wherever the server has it.
@@ -1597,6 +1625,7 @@ impl Store {
         tx.execute(
             "UPDATE messages SET state = ?2, snoozed_until = ?3, unread = ?4, pinned = ?5,
                 priority = ?6, screening = ?7, home_folder_id = ?10,
+                returned_at = ?11, aside_at = ?12,
                 changed_at = CASE
                     WHEN remote_place = ?8 AND (?8 != 'folder' OR ?10 IS NULL OR remote_folder_id = ?10)
                          AND remote_unread = ?4 AND remote_pinned = ?5 THEN 0
@@ -1615,6 +1644,8 @@ impl Store {
                 place_str(m.state.place()),
                 now,
                 home,
+                m.returned_at,
+                m.aside_at,
             ],
         )?;
         if before.folder != m.folder {
@@ -1637,17 +1668,39 @@ impl Store {
             }
         }
 
-        Self::end_reminders_of(&tx, id)?;
+        if (m.state, m.folder) != (before.state, before.folder) {
+            Self::end_reminders_of(&tx, id)?;
+        }
         tx.commit()?;
         self.message(id)
     }
 
-    /// Snoozed messages whose time has come go back to the inbox, unread,
-    /// at the top (`returned_at`), or to Blocked if their sender was blocked
-    /// meanwhile. Returns their ids.
+    /// Snoozed messages whose time has come go back to the inbox, at the top
+    /// (`returned_at`), or to Blocked if their sender was blocked meanwhile.
+    /// The newest of each conversation is unread, for the conversation to
+    /// show as such. Returns their ids.
     pub fn wake_snoozed(&self, now: i64) -> Result<Vec<i64>> {
-        let mut stmt = self.conn.prepare(&WAKE_SNOOZED)?;
-        stmt.query_map([now], |r| r.get(0))?.collect()
+        let tx = self.conn.unchecked_transaction()?;
+        let woken: Vec<(i64, i64, i64)> = tx
+            .prepare_cached(&WAKE_SNOOZED)?
+            .query_map([now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<_>>()?;
+        // By conversation, its newest: (date, id).
+        let mut newest: HashMap<i64, (i64, i64)> = HashMap::new();
+        for &(id, conversation, date) in &woken {
+            let kept = newest.entry(conversation).or_insert((date, id));
+            *kept = (*kept).max((date, id));
+        }
+        for (_, id) in newest.into_values() {
+            tx.execute(
+                "UPDATE messages SET unread = 1,
+                    changed_at = CASE WHEN remote_unread = 1 THEN changed_at ELSE ?2 END
+                 WHERE id = ?1",
+                params![id, now],
+            )?;
+        }
+        tx.commit()?;
+        Ok(woken.into_iter().map(|(id, ..)| id).collect())
     }
 
     /// Files a sender's mail under `category`, now and as it arrives, in
@@ -2418,6 +2471,7 @@ fn add_incoming_in(conn: &Connection, m: &Incoming, screen_new_senders: bool) ->
                 screening,
                 arrival_change(state)
             ])?;
+            unpark_conversation(conn, id)?;
             return Ok(Added::New(id));
         }
         // Flags follow the server where the user hasn't changed them;
@@ -2448,7 +2502,29 @@ fn add_incoming_in(conn: &Connection, m: &Incoming, screen_new_senders: bool) ->
     let id = insert_message(conn, m, state, screening, Place::Inbox)?;
     conn.prepare_cached("UPDATE messages SET changed_at = ?2 WHERE id = ?1")?
         .execute(params![id, arrival_change(state)])?;
+    unpark_conversation(conn, id)?;
     Ok(Added::New(id))
+}
+
+/// New mail arrived in the inbox as message `id`: if its conversation was
+/// snoozed or set aside, all of it comes back with it, instead of being left
+/// behind there or coming back again later. Not for mail waiting in the
+/// Gatekeeper, the user's own, or older mail a sync finds late.
+fn unpark_conversation(conn: &Connection, id: i64) -> Result<()> {
+    conn.prepare_cached(
+        "UPDATE messages SET state = 'inbox', snoozed_until = NULL, aside_at = NULL
+         FROM (SELECT id, account_id, conversation, date FROM messages
+               WHERE id = ?1 AND state = 'inbox' AND screening = 0
+                 AND from_address NOT IN (SELECT email FROM accounts)) AS new
+         WHERE messages.account_id = new.account_id AND messages.conversation = new.conversation
+           AND messages.state IN ('snoozed', 'aside')
+           AND NOT EXISTS (SELECT 1 FROM messages later
+                           WHERE later.account_id = new.account_id
+                             AND later.conversation = new.conversation
+                             AND later.state IN ('snoozed', 'aside') AND later.date > new.date)",
+    )?
+    .execute([id])?;
+    Ok(())
 }
 
 /// `Store::add_folder_message`, in the caller's transaction.
@@ -3015,6 +3091,7 @@ fn message_row(r: &Row) -> Result<Message> {
         content_rev: r.get(27)?,
         unsubscribe: r.get(28)?,
         sign_in_code: r.get(29)?,
+        aside_at: r.get(30)?,
     })
 }
 

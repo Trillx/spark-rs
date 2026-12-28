@@ -223,17 +223,17 @@ impl Live {
                     .iter()
                     .filter_map(|(&account, view)| Some((account, view.last_sync?)))
                     .collect();
-                let reminded = engine
+                let reminders = engine
                     .store()
                     .wake_reminders(now_ms(), &synced)
                     .unwrap_or_default();
-                if !returned.is_empty() || !reminded.is_empty() {
+                if !returned.is_empty() || reminders.changed {
                     let _ = app.emit("mailbox-changed", ());
                 }
                 if !returned.is_empty() {
                     notify::snooze_returned(&app, &engine, &returned);
                 }
-                notify::reminders_due(&app, &reminded);
+                notify::reminders_due(&app, &reminders.due);
             }
         });
     }

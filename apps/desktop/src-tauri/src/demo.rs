@@ -570,6 +570,7 @@ impl DemoMailbox {
             folder: Some(drafts_folder.id),
             conversation: None,
             returned_at: None,
+            aside_at: None,
             muted: false,
             reminder: None,
             invite_kind: None,
@@ -680,7 +681,14 @@ fn apply(message: &mut Message, patch: &Patch, folders: &[FolderView]) -> Result
             }
         });
     }
+    if let Some(at) = patch.returned_at {
+        message.returned_at = Some(at);
+    }
     if let Some(state) = state {
+        message.aside_at = match state {
+            MessageState::Aside => message.aside_at.or_else(|| Some(now_ms())),
+            _ => None,
+        };
         message.state = state;
         if state != MessageState::Snoozed {
             message.snoozed_until = None;
@@ -754,6 +762,7 @@ fn demo_messages(now_ms: i64) -> Vec<Message> {
             attachment: e.attachment,
             conversation: e.conversation,
             returned_at: None,
+            aside_at: None,
             muted: false,
             reminder: None,
             invite_kind: e.invite.map(|i| kind_name(i.kind)),

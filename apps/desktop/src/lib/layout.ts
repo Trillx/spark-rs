@@ -274,10 +274,13 @@ export type SearchHits = ReadonlyMap<string, ReadonlySet<number>>;
 
 const EMPTY_CONTEXT: ListContext = { accounts: [], folders: [], smartFolders: [], seen: [] };
 
-/** Where a message sorts in the Inbox: when it arrived, or when it came back from Snooze or a reminder if later. */
+/** Where a message sorts in the Inbox: when it arrived, or when it came back from Snooze, Set Aside or a reminder if later. */
 export const inboxTime = (m: Message) => Math.max(m.timestamp, m.returnedAt ?? 0, m.reminder?.at ?? 0);
 const newestFirst = (a: Message, b: Message) => b.timestamp - a.timestamp;
 const newestInInbox = (a: Message, b: Message) => inboxTime(b) - inboxTime(a);
+/** Where a message sorts in Set Aside: when it was set aside, or if that isn't known, when it arrived. */
+const asideTime = (m: Message) => m.asideAt ?? m.timestamp;
+const lastSetAside = (a: Message, b: Message) => asideTime(b) - asideTime(a) || newestFirst(a, b);
 const soonestBack = (a: Message, b: Message) => (a.snoozedUntil ?? 0) - (b.snoozedUntil ?? 0);
 const isLive = (m: Message) => m.state !== "deleted" && m.state !== "blocked";
 
@@ -463,7 +466,7 @@ export function listItems(
     case "snoozed":
       return live.filter((m) => m.state === key).sort(soonestBack);
     case "aside":
-      return live.filter((m) => m.state === key).sort(newestFirst);
+      return live.filter((m) => m.state === key).sort(lastSetAside);
     case "archive":
       return live.filter((m) => m.state === "done").sort(newestFirst);
     case "trash":
@@ -518,13 +521,13 @@ export function buildList(
     const label = listInfo(view.folder, ctx.folders, ctx.smartFolders)?.label ?? "Folder";
     const account = view.account !== "all" && accounts.find((a) => a.id === view.account)?.label;
     const title = account ? `${label} · ${account}` : label;
-    // Recently Seen keeps the order they were opened in; Snoozed goes by when mail comes back.
+    // Recently Seen keeps the order they were opened in; Snoozed goes by when mail comes back, Set Aside by when it left.
     const blocks: ListBlock[] =
       view.folder === "seen"
         ? items.map((m) => ({ kind: "row", message: m }))
         : view.folder === "snoozed"
           ? withReturnPeriods(items)
-          : withPeriods(items);
+          : withPeriods(items, view.folder === "aside" ? asideTime : undefined);
     return { ...rows.model(title, blocks), recipients: showsRecipients(view.folder, ctx.folders) };
   }
 

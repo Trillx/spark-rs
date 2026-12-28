@@ -39,6 +39,7 @@ import type {
   Prefs,
   PriorityUndo,
   QueuedChange,
+  ReminderChange,
   ReminderView,
   ScheduledView,
   SendStatusEvent,
@@ -188,6 +189,7 @@ export function syncNow(): Promise<void> {
 export function messageChanges(since: MessageMark | null): Promise<MessageChanges> {
   if (isTauri()) return invoke("message_changes", { since });
   wakeSnoozed();
+  wakeReminders();
   return Promise.resolve({ full: true, messages: structuredClone(browserMailbox) });
 }
 
@@ -418,7 +420,7 @@ export function deleteFolder(id: number): Promise<void> {
   return Promise.reject(DEMO_FOLDERS);
 }
 
-// ---- scheduled sends and reminders (the desktop app only) ----
+// ---- scheduled sends (the desktop app only) and reminders ----
 
 export function listScheduled(): Promise<ScheduledView[]> {
   if (isTauri()) return invoke("list_scheduled");
@@ -445,18 +447,73 @@ export function unscheduleSend(id: number, keepSchedule: boolean): Promise<Queue
 
 export function listReminders(): Promise<ReminderView[]> {
   if (isTauri()) return invoke("list_reminders");
-  return Promise.resolve([]);
+  wakeReminders();
+  return Promise.resolve(structuredClone(browserReminders).sort((a, b) => a.remindAt - b.remindAt));
 }
 
-/** Moves a reminder to `at`, or (null) removes it. */
-export function setReminder(id: number, at: number | null): Promise<void> {
+/**
+ * Sets a reminder on the conversations of `ids` for `at`, in place of any they have, or (null) takes theirs off.
+ * With `ifNoReply`, only if the newest email isn't answered: by someone else if you sent it, by you if you didn't.
+ * Resolves to what `undoReminders` takes.
+ */
+export function remindAbout(ids: number[], at: number | null, ifNoReply: boolean): Promise<ReminderChange[]> {
+  if (isTauri()) return mutate("remind_about", { ids, at, ifNoReply });
+  const change = browserReminderChange();
+  for (const id of ids) {
+    const asked = browserMailbox.find((m) => m.id === id);
+    if (!asked) continue;
+    const thread = browserMailbox.filter((m) => m === asked || sameConversation(m, asked));
+    setBrowserReminders(browserReminders.filter((r) => !thread.some((m) => m.id === r.message)));
+    if (at === null) continue;
+    const newest = thread.reduce((a, b) => (b.timestamp > a.timestamp ? b : a));
+    const own = BROWSER_ACCOUNTS.some((a) => a.email.toLowerCase() === newest.address.toLowerCase());
+    setBrowserReminders([
+      ...browserReminders,
+      {
+        id: ++browserReminderId,
+        account: newest.account,
+        to: own ? (newest.to ?? []).join(", ") : newest.from,
+        subject: newest.subject,
+        remindAt: at,
+        ifNoReply,
+        due: false,
+        message: newest.id,
+        onReceived: !own,
+      },
+    ]);
+  }
+  return Promise.resolve([change]);
+}
+
+/** Takes a reminder out; resolves to what `undoReminders` takes. */
+export function removeReminder(id: number): Promise<ReminderChange[]> {
+  if (isTauri()) return mutate("remove_reminder", { id });
+  const change = browserReminderChange();
+  setBrowserReminders(browserReminders.filter((r) => r.id !== id));
+  return Promise.resolve([change]);
+}
+
+/** Undoes `remindAbout` or `removeReminder`. */
+export function undoReminders(changes: ReminderChange[]): Promise<void> {
+  if (isTauri()) return mutate("undo_reminders", { changes });
+  for (const change of [...changes].reverse()) setBrowserReminders((change as BrowserReminderChange).before);
+  return Promise.resolve();
+}
+
+/** Moves a reminder to `at`. For one that was due, its old time undoes that: it's due again. */
+export function setReminder(id: number, at: number): Promise<void> {
   if (isTauri()) return mutate("set_reminder", { id, at });
+  setBrowserReminders(browserReminders.map((r) => (r.id === id ? { ...r, remindAt: at, due: false } : r)));
   return Promise.resolve();
 }
 
 /** Done on a reminder in the Inbox, or (false) its undo. */
 export function finishReminder(id: number, done: boolean): Promise<void> {
   if (isTauri()) return mutate("finish_reminder", { id, done });
+  const r = browserReminders.find((x) => x.id === id) ?? browserFinished.get(id);
+  if (!r) return Promise.resolve();
+  if (done) browserFinished.set(id, r);
+  setBrowserReminders([...browserReminders.filter((x) => x.id !== id), ...(done ? [] : [r])]);
   return Promise.resolve();
 }
 
@@ -779,7 +836,9 @@ export function updateMessage(id: number, patch: MessagePatch): Promise<Message>
   if (patch.folder !== undefined && folder?.account !== browserMailbox[index].account) {
     return Promise.reject(`No folder ${patch.folder} in this account.`);
   }
+  const { reminder } = browserMailbox[index];
   browserMailbox[index] = patched(browserMailbox[index], patch);
+  if (reminder && !browserMailbox[index].reminder) void finishReminder(reminder.id, true);
   return Promise.resolve(structuredClone(browserMailbox[index]));
 }
 
@@ -789,6 +848,8 @@ export function patched(message: Message, patch: MessagePatch): Message {
   if (patch.state !== undefined) {
     next.state = patch.state;
     if (patch.state !== "snoozed") delete next.snoozedUntil;
+    if (patch.state !== "aside") delete next.asideAt;
+    else if (message.state !== "aside") next.asideAt = Date.now();
     // Out of its folder, e.g. to the Archive or back to the Inbox.
     if (patch.state !== "filed" && message.folder !== undefined) {
       next.folders = message.folders?.filter((id) => id !== message.folder);
@@ -802,6 +863,9 @@ export function patched(message: Message, patch: MessagePatch): Message {
     next.folders = [...others, patch.folder];
     next.folder = patch.folder;
   }
+  // Moving an email a reminder brought back ends the reminder.
+  if (next.state !== "inbox" && (next.state !== message.state || next.folder !== message.folder)) delete next.reminder;
+  if (patch.returnedAt !== undefined) next.returnedAt = patch.returnedAt;
   if (patch.snoozedUntil !== undefined) next.snoozedUntil = patch.snoozedUntil;
   if (patch.unread !== undefined) next.unread = patch.unread;
   if (patch.pinned !== undefined) next.pinned = patch.pinned;
@@ -1445,11 +1509,43 @@ let browserPrefs: Prefs = {
   autoBcc: {},
 };
 
-/** Snoozed mail whose time has come goes back to the Inbox, unread, as the Rust side does. */
+/** Snoozed mail whose time has come goes back to the Inbox, each conversation's newest unread, as the Rust side does. */
 function wakeSnoozed(now = Date.now()) {
+  const woken = browserMailbox.filter((m) => m.state === "snoozed" && m.snoozedUntil !== undefined && m.snoozedUntil <= now);
+  for (const m of woken) {
+    const newest = !woken.some((x) => sameConversation(x, m) && x.timestamp > m.timestamp);
+    browserMailbox[browserMailbox.indexOf(m)] = {
+      ...patched(m, { state: "inbox" }),
+      unread: m.unread || newest,
+      returnedAt: m.snoozedUntil,
+    };
+  }
+}
+
+const sameConversation = (a: Message, b: Message) =>
+  a.account === b.account && a.conversation !== undefined && a.conversation === b.conversation;
+
+// The preview's reminders. No mail arrives in it, so nothing answers them.
+let browserReminders: ReminderView[] = [];
+let browserReminderId = 0;
+/** Those that were Done, for undo. */
+const browserFinished = new Map<number, ReminderView>();
+
+type BrowserReminderChange = ReminderChange & { before: ReminderView[] };
+const browserReminderChange = (): BrowserReminderChange => ({ undo: "reminders", before: browserReminders });
+
+function setBrowserReminders(reminders: ReminderView[]) {
+  browserReminders = reminders;
+  wakeReminders();
+}
+
+/** Reminders whose time has come bring their emails back to the Inbox. */
+function wakeReminders(now = Date.now()) {
+  browserReminders = browserReminders.map((r) => (r.due || r.remindAt > now ? r : { ...r, due: true }));
   for (const [i, m] of browserMailbox.entries()) {
-    if (m.state === "snoozed" && m.snoozedUntil !== undefined && m.snoozedUntil <= now) {
-      browserMailbox[i] = { ...patched(m, { state: "inbox" }), unread: true, returnedAt: m.snoozedUntil };
-    }
+    const due = browserReminders.find((r) => r.due && r.message === m.id);
+    if (m.reminder?.id === due?.id) continue;
+    const { reminder: _ended, ...rest } = m;
+    browserMailbox[i] = due ? { ...rest, reminder: { id: due.id, at: due.remindAt } } : rest;
   }
 }

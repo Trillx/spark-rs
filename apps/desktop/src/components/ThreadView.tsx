@@ -1,4 +1,5 @@
 import {
+  AlarmClock,
   AlignLeft,
   ArrowDownLeft,
   ArrowLeft,
@@ -56,6 +57,7 @@ import { conversationLabel } from "../lib/autoLabels";
 import { readingStart } from "../lib/conversation";
 import { decidableDomain, domainOf } from "../lib/gatekeeper";
 import { shownFromCache, useInlineImages, useMessageContent, type ContentState } from "../lib/content";
+import { reminderText, useReminder } from "../lib/reminders";
 import { allowRemoteImages, useRemoteImagesAllowed } from "../lib/remoteImages";
 import { canUnsubscribe } from "../lib/unsubscribe";
 import {
@@ -116,6 +118,8 @@ export interface ThreadActions {
   /** Asks for a day and time to snooze until. */
   snoozeCustom: (m: Message) => void;
   unsnooze: (m: Message) => void;
+  /** Opens Remind me, to set, change or remove its conversation's reminder. */
+  remind: (m: Message) => void;
   /** Mutes or unmutes its conversation. */
   mute: (m: Message) => void;
   unsubscribe: (m: Message) => void;
@@ -236,6 +240,7 @@ export default function ThreadView({
 }) {
   const screening = m.screening && m.state === "inbox";
   const blocked = m.state === "blocked";
+  const reminder = useReminder(m);
   /** A blocked sender's email stays hidden until asked for, as in Spark. */
   const [shown, setShown] = useState(false);
   const summaryRef = useRef<HTMLElement>(null);
@@ -405,8 +410,17 @@ export default function ThreadView({
         )}
         {m.state === "aside" && (
           <Pill className="bg-primary/10 text-primary">
-            <ArrowDownLeft size={12} /> Set aside
+            <ArrowDownLeft size={12} /> Set aside{m.asideAt !== undefined && ` ${formatListDate(m.asideAt)}`}
           </Pill>
+        )}
+        {reminder && (
+          <button
+            {...tipAttrs(hint("Change or remove the reminder", "remind"))}
+            className="inline-flex h-[22px] shrink-0 items-center gap-1 rounded-full bg-priority-fill px-2 text-xs font-medium text-priority hover:brightness-95"
+            onClick={() => actions.remind(m)}
+          >
+            <AlarmClock size={12} /> {reminderText(reminder)}
+          </button>
         )}
         {m.muted && (
           <Pill className="bg-base-200 text-text-2">
@@ -761,6 +775,7 @@ function Toolbar({
   actions: ThreadActions;
 }) {
   const isDone = m.state === "done";
+  const reminder = useReminder(m);
   return (
     <div role="toolbar" aria-label="Email thread toolbar" className="flex h-12 shrink-0 items-center gap-0.5 px-3">
       <div className="mr-1.5 flex h-8 items-center rounded-lg border border-hairline">
@@ -826,6 +841,13 @@ function Toolbar({
         ))}
         <MenuItem label="Pick date & time…" onSelect={() => actions.snoozeCustom(m)} />
       </Dropdown>
+      <ToolbarButton
+        tip={hint(reminder ? "Change Reminder" : "Remind Me", "remind", reminder ? undefined : "remind")}
+        Icon={AlarmClock}
+        active={reminder !== undefined}
+        iconClass={reminder ? "text-priority" : ""}
+        onClick={() => actions.remind(m)}
+      />
       <SummarizeButton message={m} summary={summary} onJump={onJumpToSummary} actions={actions} />
       <div className="ml-auto">
         <Dropdown

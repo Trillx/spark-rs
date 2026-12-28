@@ -30,9 +30,9 @@ and the +AI tools, rebuilt as a Windows app with a Rust core. Windows on ARM
 
 It differs from Spark on purpose in a few places. AI runs on your own
 Anthropic, OpenAI or OpenAI-compatible account. There's no sync server: the
-app talks to your mail servers itself, so snooze, Set Aside, Priority and
-new-sender screening stay on the computer you set them on. Gmail signs in with
-an app password. Nothing goes through spark-rs's servers, because there aren't
+app talks to your mail servers itself, so snooze, Set Aside, reminders,
+Priority and new-sender screening stay on the computer you set them on. Gmail
+signs in with an app password. Nothing goes through spark-rs's servers, because there aren't
 any.
 
 Created in [T3 Code](https://t3.codes).
@@ -56,7 +56,8 @@ Created in [T3 Code](https://t3.codes).
   Priority mail.
 - **Work and personal mail together.** Microsoft 365 through Microsoft Graph,
   Gmail with an app password, and any IMAP server, in one inbox.
-- **Fast triage.** Done, snooze, pin, Set Aside and Priority on single keys,
+- **Fast triage.** Done, snooze, pin, Set Aside, Remind Me and Priority on
+  single keys, snooze and reminder times typed in words ("fri 3pm"),
   Ctrl+K for every command, and six seconds to undo Done, Delete or a move
   before the server sees it.
 - **+AI on your own key.** Summaries, quick replies, and writing and rewriting
@@ -235,8 +236,8 @@ to the end of a list brings in older mail, 100 messages at a time (on
 Microsoft 365, mail from before the first 30 days doesn't pick up changes
 made in other apps, such as being read or moved). Done,
 Delete, read and pinned go back to the server after the 6-second undo
-window; Done archives (All Mail on Gmail). Snooze, Set Aside, Priority and
-new-sender screening stay on this computer.
+window; Done archives (All Mail on Gmail). Snooze, Set Aside, reminders,
+Priority and new-sender screening stay on this computer.
 
 On IMAP servers, moving mail requires MOVE or UIDPLUS, and removing old
 server drafts requires UIDPLUS. The app reports an error when safe removal

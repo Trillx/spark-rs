@@ -470,7 +470,8 @@ export function dropPatch(
     case "inbox":
       return m.state === "inbox" ? undefined : { state: "inbox" };
     case "archive":
-      return m.state === "done" ? undefined : { state: "done" };
+      // On one a reminder brought back, it ends the reminder.
+      return m.state === "done" && !m.reminder ? undefined : { state: "done" };
     case "trash":
       return m.state === "deleted" ? undefined : { state: "deleted" };
     case "pins":

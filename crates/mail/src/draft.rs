@@ -80,6 +80,20 @@ pub struct Remind {
     pub if_no_reply: bool,
 }
 
+impl Remind {
+    /// When it comes back, for an email that went out at `sent_at`: `at`, or
+    /// if that has passed (it was scheduled for later, or couldn't be sent
+    /// till then), the same time of day after it was sent. Nobody could have
+    /// answered an email before it went out.
+    pub fn after_sending(&self, sent_at: i64) -> i64 {
+        const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+        if self.at > sent_at {
+            return self.at;
+        }
+        self.at + ((sent_at - self.at) / DAY_MS + 1) * DAY_MS
+    }
+}
+
 /// A Send Later preset, fixed to the time the user chose it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SendLater {
@@ -426,6 +440,18 @@ mod tests {
             references: None,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_reminder_that_passed_before_the_email_went_out_moves_after_it() {
+        const HOUR: i64 = 60 * 60 * 1000;
+        let remind = Remind {
+            at: 9 * HOUR,
+            if_no_reply: true,
+        };
+        assert_eq!(remind.after_sending(8 * HOUR), 9 * HOUR);
+        assert_eq!(remind.after_sending(9 * HOUR), 33 * HOUR);
+        assert_eq!(remind.after_sending(60 * HOUR), (9 + 3 * 24) * HOUR);
     }
 
     #[test]

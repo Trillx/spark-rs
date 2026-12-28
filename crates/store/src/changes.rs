@@ -82,6 +82,7 @@ pub(crate) static WATCH_MESSAGES: LazyLock<String> = LazyLock::new(|| {
         "content_rev",
         "unsubscribe",
         "sign_in_code",
+        "aside_at",
     ];
     let changed = listed
         .iter()

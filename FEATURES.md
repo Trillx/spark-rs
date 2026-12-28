@@ -24,15 +24,15 @@ Last full check: 2026-10-26.
 | Feature | spark-rs | Notes |
 |---|:-:|---|
 | Unlimited Email Accounts | ✅ | Microsoft 365 through Microsoft Graph, Gmail, and any IMAP server |
-| Cross-Device Sync | ➖ | There's no sync server. Mail, read, Done, pins and folders go through your mail servers, so every device sees them; snooze, Set Aside, Priority and Gatekeeper decisions stay on the computer you set them on |
+| Cross-Device Sync | ➖ | There's no sync server. Mail, read, Done, pins and folders go through your mail servers, so every device sees them; snooze, Set Aside, reminders, Priority and Gatekeeper decisions stay on the computer you set them on |
 | Smart Inbox | ✅ | Priority, Pins, Invitations, People, Responses, Notifications and Newsletters as cards (each can be turned off or show more), or as one focused list; a sender can be moved to another category; a starred folder's unread mail shows as a card of its own, unless Settings → Inbox turns that off |
 | Unified Inbox | ✅ | Every account in one inbox, with a row per account to see one alone |
 | Smart Search | 🟡 | Full-text search on your computer and on each mail server, in every account or just the one you're in, with `from:`, `has:attachment`, `is:unread` and `date:today`, search by sender and recent searches; no plain-language searches such as "PDFs from Anna last week" |
 | Smart Notifications | ✅ | Only mail from people notifies, unless you change it to all mail or only Priority mail. Beyond Spark, as in Gmail: mail with a sign-in code notifies from any sender, with a button that copies the code, and the list and the open email offer to copy it too (not yet tried with a real account) |
 | Scheduled Sends | ✅ | Send Later with Spark's presets or a day and time you pick; the Scheduled list sends now, moves, edits or cancels what's waiting, and lists mail that couldn't be sent yet, with why, while it's tried again |
-| Snooze | 🟡 | Spark's presets, a custom date and time, and Discard Snooze; Snoozed lists mail by when it comes back, and it returns to the top of the Inbox with a notification. No Someday |
-| Set Aside | ✅ | |
-| Reminders | 🟡 | Remind me when you send, if nobody replies or either way: the email comes back to the top of the Inbox with a notification, and the Reminders list moves or removes them. Not yet on mail you receive |
+| Snooze | 🟡 | Spark's presets, a time typed in words ("fri 3pm") or picked, and Discard Snooze; Snoozed lists mail by when it comes back, and the conversation returns to the top of the Inbox with a notification, or sooner if someone replies. No Someday |
+| Set Aside | ✅ | Listed by when you set it aside; a new reply brings the conversation back to the Inbox |
+| Reminders | ✅ | On an email you send or any you have (H), at a preset, typed or picked time: only if it isn't answered, by them or by you, or either way. The email comes back to the top of the Inbox with a notification, and the Reminders list moves or removes them |
 | Mark as Done | ✅ | Done archives on the server, with six seconds to undo |
 | Swipe Actions | ➖ | An iOS feature in Spark; spark-rs is a desktop app |
 | Command Center | ✅ | `Ctrl+K` lists every action with its shortcut |

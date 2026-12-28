@@ -156,8 +156,8 @@ export function laterPresets(now = Date.now()): readonly LaterPreset[] {
 
 export const presetOf = (key: LaterPreset["key"]) => LATER_PRESETS.find((p) => p.key === key)!;
 
-export function pickLater(p: LaterPreset): Later {
-  return { key: p.key, at: laterTime(p) };
+export function pickLater(p: LaterPreset, now?: number): Later {
+  return { key: p.key, at: laterTime(p, now) };
 }
 
 /** The menu's right column: "6:00 PM", "Sat 9:00 AM" past tomorrow, "Nov 26 9:00 AM" a week or more out. */

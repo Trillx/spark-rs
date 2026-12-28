@@ -19,7 +19,7 @@ use spark_mail::{signature, trackers};
 use spark_store::{
     Account, AccountKind, AutoLabel, Category, Change, Contact, DraftFile, DraftSend, DueReminder,
     Folder, FolderRole, GatekeeperMode, Mark, MessageState, OutboxFile, Patch, PriorityUndo,
-    QueuedDraft, SavedFile, SenderStatus, Store, now_ms,
+    QueuedDraft, ReminderChange, SavedFile, SenderStatus, Store, now_ms,
 };
 use tauri::{AppHandle, Emitter, Manager, State, Window};
 
@@ -76,9 +76,13 @@ pub struct Message {
     /// conversation of its own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conversation: Option<i64>,
-    /// When it came back from Snooze: the Inbox puts it there, at the top.
+    /// When it came back from Snooze or Set Aside: the Inbox puts it there,
+    /// at the top.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub returned_at: Option<i64>,
+    /// While it's set aside, since when: Set Aside sorts by it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aside_at: Option<i64>,
     /// Its conversation is muted: new mail in it doesn't notify.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub muted: bool,
@@ -164,9 +168,12 @@ pub struct ReminderView {
     pub if_no_reply: bool,
     /// It came due and waits in the Inbox.
     pub due: bool,
-    /// The stored email it came back as.
+    /// The stored email it's about, once found; it comes back as this.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<i64>,
+    /// It's about an email the user received, from `to`: their own answer
+    /// ends it.
+    pub on_received: bool,
 }
 
 /// A server folder or label, for the sidebar and folder picker.
@@ -429,6 +436,7 @@ fn from_store(m: spark_store::Message) -> Message {
         folder: m.folder,
         conversation: Some(m.conversation),
         returned_at: m.returned_at,
+        aside_at: m.aside_at,
         muted: m.muted,
         reminder: m.reminder,
         invite_kind: m.invite_kind,
@@ -807,22 +815,83 @@ pub fn list_reminders(mailbox: State<'_, Mailbox>) -> Result<Vec<ReminderView>, 
             if_no_reply: r.if_no_reply,
             due: r.due,
             message: r.message,
+            on_received: r.on_received,
         })
         .collect())
 }
 
-/// Moves a reminder to `at`, or removes it.
+/// Sets a reminder on the conversations of stored emails `ids` for `at`, in
+/// place of any they have, or with `None` takes theirs off. Returns what
+/// undoes it (`undo_reminders`).
 #[tauri::command]
-pub fn set_reminder(mailbox: State<'_, Mailbox>, id: i64, at: Option<i64>) -> Result<(), String> {
+pub fn remind_about(
+    mailbox: State<'_, Mailbox>,
+    ids: Vec<i64>,
+    at: Option<i64>,
+    if_no_reply: bool,
+) -> Result<Vec<ReminderChange>, String> {
     if !mailbox.live() {
-        return Ok(());
+        return Err("Add an account to set reminders: the demo mailbox has none.".into());
     }
-    mailbox
+    let mut store = mailbox.live.engine.store();
+    ids.into_iter()
+        .map(|id| match at {
+            Some(at) => store
+                .remind_about(id, at, if_no_reply, now_ms())
+                .map(Option::unwrap_or_default),
+            None => store.clear_reminders(id),
+        })
+        .collect::<spark_store::Result<_>>()
+        .map_err(text)
+}
+
+/// Takes a reminder out; returns what undoes it (`undo_reminders`).
+#[tauri::command]
+pub fn remove_reminder(
+    mailbox: State<'_, Mailbox>,
+    id: i64,
+) -> Result<Vec<ReminderChange>, String> {
+    if !mailbox.live() {
+        return Ok(Vec::new());
+    }
+    let removed = mailbox
         .live
         .engine
         .store()
-        .set_reminder(id, at)
-        .map_err(text)
+        .remove_reminder(id)
+        .map_err(text)?;
+    Ok(vec![ReminderChange {
+        added: None,
+        removed: removed.into_iter().collect(),
+    }])
+}
+
+/// Undoes `remind_about` or `remove_reminder`, last change first.
+#[tauri::command]
+pub fn undo_reminders(
+    mailbox: State<'_, Mailbox>,
+    changes: Vec<ReminderChange>,
+) -> Result<(), String> {
+    let mut store = mailbox.live.engine.store();
+    for change in changes.iter().rev() {
+        store.undo_reminder_change(change).map_err(text)?;
+    }
+    Ok(())
+}
+
+/// Moves a reminder to `at`. A time that has passed is the undo of moving
+/// a due one: it's due again, without another notification.
+#[tauri::command]
+pub fn set_reminder(mailbox: State<'_, Mailbox>, id: i64, at: i64) -> Result<(), String> {
+    if !mailbox.live() {
+        return Ok(());
+    }
+    let store = mailbox.live.engine.store();
+    if at <= now_ms() {
+        store.reopen_reminder(id, at).map_err(text)
+    } else {
+        store.set_reminder(id, Some(at)).map_err(text)
+    }
 }
 
 /// Done on a reminder in the Inbox, or its undo.
@@ -3085,6 +3154,7 @@ mod tests {
             to: vec!["Me <me@x.com>".into()],
             conversation: 2,
             returned_at: None,
+            aside_at: None,
             muted: true,
             reminder: None,
             invite_kind: None,

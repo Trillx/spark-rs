@@ -109,8 +109,10 @@ export interface Message {
   folder?: number;
   /** Messages of one conversation share it; without one, a message is a conversation of its own. */
   conversation?: number;
-  /** When it came back from Snooze: the Inbox sorts it there, at the top. */
+  /** When it came back from Snooze or Set Aside: the Inbox sorts it there, at the top. */
   returnedAt?: number;
+  /** While it's set aside, since when; absent for mail set aside before that was kept. */
+  asideAt?: number;
   /** Its conversation is muted: new mail in it doesn't notify. */
   muted?: boolean;
   /** A reminder that came due on it (`at`): it's in the Inbox until Done. */
@@ -192,17 +194,24 @@ export type QueuedChange =
   /** It's no longer queued: taken back already. */
   | { status: "gone" };
 
-/** A "Remind me" on mail you sent: still to come, or `due` and back in the Inbox as `message`. */
+/** A "Remind me" on a conversation: still to come, or `due` and back in the Inbox. */
 export interface ReminderView {
   id: number;
   account: AccountId;
   to: string;
   subject: string;
   remindAt: number;
+  /** Only if nobody answers first; with `onReceived`, if you don't. */
   ifNoReply: boolean;
   due: boolean;
+  /** The email it's about, once it's found; it comes back as this. */
   message?: number;
+  /** It's about an email you received, from `to`. */
+  onReceived: boolean;
 }
+
+/** What a change to reminders did, for its undo; the app side's own. */
+export type ReminderChange = { readonly undo: "reminders" };
 
 /** The Gatekeeper's decision about a sender or a whole domain, for every account. */
 export type SenderDecision = "accepted" | "blocked";
@@ -360,7 +369,7 @@ export interface AgentSendingEvent {
 
 /** `folder` files the message in that folder of its own account, setting `state` to `filed`. */
 export type MessagePatch = Partial<
-  Pick<Message, "state" | "unread" | "pinned" | "priority" | "snoozedUntil" | "folder">
+  Pick<Message, "state" | "unread" | "pinned" | "priority" | "snoozedUntil" | "folder" | "returnedAt">
 >;
 
 export interface MessageContent {

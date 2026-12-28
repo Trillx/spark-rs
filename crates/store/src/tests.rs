@@ -1421,6 +1421,8 @@ fn version_27_databases_keep_their_queue_and_give_no_outbox_id_twice() {
                  DROP TRIGGER temp.log_message_changed;
                  ALTER TABLE messages DROP COLUMN unsubscribe;
                  ALTER TABLE messages DROP COLUMN sign_in_code;
+                 ALTER TABLE messages DROP COLUMN aside_at;
+                 ALTER TABLE reminders DROP COLUMN on_received;
                  PRAGMA user_version = 27;",
             )
             .unwrap();
@@ -1446,7 +1448,7 @@ fn version_27_databases_keep_their_queue_and_give_no_outbox_id_twice() {
         .conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 30);
+    assert_eq!(version, 31);
     let queued: Vec<_> = store
         .outbox_sends()
         .unwrap()
@@ -3866,6 +3868,7 @@ fn reminders_come_back_unless_someone_replied() {
             sent_at: 1_000,
             remind_at: 5_000,
             if_no_reply: true,
+            ..Default::default()
         }
     }
     let first = store
@@ -3877,15 +3880,16 @@ fn reminders_come_back_unless_someone_replied() {
     assert_eq!(store.reminders().unwrap().len(), 2);
 
     let synced = HashMap::from([(account, 5_000)]);
-    assert!(store.wake_reminders(4_999, &synced).unwrap().is_empty());
+    assert!(store.wake_reminders(4_999, &synced).unwrap().due.is_empty());
     // Not until the account has synced since, so a reply on the server is seen.
     assert!(
         store
             .wake_reminders(5_000, &HashMap::new())
             .unwrap()
+            .due
             .is_empty()
     );
-    let due = store.wake_reminders(5_000, &synced).unwrap();
+    let due = store.wake_reminders(5_000, &synced).unwrap().due;
     assert_eq!(due.len(), 1, "the answered one is gone");
     assert_eq!(
         (due[0].id, due[0].message, due[0].due),
@@ -3905,6 +3909,10 @@ fn reminders_come_back_unless_someone_replied() {
     store.set_reminder(first, Some(9_000)).unwrap();
     assert!(store.message(quiet).unwrap().unwrap().reminder.is_none());
     assert!(!store.reminder(first).unwrap().unwrap().due);
+    // Its undo makes it due again as it was, with nothing new to announce.
+    store.reopen_reminder(first, 5_000).unwrap();
+    assert!(store.message(quiet).unwrap().unwrap().reminder.is_some());
+    assert!(store.wake_reminders(6_000, &synced).unwrap().due.is_empty());
     store.set_reminder(first, None).unwrap();
     assert!(store.reminders().unwrap().is_empty());
 
@@ -3913,15 +3921,25 @@ fn reminders_come_back_unless_someone_replied() {
     let later = store
         .add_reminder(&remind(account, "<5@example.com>", "Later"))
         .unwrap();
+    let offline = HashMap::new();
+    assert!(
+        store
+            .wake_reminders(5_000, &offline)
+            .unwrap()
+            .due
+            .is_empty()
+    );
     let due = store
-        .wake_reminders(5_000 + 10 * 60_000, &HashMap::new())
-        .unwrap();
+        .wake_reminders(5_000 + 10 * 60_000, &offline)
+        .unwrap()
+        .due;
     assert_eq!((due[0].id, due[0].message), (later, None));
     let copy = new_id(store.add_incoming(&sent(5, "Later"), false).unwrap());
     assert!(
         store
             .wake_reminders(5_000 + 10 * 60_000, &synced)
             .unwrap()
+            .due
             .is_empty()
     );
     assert_eq!(store.reminder(later).unwrap().unwrap().message, Some(copy));
@@ -3955,6 +3973,7 @@ fn trashing_an_email_ends_its_reminder() {
             sent_at: 0,
             remind_at: 10,
             if_no_reply: false,
+            ..Default::default()
         })
         .unwrap();
     store
@@ -4316,6 +4335,8 @@ fn version_21_databases_index_pending_and_snoozed_mail() {
              ALTER TABLE messages DROP COLUMN content_rev;
              ALTER TABLE messages DROP COLUMN unsubscribe;
              ALTER TABLE messages DROP COLUMN sign_in_code;
+                 ALTER TABLE messages DROP COLUMN aside_at;
+                 ALTER TABLE reminders DROP COLUMN on_received;
              PRAGMA user_version = 21;",
         )
         .unwrap();
@@ -4374,6 +4395,8 @@ fn version_25_databases_have_every_body() {
                  ALTER TABLE messages DROP COLUMN content_rev;
                  ALTER TABLE messages DROP COLUMN unsubscribe;
                  ALTER TABLE messages DROP COLUMN sign_in_code;
+                 ALTER TABLE messages DROP COLUMN aside_at;
+                 ALTER TABLE reminders DROP COLUMN on_received;
                  PRAGMA user_version = 25;",
             )
             .unwrap();
@@ -4790,6 +4813,7 @@ fn graph_mail_keyed_anew_is_stored_once() {
             sent_at: 10,
             remind_at: 20,
             if_no_reply: true,
+            ..Default::default()
         })
         .unwrap();
     let read = Patch {
@@ -4911,4 +4935,357 @@ fn unsubscribing_is_kept_as_fetches_read_it() {
         store.message(other).unwrap().unwrap().unsubscribe,
         Some(false)
     );
+}
+
+// ---- Set Aside, Snooze and reminders in conversations ----
+
+/// Mail `uid` of `account`'s inbox from `from`, sent at `date`, answering
+/// mail `answers` if given.
+fn in_thread(account: i64, uid: u32, from: &str, date: i64, answers: Option<u32>) -> Incoming {
+    Incoming {
+        subject: match answers {
+            Some(_) => "Re: Plan".into(),
+            None => "Plan".into(),
+        },
+        in_reply_to: answers.map(|a| format!("<{a}@example.com>")),
+        date,
+        ..incoming(account, uid, from)
+    }
+}
+
+fn move_to(store: &mut Store, id: i64, state: MessageState, until: Option<i64>) {
+    let patch = Patch {
+        state: Some(state),
+        snoozed_until: until,
+        unread: Some(false),
+        ..Default::default()
+    };
+    store.update(id, &patch, 1).unwrap();
+}
+
+fn state_of(store: &Store, id: i64) -> MessageState {
+    store.message(id).unwrap().unwrap().state
+}
+
+#[test]
+fn a_new_reply_brings_a_parked_conversation_back() {
+    for (parked, until) in [
+        (MessageState::Aside, None),
+        (MessageState::Snoozed, Some(1 << 50)),
+    ] {
+        let (mut store, account) = store_with_account();
+        let add = |store: &mut Store, m: Incoming| new_id(store.add_incoming(&m, false).unwrap());
+        let first = add(&mut store, in_thread(account, 1, "ana@x.com", 1_000, None));
+        let second = add(
+            &mut store,
+            in_thread(account, 2, "bo@x.com", 2_000, Some(1)),
+        );
+        let other = add(
+            &mut store,
+            Incoming {
+                subject: "Else".into(),
+                ..incoming(account, 9, "ana@x.com")
+            },
+        );
+        for id in [first, second, other] {
+            move_to(&mut store, id, parked, until);
+        }
+        // Older mail of it that a sync finds late isn't news.
+        add(
+            &mut store,
+            in_thread(account, 3, "cy@x.com", 1_500, Some(1)),
+        );
+        assert_eq!(state_of(&store, second), parked);
+
+        add(
+            &mut store,
+            in_thread(account, 4, "ana@x.com", 3_000, Some(2)),
+        );
+        for id in [first, second] {
+            let m = store.message(id).unwrap().unwrap();
+            assert_eq!((m.state, m.snoozed_until), (MessageState::Inbox, None));
+            assert!(!m.unread, "only the reply is new");
+        }
+        assert_eq!(state_of(&store, other), parked, "another conversation");
+    }
+}
+
+#[test]
+fn a_snoozed_conversation_comes_back_with_its_newest_email_unread() {
+    let (mut store, account) = store_with_account();
+    let ids: Vec<i64> = (1..=3)
+        .map(|uid| {
+            let m = in_thread(
+                account,
+                uid,
+                "ana@x.com",
+                1_000 * i64::from(uid),
+                (uid > 1).then_some(1),
+            );
+            new_id(store.add_incoming(&m, false).unwrap())
+        })
+        .collect();
+    for &id in &ids {
+        move_to(&mut store, id, MessageState::Snoozed, Some(9_000));
+    }
+    assert_eq!(store.wake_snoozed(9_000).unwrap().len(), 3);
+    let unread = |id: i64| store.message(id).unwrap().unwrap().unread;
+    assert_eq!(
+        ids.iter().map(|&id| unread(id)).collect::<Vec<_>>(),
+        [false, false, true]
+    );
+}
+
+fn sent_with_reminder(store: &mut Store, account: i64, uid: u32, at: i64) -> (i64, i64) {
+    let sent = Incoming {
+        subject: format!("Sent {uid}"),
+        date: 1_000,
+        ..incoming(account, uid, "me@fastmail.com")
+    };
+    let email = new_id(store.add_incoming(&sent, false).unwrap());
+    let reminder = store
+        .add_reminder(&NewReminder {
+            account_id: account,
+            message_id: Some(&format!("<{uid}@example.com>")),
+            reply_to: None,
+            subject: &sent.subject,
+            to: "ana@x.com",
+            sent_at: 1_000,
+            remind_at: at,
+            if_no_reply: true,
+            ..Default::default()
+        })
+        .unwrap();
+    (email, reminder)
+}
+
+const MINUTE: i64 = 60_000;
+
+#[test]
+fn a_reminder_missed_while_off_waits_for_the_first_sync() {
+    let (mut store, account) = store_with_imap_account();
+    sent_with_reminder(&mut store, account, 1, 10 * MINUTE);
+    // Started an hour late, and last synced before the reminder's time.
+    let late = 70 * MINUTE;
+    let before = HashMap::from([(account, 5 * MINUTE)]);
+    assert!(store.wake_reminders(late, &before).unwrap().due.is_empty());
+    // The first sync finds the answer that came meanwhile.
+    let reply = Incoming {
+        in_reply_to: Some("<1@example.com>".into()),
+        subject: "Re: Sent 1".into(),
+        date: 20 * MINUTE,
+        ..incoming(account, 2, "ana@x.com")
+    };
+    store.add_incoming(&reply, false).unwrap();
+    let synced = HashMap::from([(account, late + 1)]);
+    let woken = store.wake_reminders(late + 1, &synced).unwrap();
+    assert!(woken.due.is_empty() && woken.changed);
+    assert!(store.reminders().unwrap().is_empty());
+}
+
+#[test]
+fn a_reminder_on_an_email_trashed_since_doesnt_go_off() {
+    let (mut store, account) = store_with_imap_account();
+    let (email, _) = sent_with_reminder(&mut store, account, 1, 5_000);
+    move_to(&mut store, email, MessageState::Deleted, None);
+    let synced = HashMap::from([(account, 5_000)]);
+    assert!(store.wake_reminders(5_000, &synced).unwrap().due.is_empty());
+    assert!(store.reminders().unwrap().is_empty());
+}
+
+#[test]
+fn bounces_and_automatic_replies_arent_answers() {
+    let (mut store, account) = store_with_imap_account();
+    for (uid, from, subject) in [
+        (1, "mailer-daemon@x.com", "Undelivered Mail: Sent 1"),
+        (2, "ana@x.com", "Automatic reply: Sent 2"),
+        (3, "ana@x.com", "Out of Office: Sent 3"),
+    ] {
+        sent_with_reminder(&mut store, account, uid, 5_000);
+        let robot = Incoming {
+            in_reply_to: Some(format!("<{uid}@example.com>")),
+            subject: subject.into(),
+            date: 2_000,
+            ..incoming(account, 100 + uid, from)
+        };
+        store.add_incoming(&robot, false).unwrap();
+    }
+    let synced = HashMap::from([(account, 5_000)]);
+    assert_eq!(store.wake_reminders(5_000, &synced).unwrap().due.len(), 3);
+}
+
+/// Mail of the user's own to the conversation, in Sent.
+fn my_reply(account: i64, uid: u32, date: i64, answers: u32) -> Incoming {
+    Incoming {
+        mailbox: Some("Sent".into()),
+        to: vec!["Ana <ana@x.com>".into()],
+        ..in_thread(account, uid, "Me@Fastmail.com", date, Some(answers))
+    }
+}
+
+#[test]
+fn a_reminder_on_received_mail_waits_for_the_users_answer() {
+    let (mut store, account) = store_with_imap_account();
+    let add = |store: &mut Store, m: Incoming| new_id(store.add_incoming(&m, false).unwrap());
+    let ask = add(&mut store, in_thread(account, 1, "ana@x.com", 1_000, None));
+    let set = store
+        .remind_about(ask, 5_000, true, 2_000)
+        .unwrap()
+        .unwrap();
+    let r = store.reminder(set.added.unwrap()).unwrap().unwrap();
+    assert_eq!((r.on_received, r.message, r.due), (true, Some(ask), false));
+
+    // More from them isn't an answer; it comes due.
+    add(
+        &mut store,
+        in_thread(account, 2, "ana@x.com", 3_000, Some(1)),
+    );
+    let synced = HashMap::from([(account, 5_000)]);
+    let due = store.wake_reminders(5_000, &synced).unwrap().due;
+    assert_eq!((due.len(), due[0].message), (1, Some(ask)));
+    assert!(store.message(ask).unwrap().unwrap().reminder.is_some());
+    assert_eq!(
+        store.wake_reminders(5_001, &synced).unwrap(),
+        Woken::default()
+    );
+
+    // The user's answer, seen in Sent, ends it.
+    add(&mut store, my_reply(account, 3, 6_000, 1));
+    let woken = store.wake_reminders(6_001, &synced).unwrap();
+    assert!(woken.due.is_empty() && woken.changed);
+    assert!(store.reminders().unwrap().is_empty());
+
+    // The user wrote last: now it's about their email, and them answering.
+    let set = store
+        .remind_about(ask, 9_000, true, 7_000)
+        .unwrap()
+        .unwrap();
+    let r = store.reminder(set.added.unwrap()).unwrap().unwrap();
+    assert!(!r.on_received);
+    assert_eq!(r.to, "Ana <ana@x.com>");
+    add(
+        &mut store,
+        in_thread(account, 4, "ana@x.com", 8_000, Some(3)),
+    );
+    assert!(store.wake_reminders(8_001, &synced).unwrap().changed);
+    assert!(store.reminders().unwrap().is_empty(), "before its time");
+}
+
+#[test]
+fn a_conversation_has_one_reminder_and_changing_it_can_be_undone() {
+    let (mut store, account) = store_with_imap_account();
+    let add = |store: &mut Store, m: Incoming| new_id(store.add_incoming(&m, false).unwrap());
+    let first = add(&mut store, in_thread(account, 1, "ana@x.com", 1_000, None));
+    let second = add(
+        &mut store,
+        in_thread(account, 2, "bo@x.com", 2_000, Some(1)),
+    );
+    store.remind_about(first, 5_000, true, 0).unwrap().unwrap();
+    let before = store.reminders().unwrap();
+    let moved = store
+        .remind_about(second, 9_000, false, 0)
+        .unwrap()
+        .unwrap();
+    let now = store.reminders().unwrap();
+    assert_eq!(
+        (now.len(), now[0].remind_at, now[0].if_no_reply),
+        (1, 9_000, false)
+    );
+    store.undo_reminder_change(&moved).unwrap();
+    assert_eq!(store.reminders().unwrap(), before);
+
+    let cleared = store.clear_reminders(first).unwrap();
+    assert!(store.reminders().unwrap().is_empty());
+    store.undo_reminder_change(&cleared).unwrap();
+    assert_eq!(store.reminders().unwrap(), before);
+
+    // Sending an answer ends it at once; "either way" ones stay.
+    store.end_answered_reminders(second).unwrap();
+    assert!(store.reminders().unwrap().is_empty());
+    store.remind_about(first, 5_000, false, 0).unwrap().unwrap();
+    store.end_answered_reminders(second).unwrap();
+    assert_eq!(store.reminders().unwrap().len(), 1);
+}
+
+#[test]
+fn moving_an_email_a_reminder_brought_back_ends_the_reminder() {
+    for state in [
+        MessageState::Done,
+        MessageState::Aside,
+        MessageState::Snoozed,
+        MessageState::Deleted,
+    ] {
+        let (mut store, account) = store_with_imap_account();
+        let id = new_id(
+            store
+                .add_incoming(&in_thread(account, 1, "ana@x.com", 1_000, None), false)
+                .unwrap(),
+        );
+        store.remind_about(id, 5_000, true, 2_000).unwrap().unwrap();
+        // One still to come stays: it's set to bring the email back.
+        move_to(&mut store, id, MessageState::Done, None);
+        assert_eq!(store.reminders().unwrap().len(), 1);
+        move_to(&mut store, id, MessageState::Inbox, None);
+        let synced = HashMap::from([(account, 5_000)]);
+        assert_eq!(store.wake_reminders(5_000, &synced).unwrap().due.len(), 1);
+        move_to(&mut store, id, state, Some(1 << 50));
+        assert!(store.message(id).unwrap().unwrap().reminder.is_none());
+        assert!(store.reminders().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn set_aside_mail_knows_since_when_and_goes_back_on_top() {
+    let (mut store, account) = store_with_account();
+    let id = new_id(
+        store
+            .add_incoming(&incoming(account, 1, "a@x.com"), false)
+            .unwrap(),
+    );
+    let patch = |state, returned_at| Patch {
+        state: Some(state),
+        returned_at,
+        ..Default::default()
+    };
+    let m = store
+        .update(id, &patch(MessageState::Aside, None), 7_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(m.aside_at, Some(7_000));
+    let m = store
+        .update(id, &patch(MessageState::Aside, None), 8_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(m.aside_at, Some(7_000), "it was aside already");
+    let m = store
+        .update(id, &patch(MessageState::Inbox, Some(9_000)), 9_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!((m.aside_at, m.returned_at), (None, Some(9_000)));
+}
+
+#[test]
+fn idle_reminder_checks_dont_scan_the_mailbox() {
+    let (mut store, account) = store_with_imap_account();
+    let (email, _) = sent_with_reminder(&mut store, account, 1, 1 << 50);
+    for sql in [
+        "SELECT id FROM messages
+         WHERE account_id = ?1 AND message_id IN (?2, '<' || ?2 || '>')
+         ORDER BY state IN ('deleted', 'blocked'), date LIMIT 1",
+        "SELECT message_id FROM message_keys
+         WHERE account_id = ?1 AND key >= '<' || ?2 || '>' AND key < '<' || ?2 || '?'",
+    ] {
+        let (plan, scanned, ..) = run_counted(&store, sql, &[account, email]);
+        assert!(!plan.contains("SCAN"), "{plan}");
+        assert_eq!(scanned, 0, "{plan}");
+    }
+    // Finding its email is a change; after that nothing is.
+    let none = HashMap::new();
+    store.wake_reminders(5_000, &none).unwrap();
+    let writes = store.conn.total_changes();
+    assert_eq!(
+        store.wake_reminders(5_015, &none).unwrap(),
+        Woken::default()
+    );
+    assert_eq!(store.conn.total_changes(), writes);
 }
