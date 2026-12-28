@@ -3,6 +3,7 @@ import {
   Check,
   ChevronDown,
   Copy,
+  FolderOpen,
   History,
   LoaderCircle,
   Paperclip,
@@ -36,10 +37,11 @@ import {
   type SessionInfo,
 } from "../assistant";
 import { citedIds, parseAnswer, plainAnswer, revealTo, type Inline, type TextBlock } from "../lib/assistantText";
-import { addFiles, MAX_BYTES, pastedName, readable } from "../lib/attach";
+import { addFiles, copiedPictures, MAX_BYTES, pastedName, readable } from "../lib/attach";
 import { loadContent } from "../lib/content";
 import { formatAgo, formatBytes, formatListDate } from "../lib/format";
 import { openLink } from "../lib/links";
+import { IS_LINUX } from "../lib/shortcuts";
 import { AttachmentChip, fileKind } from "./Attachments";
 import Avatar from "./Avatar";
 import Dropdown from "./Dropdown";
@@ -585,7 +587,7 @@ function AttachButton({
       <li role="none">
         <button role="menuitem" type="button" className="flex items-center gap-2 rounded-md" onClick={onPick}>
           <span className="grid size-6 shrink-0 place-items-center">
-            <Paperclip size={14} className="rotate-45" />
+            <FolderOpen size={14} />
           </span>
           From your computer…
         </button>
@@ -650,7 +652,10 @@ function EmailFiles({ emails, onAttach }: { emails: number[]; onAttach: (files: 
       </li>
       {files.length > 1 && (
         <li role="none">
-          <button role="menuitem" type="button" className="rounded-md" onClick={() => onAttach(files)}>
+          <button role="menuitem" type="button" className="flex items-center gap-2 rounded-md" onClick={() => onAttach(files)}>
+            <span className="grid size-6 shrink-0 place-items-center">
+              <Paperclip size={14} className="rotate-45" />
+            </span>
             Attach all {files.length}
           </button>
         </li>
@@ -730,9 +735,17 @@ function InputBox({
           onPaste={(e) => {
             // Copied text, such as cells of a spreadsheet, can come with a picture of it: that's pasted as text.
             const pasted = [...e.clipboardData.files];
-            if (!pasted.length || e.clipboardData.getData("text/plain")) return;
-            e.preventDefault();
-            onPaste(pasted);
+            if (e.clipboardData.getData("text/plain")) return;
+            if (pasted.length) {
+              e.preventDefault();
+              onPaste(pasted);
+            } else if (IS_LINUX) {
+              // The web view there leaves a copied picture out of the paste, but hands it over when asked.
+              navigator.clipboard.read().then(copiedPictures).then(
+                (pictures) => pictures.length && onPaste(pictures),
+                () => {}, // Nothing it can paste.
+              );
+            }
           }}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {

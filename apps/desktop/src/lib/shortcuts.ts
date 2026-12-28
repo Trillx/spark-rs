@@ -64,6 +64,7 @@ interface Binding {
 }
 
 export const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+export const IS_LINUX = /Linux/.test(navigator.platform);
 
 const SHORTCUTS: Record<ActionId, Binding[]> = {
   next: [{ key: "ArrowDown" }, { key: "ArrowRight" }],
