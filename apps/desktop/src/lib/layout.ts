@@ -12,8 +12,8 @@ import {
   Zap,
   type LucideIcon,
 } from "lucide-react";
-import type { AccountId, AccountView, BadgeCount, FolderView, GatekeeperMode, Message } from "../types";
-import { inLabelList } from "./autoLabels";
+import type { AccountId, AccountView, BadgeCount, FolderView, GatekeeperMode, Label, Message } from "../types";
+import { AUTO_LABELS, inLabelList } from "./autoLabels";
 import { asThread, conversationOf, indexConversations, participantNames, type Conversations } from "./conversation";
 import { datePeriod, futurePeriod } from "./format";
 import { showsRecipients } from "./recipients";
@@ -22,12 +22,15 @@ import {
   autoLabelOf,
   folderIdOf,
   hasAccountRows,
+  isLabelList,
+  labelIdOf,
   listFolderIds,
   listInfo,
   smartIdOf,
   type ListKey,
   type SmartFolder,
 } from "./sidebar";
+import { LABEL_QUERY, hasLabel, inUserLabelList, searchedLabels } from "./userLabels";
 
 export type InboxMode = "focused" | "cards" | "simple";
 export type AccountFilter = AccountId | "all";
@@ -264,6 +267,8 @@ export interface ListContext {
   grouped?: Grouped;
   /** Starred server folders (`starredFolders`), each a card in the Inbox. */
   inboxFolders?: ListKey[];
+  /** The user's labels, for their lists and `label:` searches. */
+  labels?: Label[];
 }
 
 /** Mail waiting in New Senders, out of the lists until its sender is accepted. */
@@ -392,7 +397,7 @@ function rowIds(blocks: ListBlock[]) {
  * flags of the whole conversation (see `asThread`). `read` holds the emails
  * read during this visit to the list.
  */
-/** `messages` by conversation, worked out once for them: the sidebar counts each Auto-Label list. */
+/** `messages` by conversation, worked out once for them: the sidebar counts each label's list. */
 const indexed = new WeakMap<Message[], { folders: FolderView[]; conversations: Conversations }>();
 function conversationsIn(messages: Message[], folders: FolderView[]): Conversations {
   const known = indexed.get(messages);
@@ -482,7 +487,7 @@ export function listItems(
   const smartId = smartIdOf(key);
   if (smartId !== undefined) {
     const smart = ctx.smartFolders.find((f) => f.id === smartId);
-    return smart ? live.filter((m) => matchesQuery(m, smart.query, ctx.hits, read)).sort(newestFirst) : [];
+    return smart ? live.filter((m) => matchesQuery(m, smart.query, ctx.hits, read, ctx.labels)).sort(newestFirst) : [];
   }
   const label = autoLabelOf(key);
   if (label) {
@@ -490,6 +495,21 @@ export function listItems(
     const own = new Set(ctx.accounts.map((a) => a.email.toLowerCase()));
     return live
       .filter((m) => !waiting(m, ctx.gatekeeper) && inLabelList(label, m, conversationOf(conversations, m), own))
+      .sort(newestFirst);
+  }
+  const labelId = labelIdOf(key);
+  if (labelId !== undefined) {
+    // Wherever its mail is kept, but not Trash, Blocked or Spam.
+    const spam = new Set(listFolderIds("spam", ctx.folders));
+    const kept = live.filter(
+      (m) => !waiting(m, ctx.gatekeeper) && !(m.state === "filed" && m.folder !== undefined && spam.has(m.folder)),
+    );
+    const conversations = conversationsIn(messages, ctx.folders);
+    const own = new Set(ctx.accounts.map((a) => a.email.toLowerCase()));
+    // Few conversations have the label: they're found first, then their emails.
+    const labeled = new Set(kept.filter((m) => hasLabel(m, labelId)).map((m) => conversations.get(m.id)));
+    return kept
+      .filter((m) => inUserLabelList(labelId, m, labeled.has(conversations.get(m.id)), own))
       .sort(newestFirst);
   }
   return live.filter(inFolders(listFolderIds(key, ctx.folders))).sort(newestFirst);
@@ -509,7 +529,7 @@ export function buildList(
     const inScope = (m: Message) => view.account === "all" || m.account === view.account;
     const hits = rows.of(
       messages
-        .filter((m) => isLive(m) && inScope(m) && matchesQuery(m, view.search!, ctx.hits, sticky))
+        .filter((m) => isLive(m) && inScope(m) && matchesQuery(m, view.search!, ctx.hits, sticky, ctx.labels))
         .sort(newestFirst),
     );
     return { ...rows.model("Search", hits.map((m) => ({ kind: "row", message: m }))), found: hits.length };
@@ -518,7 +538,7 @@ export function buildList(
   if (view.folder !== "inbox") {
     const all = listItems(messages, view.folder, ctx, sticky);
     const items = rows.of(view.account === "all" ? all : all.filter((m) => m.account === view.account));
-    const label = listInfo(view.folder, ctx.folders, ctx.smartFolders)?.label ?? "Folder";
+    const label = listInfo(view.folder, ctx.folders, ctx.smartFolders, undefined, ctx.labels)?.label ?? "Folder";
     const account = view.account !== "all" && accounts.find((a) => a.id === view.account)?.label;
     const title = account ? `${label} · ${account}` : label;
     // Recently Seen keeps the order they were opened in; Snoozed goes by when mail comes back, Set Aside by when it left.
@@ -666,7 +686,7 @@ export function buildList(
   return rows.model(title, [...gatekeeper, ...folderCards, ...withPeriods(fold(mail), inboxTime)]);
 }
 
-/** A search's `from:`, `has:attachment`, `is:unread` and `date:today`, and the free text left. */
+/** A search's `from:`, `label:`, `has:attachment`, `is:unread` and `date:today`, and the free text left. */
 function parseQuery(query: string) {
   let rest = query;
   const take = (pattern: RegExp) => {
@@ -675,16 +695,21 @@ function parseQuery(query: string) {
     return hit;
   };
   const from = take(/(?:^|\s)from:(\S+)/i)?.[1]?.toLowerCase();
+  const labeled = take(LABEL_QUERY);
+  const label = labeled ? (labeled[1] ?? labeled[2]) : undefined;
   const hasAttachment = take(/(?:^|\s)has:attachments?(?=\s|$)/i) !== null;
   const unreadOnly = take(/(?:^|\s)is:unread(?=\s|$)/i) !== null;
   const todayOnly = take(/(?:^|\s)date:today(?=\s|$)/i) !== null;
-  return { from, hasAttachment, unreadOnly, todayOnly, text: rest.trim().toLowerCase() };
+  return { from, label, hasAttachment, unreadOnly, todayOnly, text: rest.trim().toLowerCase() };
 }
 
 /** A search's free text, what the search index is asked. */
 export function searchText(query: string) {
   return parseQuery(query).text;
 }
+
+/** A search as the mail servers get it: which labels mail has is known here, so `label:` stays here. */
+export const serverQuery = (query: string) => query.replace(LABEL_QUERY, " ").trim();
 
 /**
  * Whether a search goes to the mail servers too: it has words or a sender, and isn't for
@@ -696,14 +721,27 @@ export function searchesServers(query: string) {
 }
 
 /**
- * Free text plus `from:`, `has:attachment`, `is:unread` and `date:today`. The free text
+ * Free text plus `from:`, `label:`, `has:attachment`, `is:unread` and `date:today`. The free text
  * matches what the search index found for it, in `hits`, and until it answers, the
  * message's sender, subject and snippet. `is:unread` also keeps the emails in `read`,
- * read during this visit, so they don't leave the list under the cursor.
+ * read during this visit, so they don't leave the list under the cursor. `labels` are
+ * the user's, which `label:` finds by name, as it does Auto-Labels.
  */
-export function matchesQuery(m: Message, query: string, hits?: SearchHits, read?: ReadonlySet<number>) {
-  const { from, hasAttachment, unreadOnly, todayOnly, text } = parseQuery(query);
+export function matchesQuery(
+  m: Message,
+  query: string,
+  hits?: SearchHits,
+  read?: ReadonlySet<number>,
+  labels: readonly Label[] = [],
+) {
+  const { from, label, hasAttachment, unreadOnly, todayOnly, text } = parseQuery(query);
   if (from && !`${m.from} ${m.address}`.toLowerCase().includes(from)) return false;
+  if (label !== undefined) {
+    // Most mail has no label: only that which has one looks the name up.
+    if (!m.labels?.length && !m.autoLabel) return false;
+    const wanted = searchedLabels(label, labels, AUTO_LABELS);
+    if (!wanted.labels.some((id) => hasLabel(m, id)) && !(m.autoLabel && wanted.auto.includes(m.autoLabel))) return false;
+  }
   if (hasAttachment && !m.attachment) return false;
   if (unreadOnly && !m.unread && !read?.has(m.id)) return false;
   if (todayOnly && m.timestamp < new Date().setHours(0, 0, 0, 0)) return false;
@@ -738,7 +776,7 @@ export function sidebarCounts(messages: Message[], keys: ListKey[], ctx: ListCon
       counted = oneEach(listItems(messages, key, ctx));
     } else if (key === "spam" || folderIdOf(key) !== undefined) {
       counted = oneEach(listItems(messages, key, ctx).filter((m) => m.unread && !waiting(m, ctx.gatekeeper)));
-    } else if (autoLabelOf(key)) {
+    } else if (isLabelList(key)) {
       // Unread as its rows show it: if any email of the conversation is, a reply without a label of its own too.
       const conversations = conversationsIn(messages, ctx.folders);
       const unread = (m: Message) =>

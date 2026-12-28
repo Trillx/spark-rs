@@ -188,9 +188,12 @@ export function syncNow(): Promise<void> {
 /** What changed in the message list since `since` (null: read every message); see `MessageChanges`. */
 export function messageChanges(since: MessageMark | null): Promise<MessageChanges> {
   if (isTauri()) return invoke("message_changes", { since });
-  wakeSnoozed();
-  wakeReminders();
-  return Promise.resolve({ full: true, messages: structuredClone(browserMailbox) });
+  // Its labels are on the demo mail once this has loaded.
+  return import("./lib/demoLabels").then(() => {
+    wakeSnoozed();
+    wakeReminders();
+    return { full: true, messages: structuredClone(browserMailbox) };
+  });
 }
 
 /**
@@ -1375,6 +1378,11 @@ const browserMailbox: Message[] = demo.map(({ ageMinutes, account, html: _html, 
   folders: demoFolders.filter((f) => (f.members as number[]).includes(m.id)).map((f) => f.id),
   inviteKind: invite?.kind,
 })) as Message[];
+
+/** Changes the preview's mail in place, for `lib/demoLabels`. */
+export function editBrowserMail(change: (m: Message) => Message) {
+  browserMailbox.forEach((m, i) => (browserMailbox[i] = change(m)));
+}
 
 /** Each demo email's own category, and the senders' chosen ones, for `setSenderCategory`. */
 const browserOwnCategory = new Map(browserMailbox.map((m) => [m.id, m.category]));

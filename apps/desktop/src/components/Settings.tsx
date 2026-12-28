@@ -39,6 +39,7 @@ import {
   Sparkles,
   SquarePen,
   Sun,
+  Tag,
   Trash2,
   UserCheck,
   UsersRound,
@@ -146,6 +147,7 @@ import ModelPicker from "./ModelPicker";
 import SignatureFrame, { type SignatureFrameHandle } from "./SignatureFrame";
 import TemplatesPage, { type TemplateDraft } from "./TemplatesPage";
 import InboxAutomationPage from "./InboxAutomationPage";
+import LabelsPage from "./LabelsPage";
 import { tipAttrs } from "../lib/tooltip";
 import { HINTS, type HintText } from "../lib/settingsHints";
 import Hint from "./Hint";
@@ -157,6 +159,7 @@ export type SettingsPage =
   | "templates"
   | "ai"
   | "automation"
+  | "labels"
   | "agents"
   | "home"
   | "inbox"
@@ -175,6 +178,7 @@ const NAV: { key: SettingsPage; label: string; Icon: LucideIcon }[][] = [
     { key: "templates", label: "Templates", Icon: LayoutTemplate },
     { key: "ai", label: "AI", Icon: Sparkles },
     { key: "automation", label: "Inbox Automation", Icon: WandSparkles },
+    { key: "labels", label: "Labels", Icon: Tag },
     { key: "agents", label: "Agents", Icon: Bot },
   ],
   [
@@ -332,6 +336,7 @@ export default function Settings({
               {page === "templates" && <TemplatesPage start={newTemplate} onStarted={onNewTemplateTaken} />}
               {page === "ai" && <AiPage />}
               {page === "automation" && <InboxAutomationPage onOpenAi={() => onPage("ai")} />}
+              {page === "labels" && <LabelsPage onOpenAi={() => onPage("ai")} />}
               {page === "agents" && <AgentsPage onAddAccount={() => onPage("accounts")} />}
               {page === "about" && <About updates={updates} />}
               {page === "home" && <HomeScreenPage settings={home} onChange={onHome} />}
@@ -450,6 +455,7 @@ export function Switch({
   return (
     <button
       id={id}
+      type="button"
       role="switch"
       aria-checked={on}
       disabled={disabled}

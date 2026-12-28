@@ -10,6 +10,7 @@ import {
   Pin,
   ShieldAlert,
   ShieldCheck,
+  Tag,
   Trash2,
   X,
   Zap,
@@ -52,6 +53,8 @@ export interface BulkActions {
   spam: () => void;
   /** Opens Move to folder. */
   move: () => void;
+  /** Opens the label picker. */
+  label: () => void;
   /** Unsubscribes from the lists they came from, once per sender. */
   unsubscribe: () => void;
   clear: () => void;
@@ -159,6 +162,7 @@ function Buttons({ selection: s, actions }: { selection: Selection; actions: Bul
             onClick={actions.aside}
           />
           <Action tip={hint("Move to Folder…", "move")} Icon={FolderInput} onClick={actions.move} />
+          <Action tip={hint("Label…", "label")} Icon={Tag} onClick={actions.label} />
           {s.anyUnsubscribe && <Action tip="Unsubscribe" Icon={MailX} onClick={actions.unsubscribe} />}
           <Action
             tip={s.allSpam ? "Not Spam" : "Move to Spam"}

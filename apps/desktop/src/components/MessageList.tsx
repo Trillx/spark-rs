@@ -124,6 +124,7 @@ interface Props {
 
 const SEARCH_TIPS = [
   { query: "from:", example: "from:marcus", text: "Emails from a sender" },
+  { query: "label:", example: "label:fyi", text: "Emails with a label" },
   { query: "has:attachment ", example: "has:attachment", text: "Emails with attachments" },
   { query: "is:unread ", example: "is:unread", text: "Unread emails" },
 ];

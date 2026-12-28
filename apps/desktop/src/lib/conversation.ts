@@ -1,6 +1,7 @@
 import type { FolderView, Message } from "../types";
 import { conversationLabel } from "./autoLabels";
 import { isDraft } from "./drafts";
+import { threadLabels } from "./userLabels";
 
 // A conversation is the messages that share `conversation`: the Rust side
 // links replies by Message-ID, References and the server's conversation id.
@@ -47,8 +48,9 @@ export function movesWith(conversation: Message[], m: Message): Message[] {
 /**
  * `m` as its list row and the thread toolbar show it: unread, pinned or
  * priority if any email of its conversation is, with an attachment if any
- * has one, and the conversation's Auto-Label and newest auto-draft. The same
- * object when nothing differs, so memoized rows keep it.
+ * has one, the conversation's Auto-Label and newest auto-draft, and the
+ * user's labels on any of its emails. The same object when nothing differs,
+ * so memoized rows keep it.
  */
 export function asThread(m: Message, conversation: readonly Message[]): Message {
   const unread = conversation.some((x) => x.unread);
@@ -56,6 +58,7 @@ export function asThread(m: Message, conversation: readonly Message[]): Message 
   const priority = conversation.some((x) => x.priority);
   const attachment = m.attachment ?? conversation.find((x) => x.attachment)?.attachment;
   const autoLabel = conversationLabel(conversation) ?? m.autoLabel;
+  const labels = threadLabels(m, conversation);
   let autoDraft = m.autoDraft;
   for (let i = conversation.length - 1; autoDraft === undefined && i >= 0; i--) autoDraft = conversation[i].autoDraft;
   return unread === m.unread &&
@@ -63,9 +66,10 @@ export function asThread(m: Message, conversation: readonly Message[]): Message 
     priority === m.priority &&
     attachment === m.attachment &&
     autoLabel === m.autoLabel &&
+    labels === m.labels &&
     autoDraft === m.autoDraft
     ? m
-    : { ...m, unread, pinned, priority, attachment, autoLabel, autoDraft };
+    : { ...m, unread, pinned, priority, attachment, autoLabel, labels, autoDraft };
 }
 
 /**

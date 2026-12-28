@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { searchMessages, searchServers } from "../api";
 import type { AccountId, Message } from "../types";
-import { searchesServers, searchText, type SearchHits } from "./layout";
+import { searchesServers, searchText, serverQuery, type SearchHits } from "./layout";
 import { indexSearches } from "./searchIndex";
 
 /** How long a search rests before it goes to the mail servers, as in Spark. */
@@ -41,7 +41,7 @@ export function useServerSearch(
   const [asking, setAsking] = useState(false);
   const reloadRef = useRef(reload);
   reloadRef.current = reload;
-  const wanted = query !== null && searchesServers(query) ? query.trim() : "";
+  const wanted = query !== null && searchesServers(query) ? serverQuery(query) : "";
 
   useEffect(() => {
     if (!wanted) return;

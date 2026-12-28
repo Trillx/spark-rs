@@ -48,6 +48,7 @@ export type ActionId =
   | "zoomOut"
   | "zoomReset"
   | "move"
+  | "label"
   | "findInThread"
   | "openInNewWindow"
   | "assistant";
@@ -116,6 +117,8 @@ const SHORTCUTS: Record<ActionId, Binding[]> = {
   zoomReset: [{ key: "0", mod: true }],
   /** Move to folder. */
   move: [{ key: "m" }],
+  /** The label picker, as in Gmail. */
+  label: [{ key: "l" }],
   /** Search in the open conversation. */
   findInThread: [{ key: "f", mod: true, shift: true }],
   /** Spark's "Open Thread in a new Window". */

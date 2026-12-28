@@ -27,6 +27,7 @@ import { DEMO_FOLDERS } from "../api";
 import type { AccountId, AccountView, FolderView, Message } from "../types";
 import { useAccounts } from "../lib/accounts";
 import { dropAttrs, trackDrag, useMessageDrag, useMessageDrop, type DropTarget } from "../lib/drag";
+import { useLabels } from "../lib/labels";
 import type { AccountFilter, SidebarCounts } from "../lib/layout";
 import { SIDEBAR_DEFAULT, SIDEBAR_MAX, SIDEBAR_MIN, clamp, startHorizontalDrag } from "../lib/panes";
 import { canHaveIcon, listIcon } from "../lib/listIcons";
@@ -38,15 +39,17 @@ import {
   SYSTEM_LISTS,
   accepts,
   addToSidebar,
-  autoLabelOf,
+  dropLabel,
   dropPatch,
   editSmartFolder,
   folderIdOf,
   folderKey,
   hasAccountRows,
   inSidebar,
+  isLabelList,
   isSystemList,
   isUserFolder,
+  labelIdOf,
   listInfo,
   moveInSidebar,
   pinToTop,
@@ -64,6 +67,7 @@ import {
   type SidebarSection,
 } from "../lib/sidebar";
 import { tipAttrs, tipLabel, type Tip } from "../lib/tooltip";
+import { LABEL_COLORS, deleteText } from "../lib/userLabels";
 import AccountMark from "./AccountMark";
 import AccountTile from "./AccountTile";
 import CalendarIcon from "./CalendarIcon";
@@ -93,9 +97,11 @@ export interface SidebarActions {
   closePicker: () => void;
   newSmartFolder: () => void;
   createFolder: (account: AccountId, parent: number | undefined, name: string) => Promise<void>;
-  /** Renames a server folder or a smart folder. */
+  /** Renames a server folder, a smart folder or a label. */
   renameList: (key: ListKey, name: string) => Promise<void>;
   deleteList: (key: ListKey) => Promise<void>;
+  /** Gives one of the user's labels another color, everywhere it shows. */
+  recolorLabel: (id: number, color: string) => void;
   /** A message dragged from the list onto a list here; `account` for an account row. */
   drop: (m: Message, key: ListKey, account?: AccountId) => void;
   markAllRead: (key: ListKey) => void;
@@ -237,7 +243,8 @@ function useRowDrop(folders: FolderView[]) {
   const drag = useMessageDrag();
   return (key: ListKey, account?: AccountId): RowDrop | undefined => {
     if (!drag) return undefined;
-    if (!dropPatch(drag.message, key, folders, account)) return { over: false };
+    const takes = dropPatch(drag.message, key, folders, account) ?? dropLabel(drag.message, key, folders);
+    if (takes === undefined) return { over: false };
     return { target: { key, account }, over: drag.over?.key === key && drag.over.account === account };
   };
 }
@@ -686,9 +693,10 @@ function RailButton({
 
 function useListInfo(folders: FolderView[], layout: SidebarLayout) {
   const accounts = useAccounts();
+  const labels = useLabels();
   // With one account, naming it says nothing.
   const label = (id: AccountId) => (accounts.length > 1 && accounts.find((a) => a.id === id)?.label) || "";
-  return (key: ListKey) => listInfo(key, folders, layout.smartFolders, label);
+  return (key: ListKey) => listInfo(key, folders, layout.smartFolders, label, labels);
 }
 
 /** Where a list dragged in the sidebar would land: before row `index` of a section. */
@@ -899,7 +907,7 @@ function Expanded(props: ViewProps) {
               open={layout.labelsOpen}
               onToggle={() => actions.layout((l) => ({ ...l, labelsOpen: !l.labelsOpen }))}
             >
-              Auto-Labels
+              Labels
             </SectionLabel>
             {layout.labelsOpen && sectionRows("labels")}
           </>
@@ -1085,7 +1093,7 @@ function DropLine({ edge }: { edge: "top" | "bottom" }) {
 
 /**
  * The gap nearest the pointer in a section that takes `key` (the top section, and Folders or
- * Auto-Labels), while the pointer is over the sidebar's lists.
+ * Labels), while the pointer is over the sidebar's lists.
  */
 function slotAt(scroller: HTMLElement | null, x: number, y: number, key: ListKey): Slot | null {
   const box = scroller?.getBoundingClientRect();
@@ -1211,14 +1219,15 @@ function RowMenu({
 }) {
   const folder = folders.find((f) => f.id === folderIdOf(key));
   const smart = layout.smartFolders.find((f) => f.id === smartIdOf(key));
-  const name = folder?.name ?? smart?.name ?? "";
+  const ownLabel = useLabels().find((l) => l.id === labelIdOf(key));
+  const name = folder?.name ?? smart?.name ?? ownLabel?.name ?? "";
   const countable =
     key === "snoozed" ||
     key === "aside" ||
     key === "drafts" ||
     key === "spam" ||
     folder !== undefined ||
-    autoLabelOf(key) !== undefined;
+    isLabelList(key);
 
   const item = (label: string, run: () => void, danger = false) => (
     <ShellItem label={label} danger={danger} onSelect={run} />
@@ -1258,10 +1267,30 @@ function RowMenu({
           </div>
         </li>
       )}
+      {ownLabel && (
+        <li role="none" className="menu-title px-2 pb-1 pt-2 text-xs font-normal">
+          <span className="p-0">Color</span>
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
+            {LABEL_COLORS.map((color) => (
+              <button
+                key={color}
+                role="menuitemradio"
+                aria-checked={ownLabel.color === color}
+                aria-label={`Color ${color}`}
+                className="grid size-5 place-items-center rounded-full border border-hairline"
+                style={{ backgroundColor: color }}
+                onClick={() => actions.recolorLabel(ownLabel.id, color)}
+              >
+                {ownLabel.color === color && <Check size={12} className="text-white" />}
+              </button>
+            ))}
+          </div>
+        </li>
+      )}
       {folder && isUserFolder(folder) && item("New Subfolder…", () => onDialog({ kind: "create", account: folder.account, parent: folder.id }))}
       {folder && item("New Folder…", () => onDialog({ kind: "create", account: folder.account }))}
       {smart && item("Edit Search…", () => onDialog({ kind: "query", key, name, query: smart.query }))}
-      {(folder || smart) && (
+      {(folder || smart || ownLabel) && (
         <>
           {item("Rename…", () => onDialog({ kind: "rename", key, name }))}
           {item("Delete…", () => onDialog({ kind: "delete", key, name }), true)}
@@ -1343,7 +1372,7 @@ function SidebarDialog({
           onClose={onClose}
         >
           <p className="mt-2 text-xs text-text-2">
-            Words, or from:, has:attachment, is:unread and date:today, as in the search field.
+            Words, or from:, label:, has:attachment, is:unread and date:today, as in the search field.
           </p>
         </PromptDialog>
       );
@@ -1351,7 +1380,13 @@ function SidebarDialog({
     case "rename":
       return (
         <PromptDialog
-          title={smartIdOf(dialog.key) ? "Rename Smart Folder" : "Rename Folder"}
+          title={
+            labelIdOf(dialog.key) !== undefined
+              ? "Rename Label"
+              : smartIdOf(dialog.key)
+                ? "Rename Smart Folder"
+                : "Rename Folder"
+          }
           initial={dialog.name}
           confirmLabel="Rename"
           onSubmit={(name) => actions.renameList(dialog.key, name)}
@@ -1359,6 +1394,17 @@ function SidebarDialog({
         />
       );
     case "delete": {
+      if (labelIdOf(dialog.key) !== undefined) {
+        return (
+          <ConfirmDialog
+            title="Delete this label?"
+            message={deleteText(dialog.name, accounts)}
+            confirmLabel="Delete"
+            onConfirm={() => actions.deleteList(dialog.key)}
+            onClose={onClose}
+          />
+        );
+      }
       const id = folderIdOf(dialog.key);
       const nested = id !== undefined && folders.some((f) => f.parent === id);
       const account = accounts.find((a) => a.id === folders.find((f) => f.id === id)?.account);

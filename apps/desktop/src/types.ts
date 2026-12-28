@@ -276,6 +276,11 @@ export interface FolderView {
   synced: boolean;
   /** It has messages older than the ones synced. */
   hasOlder: boolean;
+  /**
+   * The user's label (`Label.id`) this Gmail label is. It's listed under Labels, so it's left out wherever
+   * folders are listed or chosen.
+   */
+  label?: number;
 }
 
 /** Which new mail shows a notification. `people` is Spark's smart notifications. */

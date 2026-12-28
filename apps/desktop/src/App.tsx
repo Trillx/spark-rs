@@ -49,6 +49,7 @@ import {
   Sparkles,
   Square,
   SquareCheck,
+  Tag,
   Tags,
   Text,
   TextSearch,
@@ -153,13 +154,16 @@ import {
   unsubscribe,
   updateMessage,
   watchFolders,
+  announceMailEdited,
 } from "./api";
+import { labelMessages } from "./labels";
 import BulkPanel, { type BulkActions, type Selection } from "./components/BulkPanel";
 import PlannedList, { type ReminderActions, type ScheduledActions } from "./components/PlannedList";
 import type { AiRequest } from "./components/AiMenu";
 import CalendarScreen from "./components/CalendarScreen";
 import CommandCenter, { type Command } from "./components/CommandCenter";
 import HomeScreen from "./components/HomeScreen";
+import { LabelPickerDialog } from "./components/LabelPicker";
 import Composer, {
   draftHasContent,
   draftKey,
@@ -194,6 +198,8 @@ import type { DraftCard, EmailRef } from "./assistant";
 import { AccountsContext, isDemoMode, isFromYou } from "./lib/accounts";
 import { joinAddresses, parseEntry, replyRecipients, splitAddresses } from "./lib/addresses";
 import { badgeIcon } from "./lib/badge";
+import { changeLabel, createLabel, reloadLabels, removeLabel, useLabels, useLabelsLoaded } from "./lib/labels";
+import { hasLabel, withLabel } from "./lib/userLabels";
 import { clearContent, forgetContent, loadContent } from "./lib/content";
 import { remoteImagesAllowed } from "./lib/remoteImages";
 import {
@@ -284,6 +290,7 @@ import {
   SYSTEM_ORDER,
   addSmartFolder,
   addToSidebar,
+  dropLabel,
   dropPatch,
   folderIdOf,
   folderKey,
@@ -292,6 +299,9 @@ import {
   inSidebar,
   isPlannedList,
   isSystemList,
+  isUserFolder,
+  labelIdOf,
+  labelKey,
   listFolderIds,
   listInfo,
   loadLayout,
@@ -305,6 +315,7 @@ import {
   shownKeys,
   sidebarKeys,
   smartIdOf,
+  syncLabels,
   visit,
   starredFolders,
   watchedFolderIds,
@@ -340,6 +351,7 @@ import type {
   Category,
   FolderView,
   GatekeeperMode,
+  Label,
   Message,
   MessagePatch,
   Prefs,
@@ -358,7 +370,8 @@ type Palette =
   | { kind: "actions"; targetId?: number }
   | { kind: "snooze"; targetIds: number[] }
   | { kind: "remind"; targetIds: number[]; ifNoReply: boolean }
-  | { kind: "move"; targetIds: number[] };
+  | { kind: "move"; targetIds: number[] }
+  | { kind: "label"; targetIds: number[] };
 
 /** Folders moved to lately, newest first, per account: the Move picker offers them first. */
 const MOVE_RECENT_KEY = "spark-rs.move-recent";
@@ -491,6 +504,7 @@ const ICONS = {
   draft: { Icon: FileText, className: "text-primary" },
   copy: { Icon: Copy, className: "text-primary" },
   folder: { Icon: Folder, className: "text-primary" },
+  label: { Icon: Tag, className: "text-primary" },
   download: { Icon: Download, className: "text-primary" },
   error: { Icon: CircleAlert, className: "text-error" },
   spam: { Icon: ShieldAlert, className: "text-error" },
@@ -584,6 +598,9 @@ export default function App() {
   );
   const [folders, setFolders] = useState<FolderView[]>([]);
   const [layout, setLayout] = useState<SidebarLayout>(loadLayout);
+  /** The user's own labels. */
+  const labels = useLabels();
+  const labelsLoaded = useLabelsLoaded();
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>(() => (layout.locked ? "locked" : "rail"));
   const [pickerOpen, setPickerOpen] = useState(false);
   /** Recently opened messages, newest first. */
@@ -725,8 +742,9 @@ export default function App() {
       cards: cardPrefs,
       grouped,
       inboxFolders,
+      labels,
     }),
-    [accounts, folders, layout.smartFolders, seen, hits, gatekeeperMode, priorityLines, cardPrefs, grouped, inboxFolders],
+    [accounts, folders, layout.smartFolders, seen, hits, gatekeeperMode, priorityLines, cardPrefs, grouped, inboxFolders, labels],
   );
   const listed = useMemo(
     () => (discarding.size ? messages.filter((m) => !discarding.has(m.id)) : messages),
@@ -1042,6 +1060,14 @@ export default function App() {
     const labels = labelsInUse.split(",") as AutoLabel[];
     setLayout((l) => (labels.every((x) => l.autoOffered.includes(x)) ? l : offerAutoLabels(l, labels)));
   }, [labelsInUse]);
+
+  // A new label's list joins the sidebar, and a deleted one's leaves it; if it was open, the Inbox shows.
+  useEffect(() => {
+    if (THREAD_WINDOW !== null || !labelsLoaded) return;
+    setLayout((l) => syncLabels(l, labels));
+    const open = labelIdOf(view.folder);
+    if (open !== undefined && !labels.some((l) => l.id === open)) setView((v) => ({ ...v, folder: "inbox", sub: null }));
+  }, [labels, labelsLoaded]);
 
   // "Auto-Draft a reply" from another window: this one shows it under way too.
   useEffect(
@@ -1396,8 +1422,11 @@ export default function App() {
         }
         void reloadMessages();
         void reloadFolders();
-        // The demo keeps its own mode.
-        if (demoChanged) void getGatekeeperMode().then(setGatekeeperMode, () => {});
+        // The demo keeps its own mode, and labels.
+        if (demoChanged) {
+          void getGatekeeperMode().then(setGatekeeperMode, () => {});
+          void reloadLabels();
+        }
         void reloadPrioritySenders();
       },
       (error) => showToast(`Couldn't load accounts: ${String(error)}`, undefined, ICONS.error),
@@ -1439,7 +1468,11 @@ export default function App() {
         const ids = new Set(loaded.map((f) => f.id));
         setView((v) => {
           const id = folderIdOf(v.folder);
-          return id !== undefined && !ids.has(id) ? { ...v, folder: "inbox", sub: null } : v;
+          if (id === undefined) return v;
+          // An open Gmail label that's one of the user's labels now goes on as that label's list.
+          const label = loaded.find((f) => f.id === id)?.label;
+          if (label != null) return { ...v, folder: labelKey(label), sub: null };
+          return ids.has(id) ? v : { ...v, folder: "inbox", sub: null };
         });
       },
       (error) => showToast(`Couldn't load your folders: ${String(error)}`, undefined, ICONS.error),
@@ -1997,6 +2030,8 @@ export default function App() {
       setLayout((l) => renameSmartFolder(l, smart, name));
       return;
     }
+    const label = labels.find((l) => l.id === labelIdOf(key));
+    if (label) return changeLabel(label, { name });
     const id = folderIdOf(key);
     if (id === undefined) return;
     await renameFolder(id, name);
@@ -2005,8 +2040,12 @@ export default function App() {
 
   async function deleteList(key: ListKey) {
     const smart = smartIdOf(key);
+    const label = labelIdOf(key);
     if (smart !== undefined) setLayout((l) => removeSmartFolder(l, smart));
-    else {
+    else if (label !== undefined) {
+      await removeLabel(label);
+      void reloadMessages();
+    } else {
       const id = folderIdOf(key);
       if (id === undefined) return;
       await deleteFolder(id);
@@ -2422,6 +2461,7 @@ export default function App() {
       ),
     spam: () => batch(spam),
     move: () => openMove(batchRows),
+    label: () => openLabels(batchRows),
     unsubscribe: () => unsubscribeAll(batchRows),
     clear: clearPicked,
   };
@@ -2520,7 +2560,7 @@ export default function App() {
     if (!targets.length) return [];
     const account = targets[0].account;
     const recent = loadMoveRecent()[String(account)] ?? [];
-    const own = folders.filter((f) => f.account === account && f.selectable && f.role === undefined);
+    const own = folders.filter((f) => f.account === account && f.selectable && isUserFolder(f));
     const spamFolder = folders.find((f) => f.account === account && f.role === "spam");
     const rank = (f: FolderView) => (recent.includes(f.id) ? recent.indexOf(f.id) : recent.length);
     const sorted = [...own].sort((a, b) => rank(a) - rank(b) || folderPath(a, folders).localeCompare(folderPath(b, folders)));
@@ -2699,6 +2739,62 @@ export default function App() {
       showToast(`Couldn't change the label: ${String(error)}`, undefined, ICONS.error);
     }
     void reloadMessages();
+  }
+
+  /** The label picker, for these conversations. Drafts have no labels. */
+  function openLabels(rows: Message[]) {
+    const mail = rows.filter((m) => !isDraft(m, folders));
+    if (mail.length) setPalette({ kind: "label", targetIds: mail.map((m) => m.id) });
+  }
+
+  /** Label changes on their way to the store, one after another: the last click on a label wins. */
+  const labelSaves = useRef<Promise<unknown>>(Promise.resolve());
+  const labelsSaving = useRef(0);
+
+  /**
+   * Puts one of the user's labels on conversations, or takes it off, at once, with Undo. Like Pin, it goes
+   * on the email a row stands for, and comes off every email of the conversation that has it.
+   */
+  function setLabel(rows: Message[], label: Label, on: boolean) {
+    const labeled = (m: Message) => threadOf(m).filter((x) => hasLabel(x, label.id));
+    const targets = on ? rows.filter((m) => !labeled(m).length).map(own) : rows.flatMap(labeled);
+    if (!targets.length) return;
+    const ids = [...new Set(targets.map((m) => m.id))];
+    const save = (to: boolean) => {
+      setMessages((ms) => ms.map((m) => (ids.includes(m.id) ? { ...m, labels: withLabel(m.labels, label.id, to) } : m)));
+      labelsSaving.current++;
+      const saved = labelSaves.current
+        .then(() => labelMessages(ids, label.id, to))
+        .then(announceMailEdited, (error) =>
+          showToast(`Couldn't change the label: ${String(error)}`, undefined, ICONS.error),
+        )
+        // Read again once none is on its way, so the list doesn't show one undone for a moment.
+        .then(() => (--labelsSaving.current ? undefined : reloadMessages()));
+      labelSaves.current = saved;
+      return track(saved);
+    };
+    void save(on);
+    const some = rows.length > 1 ? conversationCount(rows) : null;
+    showToast(
+      on
+        ? some
+          ? `${some} labeled ${label.name}`
+          : `Labeled ${label.name}`
+        : `Label ${label.name} removed${some ? ` from ${some}` : ""}`,
+      () => save(!on),
+      ICONS.label,
+    );
+  }
+
+  /** The picker's "Create “PO”": a new label, put on these conversations. */
+  async function createAndLabel(rows: Message[], name: string) {
+    try {
+      const label = await createLabel({ name });
+      setLabel(rows, label, true);
+    } catch (error) {
+      showToast(`Couldn't create the label: ${String(error)}`, undefined, ICONS.error);
+      throw error;
+    }
   }
 
   /** Spark's "Auto-Draft a reply": AI writes one now, which shows in the conversation. */
@@ -3029,10 +3125,12 @@ export default function App() {
 
   /**
    * A row dragged onto a sidebar list: its conversation filed in a folder, or
-   * done, trashed or back in the Inbox; or the email pinned.
+   * done, trashed or back in the Inbox, or labeled; or the email pinned.
    */
   function dropMessage(dragged: Message, key: ListKey, account?: number) {
     const m = messages.find((x) => x.id === dragged.id);
+    const label = m && labels.find((l) => l.id === dropLabel(m, key, folders));
+    if (m && label) return setLabel([m], label, true);
     const patch = m && dropPatch(m, key, folders, account);
     if (!m || !patch) return;
     const moved = together(m);
@@ -3751,6 +3849,8 @@ export default function App() {
           return remindMenu(batchRows);
         case "move":
           return openMove(batchRows);
+        case "label":
+          return openLabels(batchRows);
       }
       return;
     }
@@ -3777,6 +3877,8 @@ export default function App() {
         return remindMenu([m]);
       case "move":
         return openMove([own(m)]);
+      case "label":
+        return openLabels([own(m)]);
       case "pin":
         return actions.pin(m);
       case "aside":
@@ -4077,6 +4179,28 @@ export default function App() {
             shortcut: shortcutLabel("move"),
             run: () => actions.move(m),
           },
+          ...(isDraft(m, folders)
+            ? []
+            : [
+                {
+                  id: "label",
+                  label: "Label…",
+                  keywords: "tag labels category add remove create",
+                  Icon: Tag,
+                  shortcut: shortcutLabel("label"),
+                  run: () => openLabels([own(m)]),
+                },
+                ...labels.map((l) => {
+                  const on = hasLabel(m, l.id);
+                  return {
+                    id: `label-${l.id}`,
+                    label: `${on ? "Remove" : "Add"} label ${l.name}`,
+                    keywords: "tag",
+                    Icon: Tag,
+                    run: () => setLabel([own(m)], l, !on),
+                  };
+                }),
+              ]),
           ...(Object.keys(CATEGORY_LABELS) as Category[])
             .filter((c) => c !== m.category)
             .map((c) => ({
@@ -4191,6 +4315,17 @@ export default function App() {
     const pickedSenders = pickedMessages.filter((x) => senderPriority(x) !== null).map((x) => x.address);
     const allPrioritySenders = pickedSenders.every((a) => prioritySet.has(a.toLowerCase()));
     const selectionCommands: Command[] = [
+      ...(pickedMessages.length > 1
+        ? [
+            {
+              id: "label-selected",
+              label: "Label selected conversations…",
+              keywords: "tag labels category add remove",
+              Icon: Tag,
+              run: () => openLabels(pickedMessages),
+            },
+          ]
+        : []),
       ...(pickedMessages.length > 1 && pickedSenders.length
         ? [
             {
@@ -4295,7 +4430,7 @@ export default function App() {
       ...sidebarKeys(layout)
         .filter((key) => !isSystemList(key))
         .flatMap((key) => {
-          const info = listInfo(key, folders, layout.smartFolders, (id) => accounts.find((a) => a.id === id)?.label ?? "");
+          const info = listInfo(key, folders, layout.smartFolders, (id) => accounts.find((a) => a.id === id)?.label ?? "", labels);
           return info
             ? [{ id: `go-${key}`, label: `Go to ${info.label}`, keywords: "folder label smart", Icon: info.Icon, mark: <ListIcon look={listIcon(key, layout, info)} size={16} />, detail: info.detail, run: () => selectList(key) }]
             : [];
@@ -4365,6 +4500,13 @@ export default function App() {
         run: () => openSettings("signatures"),
       },
       {
+        id: "label-settings",
+        label: "Manage labels",
+        keywords: "settings tags categories create rename color delete",
+        Icon: Tag,
+        run: () => openSettings("labels"),
+      },
+      {
         id: "agent-settings",
         label: "Agent settings",
         keywords: "ai agents claude code codex hermes mcp cli access",
@@ -4405,6 +4547,7 @@ export default function App() {
 
   const snoozeTargets = palette?.kind === "snooze" ? palette.targetIds.flatMap((id) => byId.get(id) ?? []) : [];
   const moveTargets = palette?.kind === "move" ? palette.targetIds.flatMap((id) => byId.get(id) ?? []) : [];
+  const labelTargets = palette?.kind === "label" ? palette.targetIds.flatMap((id) => byId.get(id) ?? []) : [];
   const snoozeCommands: Command[] = snoozeTargets.length
     ? [
         ...(snoozeTargets.every((m) => m.state === "snoozed")
@@ -4514,6 +4657,11 @@ export default function App() {
   const threadActions: ThreadActions = {
     ...actions,
     setAutoLabel: (thread, label) => void setConversationLabel(thread, label),
+    labels: {
+      set: (m, label, on) => setLabel([own(m)], label, on),
+      create: (m, name) => createAndLabel([own(m)], name),
+      manage: () => openSettings("labels"),
+    },
     autoDraft: (m) => void autoDraftFor(m),
     drafting: (id) => drafting.has(id),
     draftOf: (id) => (discarding.has(id) ? undefined : messages.find((x) => x.id === id)),
@@ -4710,6 +4858,13 @@ export default function App() {
     createFolder: newFolder,
     renameList,
     deleteList,
+    recolorLabel: (id, color) => {
+      const label = labels.find((l) => l.id === id);
+      if (!label) return;
+      changeLabel(label, { color }).catch((error) =>
+        showToast(`Couldn't change the color: ${String(error)}`, undefined, ICONS.error),
+      );
+    },
     drop: dropMessage,
     markAllRead: (key) => markAll(false, key),
     canEmpty: (key) => emptiable(key).length > 0,
@@ -5047,6 +5202,20 @@ export default function App() {
               setPalette(null);
               c.run();
             }}
+            onClose={() => setPalette(null)}
+          />
+        )}
+        {palette?.kind === "label" && labelTargets.length > 0 && (
+          <LabelPickerDialog
+            title={
+              labelTargets.length > 1
+                ? `Label · ${conversationCount(labelTargets)}`
+                : `Label · ${labelTargets[0].subject || "No subject"}`
+            }
+            messages={labelTargets.map((m) => asThread(m, threadOf(m)))}
+            onToggle={(label, on) => batch((rows) => setLabel(rows, label, on), labelTargets)}
+            onCreate={(name) => createAndLabel(labelTargets, name)}
+            onManage={() => openSettings("labels")}
             onClose={() => setPalette(null)}
           />
         )}

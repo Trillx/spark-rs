@@ -87,6 +87,7 @@ import OverlayScroll from "./OverlayScroll";
 import { AttachmentList } from "./Attachments";
 import AutoDraftCard, { type AutoDraftActions } from "./AutoDraftCard";
 import { AutoLabelPill } from "./AutoLabelChip";
+import ThreadLabels, { type ThreadLabelActions } from "./ThreadLabels";
 import Avatar from "./Avatar";
 import Dropdown, { MenuItem, Popover } from "./Dropdown";
 import FindBar from "./FindBar";
@@ -181,6 +182,8 @@ export interface ThreadActions {
   saveAllAttachments: (m: Message) => Promise<void>;
   /** Gives the conversation this Auto-Label (null: none), on its newest email that had one. */
   setAutoLabel: (conversation: Message[], label: AutoLabel | null) => void;
+  /** The user's own labels on a conversation. */
+  labels: ThreadLabelActions;
   /** Spark's "Auto-Draft a reply": AI writes a reply to the email now. */
   autoDraft: (m: Message) => void;
   /** Whether a reply to email `id` is being written. */
@@ -395,7 +398,7 @@ export default function ThreadView({
           scrolled ? "border-hairline" : "flex-wrap border-transparent"
         }`}
       >
-        <h1 className={`select-text text-sm font-semibold leading-[22px] ${scrolled ? "min-w-0 truncate" : ""}`}>
+        <h1 className={`select-text text-sm font-semibold leading-[22px] ${scrolled ? "min-w-24 truncate" : ""}`}>
           {conversation[0]?.subject || m.subject || "No subject"}
         </h1>
         {m.priority && (
@@ -428,6 +431,7 @@ export default function ThreadView({
           </Pill>
         )}
         {label && <AutoLabelPill label={label} onChange={(l) => actions.setAutoLabel(conversation, l)} />}
+        <ThreadLabels message={m} compact={scrolled} actions={actions.labels} />
         {canUnsubscribe(m) && !scrolled && (
           <button
             className="ml-auto shrink-0 text-xs font-medium text-primary hover:underline"

@@ -23,7 +23,7 @@ import { recipientNames } from "../lib/recipients";
 import { CODE_FRESH_MS, rowCode } from "../lib/signInCode";
 import { hint } from "../lib/shortcuts";
 import Avatar from "./Avatar";
-import { AutoLabelChip } from "./AutoLabelChip";
+import { RowLabels } from "./LabelChip";
 import { tipAttrs, tipLabel, type Tip } from "../lib/tooltip";
 
 export interface RowActions {
@@ -237,7 +237,7 @@ function MessageRow({
               {count > 99 ? "99+" : count}
             </span>
           )}
-          {m.autoLabel && <AutoLabelChip label={m.autoLabel} />}
+          {(m.autoLabel || m.labels) && <RowLabels auto={m.autoLabel} ids={m.labels} />}
           {m.attachment && <Paperclip size={12} className="shrink-0 rotate-45 text-text-2" aria-label="Has attachment" />}
           {reminder && !reminder.due && (
             <span data-tip={`Reminder: ${reminderText(reminder)}`} className="shrink-0 text-priority">

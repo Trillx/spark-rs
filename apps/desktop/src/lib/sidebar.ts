@@ -16,16 +16,18 @@ import {
   Trash2,
   type LucideIcon,
 } from "lucide-react";
-import type { AccountId, AutoLabel, FolderRole, FolderView, Message, MessagePatch } from "../types";
+import type { AccountId, AutoLabel, FolderRole, FolderView, Label, Message, MessagePatch } from "../types";
 import { AUTO_LABELS } from "./autoLabels";
 import { isDraft } from "./drafts";
 import { loadIcons } from "./listIcons";
 import { SIDEBAR_DEFAULT } from "./panes";
+import { hasLabel, sidebarInk } from "./userLabels";
 
 // What the sidebar holds, like Spark's: a top section without a label, a
 // "Folders" section, Recents (lists opened from the folder picker), and the
-// smart folders (saved searches). Unlike Spark, the Auto-Labels' lists get a
-// section of their own, so they don't mix with the server's folders. A display
+// smart folders (saved searches). Unlike Spark, the lists of the
+// Auto-Labels and the user's own labels get a section of their own, so they
+// don't mix with the server's folders. A display
 // preference of this machine, so it lives in localStorage like the theme.
 
 /** Lists every account shares. Server-backed ones gather each account's folder with `role`. */
@@ -45,9 +47,15 @@ export type SystemList =
 
 /**
  * Any list the message list can show: the Inbox, a shared list, a server folder, a smart folder, or
- * the mail with an Auto-Label.
+ * the mail with an Auto-Label or one of the user's labels.
  */
-export type ListKey = "inbox" | SystemList | `folder:${number}` | `smart:${string}` | `auto:${AutoLabel}`;
+export type ListKey =
+  | "inbox"
+  | SystemList
+  | `folder:${number}`
+  | `smart:${string}`
+  | `auto:${AutoLabel}`
+  | `label:${number}`;
 
 export const SYSTEM_LISTS: Record<SystemList, { label: string; Icon: LucideIcon; role?: FolderRole }> = {
   pins: { label: "Pins", Icon: Pin },
@@ -80,9 +88,9 @@ export interface SmartFolder {
 export interface SidebarLayout {
   /** The top section, right under the Inbox. */
   favorites: ListKey[];
-  /** The "Folders" section: any list but an Auto-Label's. */
+  /** The "Folders" section: any list but a label's. */
   folders: ListKey[];
-  /** The "Auto-Labels" section: only Auto-Labels' lists. */
+  /** The "Labels" section: only the lists of Auto-Labels and the user's labels. */
   labels: ListKey[];
   /** Lists opened from the folder picker without adding them, newest first. */
   recents: ListKey[];
@@ -103,6 +111,8 @@ export interface SidebarLayout {
   width: number;
   /** Auto-Labels whose list was put in the sidebar once: removed, it stays out. */
   autoOffered: AutoLabel[];
+  /** The same for the user's own labels, by id. */
+  labelOffered: number[];
 }
 
 export const RECENTS_MAX = 5;
@@ -129,6 +139,7 @@ export const DEFAULT_LAYOUT: SidebarLayout = {
   locked: false,
   width: SIDEBAR_DEFAULT,
   autoOffered: [],
+  labelOffered: [],
 };
 
 const STORAGE_KEY = "spark-rs.sidebar";
@@ -146,13 +157,13 @@ export function loadLayout(): SidebarLayout {
       Array.isArray(value) ? value.filter((k): k is ListKey => typeof k === "string") : fallback;
     const folders = keys(saved.folders, DEFAULT_LAYOUT.folders);
     // Before the Auto-Labels section, their lists were in Folders.
-    const labels = [...keys(saved.labels, []), ...folders].filter((k) => autoLabelOf(k));
+    const labels = [...keys(saved.labels, []), ...folders].filter(isLabelList);
     return {
       ...DEFAULT_LAYOUT,
       ...saved,
       expanded: keys(saved.expanded, inboxOpen === false ? [] : DEFAULT_LAYOUT.expanded),
       favorites: keys(saved.favorites, DEFAULT_LAYOUT.favorites),
-      folders: folders.filter((k) => !autoLabelOf(k)),
+      folders: folders.filter((k) => !isLabelList(k)),
       labels: [...new Set(labels)],
       recents: keys(saved.recents, []),
       hiddenBadges: keys(saved.hiddenBadges, []),
@@ -160,6 +171,7 @@ export function loadLayout(): SidebarLayout {
       colors: saved.colors && typeof saved.colors === "object" ? saved.colors : {},
       icons: loadIcons(saved.icons),
       autoOffered: Array.isArray(saved.autoOffered) ? saved.autoOffered.filter((l) => l in AUTO_LABELS) : [],
+      labelOffered: Array.isArray(saved.labelOffered) ? saved.labelOffered.filter((id) => typeof id === "number") : [],
     };
   } catch {
     return DEFAULT_LAYOUT;
@@ -188,8 +200,45 @@ export function autoLabelOf(key: ListKey): AutoLabel | undefined {
   return label !== undefined && label in AUTO_LABELS ? (label as AutoLabel) : undefined;
 }
 
+export const labelKey = (id: number): ListKey => `label:${id}`;
+
+/** The user's label a list is for, by id. */
+export function labelIdOf(key: ListKey): number | undefined {
+  return key.startsWith("label:") ? Number(key.slice(6)) : undefined;
+}
+
+/** The list of an Auto-Label or of one of the user's labels. */
+export const isLabelList = (key: ListKey) => autoLabelOf(key) !== undefined || labelIdOf(key) !== undefined;
+
 /**
- * Lists for Auto-Labels that mail has now: each goes in the sidebar's Auto-Labels section the first
+ * Brings the sidebar in line with the user's labels: a new one's list goes in the Labels section the
+ * first time (one the user took out stays out), and a deleted one's leaves. The same layout if nothing
+ * changed.
+ */
+export function syncLabels(layout: SidebarLayout, labels: readonly Label[]): SidebarLayout {
+  const ids = new Set(labels.map((l) => l.id));
+  const gone = [...sidebarKeys(layout), ...layout.hiddenBadges].filter((k) => {
+    const id = labelIdOf(k);
+    return id !== undefined && !ids.has(id);
+  });
+  let next = gone.length ? forget(layout, new Set(gone)) : layout;
+  if (next.labelOffered.some((id) => !ids.has(id))) {
+    next = { ...next, labelOffered: next.labelOffered.filter((id) => ids.has(id)) };
+  }
+  for (const { id } of labels) {
+    if (next.labelOffered.includes(id)) continue;
+    next = { ...next, labelOffered: [...next.labelOffered, id] };
+    if (inSidebar(next, labelKey(id))) continue;
+    // After the user's other labels, before the Auto-Labels.
+    const at = Math.max(-1, ...next.labels.map((k, i) => (labelIdOf(k) === undefined ? -1 : i))) + 1;
+    const placed = [...next.labels.slice(0, at), labelKey(id), ...next.labels.slice(at)];
+    next = { ...next, labels: placed, recents: without(next.recents, labelKey(id)) };
+  }
+  return next;
+}
+
+/**
+ * Lists for Auto-Labels that mail has now: each goes in the sidebar's Labels section the first
  * time, as Spark adds them. One the user took out stays out.
  */
 export function offerAutoLabels(layout: SidebarLayout, labels: Iterable<AutoLabel>): SidebarLayout {
@@ -205,7 +254,7 @@ export function isSystemList(key: ListKey): key is SystemList {
   return key in SYSTEM_LISTS;
 }
 
-/** Added to the sidebar (top section, Folders or Auto-Labels), not just recent. */
+/** Added to the sidebar (top section, Folders or Labels), not just recent. */
 export function inSidebar(layout: SidebarLayout, key: ListKey) {
   return layout.favorites.includes(key) || layout.folders.includes(key) || layout.labels.includes(key);
 }
@@ -221,8 +270,8 @@ export function shownKeys(layout: SidebarLayout, folders: FolderView[]): ListKey
   return [...new Set([...placed, ...placed.flatMap((k) => openSubfolders(layout, k, folders))])];
 }
 
-/** Where a list goes below the top section: an Auto-Label's in Auto-Labels, any other in Folders. */
-export const homeSection = (key: ListKey): "folders" | "labels" => (autoLabelOf(key) ? "labels" : "folders");
+/** Where a list goes below the top section: a label's in Labels, any other in Folders. */
+export const homeSection = (key: ListKey): "folders" | "labels" => (isLabelList(key) ? "labels" : "folders");
 
 /** Whether a list can be put in a section. The top section takes any. */
 export const accepts = (section: SidebarSection, key: ListKey) =>
@@ -230,7 +279,7 @@ export const accepts = (section: SidebarSection, key: ListKey) =>
 
 const without = (keys: ListKey[], key: ListKey) => keys.filter((k) => k !== key);
 
-/** Adds a list to the end of Folders or Auto-Labels (out of Recents); no change if it's already there. */
+/** Adds a list to the end of Folders or Labels (out of Recents); no change if it's already there. */
 export function addToSidebar(layout: SidebarLayout, key: ListKey): SidebarLayout {
   if (inSidebar(layout, key)) return layout;
   const section = homeSection(key);
@@ -253,7 +302,7 @@ export function pinToTop(layout: SidebarLayout, key: ListKey): SidebarLayout {
   return { ...rest, favorites: [...rest.favorites, key] };
 }
 
-/** Moves a list from the top section to the start of Folders or Auto-Labels. */
+/** Moves a list from the top section to the start of Folders or Labels. */
 export function removeFromTop(layout: SidebarLayout, key: ListKey): SidebarLayout {
   const rest = removeFromSidebar(layout, key);
   const section = homeSection(key);
@@ -338,9 +387,21 @@ export function removeSmartFolder(layout: SidebarLayout, id: string): SidebarLay
   };
 }
 
-/** Drops server folders that no longer exist (deleted, or their account removed). */
-export function pruneLayout(layout: SidebarLayout, folders: FolderView[]): SidebarLayout {
-  const exists = new Set(folders.map((f) => folderKey(f.id)));
+/**
+ * Drops server folders that no longer exist (deleted, or their account removed), and Gmail labels that
+ * are one of the user's labels now: those are listed under Labels. One in the top section stays there,
+ * as its label's list.
+ */
+export function pruneLayout(before: SidebarLayout, folders: FolderView[]): SidebarLayout {
+  const labels = new Map(folders.flatMap((f) => (f.label == null ? [] : [[folderKey(f.id), labelKey(f.label)] as const])));
+  const layout = before.favorites.some((k) => labels.has(k))
+    ? {
+        ...before,
+        favorites: [...new Set(before.favorites.map((k) => labels.get(k) ?? k))],
+        labels: before.labels.filter((k) => !before.favorites.some((f) => labels.get(f) === k)),
+      }
+    : before;
+  const exists = new Set(folders.filter((f) => f.label == null).map((f) => folderKey(f.id)));
   // A folder can have a color or an icon without being in the sidebar.
   const styled = [...Object.keys(layout.colors), ...Object.keys(layout.icons)] as ListKey[];
   const gone = new Set(
@@ -373,10 +434,13 @@ function forget(layout: SidebarLayout, keys: Set<ListKey>): SidebarLayout {
 /**
  * The server folders a list shows mail from: a folder itself, or each
  * account's folder for a shared list (only `account`'s when it's narrowed).
+ * For one of the user's labels, the Gmail labels it is.
  */
 export function listFolderIds(key: ListKey, folders: FolderView[], account?: AccountId): number[] {
   const id = folderIdOf(key);
   if (id !== undefined) return [id];
+  const label = labelIdOf(key);
+  if (label !== undefined) return folders.filter((f) => f.label === label).map((f) => f.id);
   const role = isSystemList(key) ? SYSTEM_LISTS[key].role : undefined;
   if (!role) return [];
   return folders.filter((f) => f.role === role && (account === undefined || f.account === account)).map((f) => f.id);
@@ -411,16 +475,17 @@ export interface ListInfo {
   smart?: SmartFolder;
   /** For a row's tooltip, e.g. "Projects / Q4 · Work". */
   detail?: string;
-  /** Its icon's color unless the user chose one: an Auto-Label's. */
+  /** Its icon's color unless the user chose one for its list: a label's. */
   color?: string;
 }
 
-/** How to show a list; `undefined` if it names a folder or smart folder that's gone. */
+/** How to show a list; `undefined` if it names a folder, smart folder or label that's gone. */
 export function listInfo(
   key: ListKey,
   folders: FolderView[],
   smartFolders: SmartFolder[],
   accountLabel: (id: AccountId) => string = () => "",
+  labels: readonly Label[] = [],
 ): ListInfo | undefined {
   if (key === "inbox") return { label: "Inbox", Icon: Folder };
   if (isSystemList(key)) return SYSTEM_LISTS[key];
@@ -440,6 +505,11 @@ export function listInfo(
   }
   const label = autoLabelOf(key);
   if (label) return { label: AUTO_LABELS[label].name, Icon: Tag, color: AUTO_LABELS[label].color, detail: "Auto-Label" };
+  const labelId = labelIdOf(key);
+  if (labelId !== undefined) {
+    const own = labels.find((l) => l.id === labelId);
+    return own && { label: own.name, Icon: Tag, color: sidebarInk(own.color), detail: own.description || undefined };
+  }
   const smart = smartFolders.find((f) => f.id === smartIdOf(key));
   return smart && { label: smart.name, Icon: FolderSearch, smart, detail: smart.query };
 }
@@ -455,8 +525,11 @@ export function folderPath(folder: FolderView, folders: FolderView[]) {
   return names.join(" / ");
 }
 
-/** Folders the user made: what the folder picker lists per account. Shared lists cover the rest. */
-export const isUserFolder = (f: FolderView) => f.role === undefined || f.role === null;
+/**
+ * Folders the user made: what the folder picker lists per account. Shared lists cover the rest, and
+ * the Labels section the Gmail labels that are one of the user's labels.
+ */
+export const isUserFolder = (f: FolderView) => f.role == null && f.label == null;
 
 /** How deep the sidebar shows subfolders. */
 export const SUBFOLDER_DEPTH = 10;
@@ -509,6 +582,12 @@ export function dropPatch(
   const folder = folders.find((f) => f.id === folderIdOf(key));
   if (!folder || !isUserFolder(folder) || !folder.selectable || folder.account !== m.account) return undefined;
   return m.state === "filed" && m.folder === folder.id ? undefined : { folder: folder.id };
+}
+
+/** The user's label that dropping a message on a sidebar list puts on it; undefined if it has it already. */
+export function dropLabel(m: Message, key: ListKey, folders: FolderView[]): number | undefined {
+  const label = labelIdOf(key);
+  return label === undefined || hasLabel(m, label) || isDraft(m, folders) ? undefined : label;
 }
 
 /** Recently opened messages, newest first, for Recently Seen. */

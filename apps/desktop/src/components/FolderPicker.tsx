@@ -4,6 +4,7 @@ import type { AccountId, AccountView, FolderView } from "../types";
 import { useAccounts } from "../lib/accounts";
 import { AUTO_LABELS, AUTO_LABEL_ORDER } from "../lib/autoLabels";
 import { listIcon } from "../lib/listIcons";
+import { useLabels } from "../lib/labels";
 import { IS_MAC } from "../lib/shortcuts";
 import {
   SYSTEM_LISTS,
@@ -13,10 +14,12 @@ import {
   folderPath,
   inSidebar,
   isUserFolder,
+  labelKey,
   smartKey,
   type ListKey,
   type SidebarLayout,
 } from "../lib/sidebar";
+import { sidebarInk } from "../lib/userLabels";
 import AccountMark from "./AccountMark";
 import ListIcon from "./ListIcon";
 import OverlayScroll from "./OverlayScroll";
@@ -45,6 +48,7 @@ interface Props {
 export default function FolderPicker(props: Props) {
   const { layout, folders } = props;
   const accounts = useAccounts();
+  const labels = useLabels();
   const [scrolled, setScrolled] = useState(false);
   const added = (key: ListKey) => inSidebar(layout, key);
   const star = (key: ListKey) => (added(key) ? props.onRemove(key) : props.onPick(key, true));
@@ -118,6 +122,29 @@ export default function FolderPicker(props: Props) {
             );
           })}
         </ul>
+
+        {labels.length > 0 && (
+          <>
+            <Heading>Labels</Heading>
+            <ul>
+              {labels.map((l) => {
+                const key = labelKey(l.id);
+                return (
+                  <li key={l.id}>
+                    <Row
+                      icon={<Tag size={16} style={{ color: sidebarInk(l.color) }} />}
+                      label={l.name}
+                      title={l.description || undefined}
+                      added={added(key)}
+                      onPick={(add) => props.onPick(key, add)}
+                      onStar={() => star(key)}
+                    />
+                  </li>
+                );
+              })}
+            </ul>
+          </>
+        )}
 
         {layout.autoOffered.length > 0 && (
           <>

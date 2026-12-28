@@ -422,6 +422,10 @@ pick when there are several, and adds it to the sidebar. The search field's
 Save button turns a search into a smart folder, and Edit Search… in the smart
 folder's right-click menu changes it later.
 
+Your own labels, like "PO" or "Family", are listed under Labels beside the
+Auto-Labels: press L on an email to add one or make a new one, drag the email
+onto a label, or set them up in Settings → Labels.
+
 Drag entries in the open sidebar to reorder them or move them between the top
 section and Folders; Recents can be dragged into either. Drag an email from
 the list onto a folder (of its own account) to move it there, or onto Inbox,

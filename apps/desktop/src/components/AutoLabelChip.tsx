@@ -1,5 +1,6 @@
 import { Check, Tag, X } from "lucide-react";
 import { AUTO_LABELS, AUTO_LABEL_ORDER } from "../lib/autoLabels";
+import { chipShrink } from "../lib/userLabels";
 import type { AutoLabel } from "../types";
 import Dropdown, { MenuItem } from "./Dropdown";
 
@@ -8,7 +9,7 @@ export function AutoLabelChip({ label }: { label: AutoLabel }) {
   const { name, color } = AUTO_LABELS[label];
   return (
     <span
-      className="h-4 shrink-0 rounded-[3px] px-1.5 text-[11px] font-semibold leading-4"
+      className={`h-4 truncate ${chipShrink(name, 1)} rounded-[3px] px-1.5 text-[11px] font-semibold leading-4`}
       style={{ color, backgroundColor: `${color}1f` }}
     >
       {name}
