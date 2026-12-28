@@ -392,7 +392,7 @@ spark-cli action unschedule s12
 | `markThreadAsPriority`, `unmarkThreadAsPriority` | Priority |
 | `markAsSeen`, `markAsUnseen` | Read, unread |
 | `mute`, `unmute` | No notifications for new mail in the conversation |
-| `changeReminder`, `clearReminder` | On an email the user sent: back at `--date` if nobody answers |
+| `changeReminder`, `clearReminder` | Back at `--date` if it isn't answered: by anyone else for an email the user sent, by the user for one they received |
 | `unsubscribe` | Leaves the mailing list by its link; a list that wants an email gets one only with send access |
 | `changeCategoryPersonal`, `changeCategoryNotification`, `changeCategoryNewsletters` | Files all the sender's mail, now and later |
 | `send` | Sends a draft, or with `--date` schedules it; on a scheduled email (`s12`, or its draft's ID) sends now or moves it |

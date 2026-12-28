@@ -984,6 +984,24 @@ fn a_draft_the_server_took_can_still_be_undone() {
 }
 
 #[test]
+fn change_reminder_works_on_received_mail() {
+    let f = Fixture::new("reminder-received");
+    f.allow(f.work, Access::Triage);
+    let received = add(&f, f.work, 41, "Ana", "ana@x.com", "Quote", 60);
+    f.ok(
+        "action",
+        json!({ "action_name": "changeReminder", "message_ids": [received], "date": "2099-01-05" }),
+    );
+    let store = f.engine.store();
+    let ids = store.reminders_on(received).unwrap();
+    assert_eq!(ids.len(), 1);
+    let reminder = store.reminder(ids[0]).unwrap().unwrap();
+    assert!(reminder.on_received && reminder.if_no_reply);
+    assert_eq!(reminder.to, "Ana");
+    assert_eq!(reminder.message, Some(received));
+}
+
+#[test]
 fn a_second_change_reminder_moves_the_first_and_undo_moves_it_back() {
     let f = Fixture::new("reminder-move");
     f.allow(f.work, Access::Triage);

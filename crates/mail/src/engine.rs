@@ -2093,16 +2093,23 @@ impl Engine {
                         .map(|f| f.trim())
                         .collect::<Vec<_>>()
                         .join(", ");
+                    let sent_at = now_ms();
                     self.store().add_reminder(&NewReminder {
                         account_id,
                         message_id: message_id.as_deref(),
                         reply_to: draft.reply_to,
                         subject: draft.subject.trim(),
                         to: &to,
-                        sent_at: now_ms(),
-                        remind_at: remind.at,
+                        sent_at,
+                        remind_at: remind.after_sending(sent_at),
                         if_no_reply: remind.if_no_reply,
+                        ..Default::default()
                     })?;
+                }
+                // Delivery is complete even if this fails: the sent copy,
+                // once synced, ends them too.
+                if let Some(original) = reply_to {
+                    let _ = self.store().end_answered_reminders(original);
                 }
                 // Delivery is complete even if learning its recipients fails.
                 let _ = self.store().record_sent(&recipients, now_ms());

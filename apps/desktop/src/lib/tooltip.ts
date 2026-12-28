@@ -1,4 +1,5 @@
 import {
+  AlarmClock,
   ArrowDownLeft,
   CalendarClock,
   Check,
@@ -56,7 +57,7 @@ export const CARDS = {
   aside: {
     question: "Not now, but soon?",
     action: "Set it Aside",
-    body: "Clears it from your Inbox without a deadline. Find it under Set Aside when you're ready.",
+    body: "Clears it from your Inbox without a deadline. Find it under Set Aside when you're ready; a new reply brings it back.",
     Icon: ArrowDownLeft,
     tint: "text-primary",
   },
@@ -65,6 +66,13 @@ export const CARDS = {
     action: "Snooze it",
     body: "It leaves your Inbox until the time you pick, then comes back on top, unread.",
     Icon: Clock,
+    tint: "text-priority",
+  },
+  remind: {
+    question: "Can't let it slip?",
+    action: "Set a reminder",
+    body: "The email comes back on top at the time you pick, wherever you keep it, unless it's been answered by then.",
+    Icon: AlarmClock,
     tint: "text-priority",
   },
   summary: {

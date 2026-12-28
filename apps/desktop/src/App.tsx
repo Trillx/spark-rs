@@ -1,4 +1,5 @@
 import {
+  AlarmClock,
   AlignLeft,
   ArrowDownLeft,
   AppWindow,
@@ -46,6 +47,8 @@ import {
   ShieldCheck,
   Signature,
   Sparkles,
+  Square,
+  SquareCheck,
   Tags,
   Text,
   TextSearch,
@@ -56,6 +59,7 @@ import {
   Zap,
   ZoomIn,
   ZoomOut,
+  type LucideIcon,
 } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import {
@@ -102,6 +106,9 @@ import {
   onSyncStatus,
   openAttachment,
   finishReminder,
+  remindAbout,
+  removeReminder,
+  undoReminders,
   listReminders,
   listScheduled,
   getInlineImages,
@@ -259,6 +266,8 @@ import {
   type ListModel,
   type ListView,
 } from "./lib/layout";
+import { indexReminders, RemindersContext } from "./lib/reminders";
+import { parseWhen } from "./lib/when";
 import {
   LIST_MAX,
   LIST_MIN,
@@ -348,6 +357,7 @@ import type {
 type Palette =
   | { kind: "actions"; targetId?: number }
   | { kind: "snooze"; targetIds: number[] }
+  | { kind: "remind"; targetIds: number[]; ifNoReply: boolean }
   | { kind: "move"; targetIds: number[] };
 
 /** Folders moved to lately, newest first, per account: the Move picker offers them first. */
@@ -474,6 +484,7 @@ const ICONS = {
   read: { Icon: Circle, className: "text-primary" },
   aside: { Icon: ArrowDownLeft, className: "text-success" },
   snooze: { Icon: Clock, className: "text-priority" },
+  remind: { Icon: AlarmClock, className: "text-priority" },
   accept: { Icon: ThumbsUp, className: "text-primary" },
   block: { Icon: ThumbsDown, className: "text-text-2" },
   send: { Icon: Send, className: "text-primary" },
@@ -736,6 +747,7 @@ export default function App() {
     (id) => !folders.find((f) => f.id === id)?.synced,
   );
   const conversations = useMemo(() => indexConversations(messages, folders), [messages, folders]);
+  const reminderIndex = useMemo(() => indexReminders(reminders, conversations), [reminders, conversations]);
   const older = olderSources(view, accounts, folders);
   const openMessage = messages.find((m) => m.id === openId) ?? null;
   const conversation = useMemo(
@@ -1559,19 +1571,52 @@ export default function App() {
   }
 
   /** Applies patches as one step, moving the cursor off messages that leave the list. Returns the undo. */
-  function apply(targets: Message[], patchFor: (m: Message) => MessagePatch): () => void {
+  /** `ending` holds emails whose due reminders go along: they end (null), or come again at a time. */
+  function apply(
+    targets: Message[],
+    patchFor: (m: Message) => MessagePatch,
+    ending: ReadonlyMap<Message, number | null> = new Map(),
+  ): () => void {
+    const due = new Map([...ending].flatMap(([m, at]) => (m.reminder ? [[m.id, { ...m.reminder, to: at }] as const] : [])));
     const changes = targets.map((m) => {
       const patch = patchFor(m);
       return { id: m.id, patch, previous: previousValues(m, patch) };
     });
     const after = messages.map((m) => {
       const change = changes.find((c) => c.id === m.id);
-      return change ? patched(m, change.patch) : m;
+      const next = change ? patched(m, change.patch) : m;
+      return due.has(m.id) ? { ...next, reminder: undefined } : next;
     });
-    const putBack = leave(after, changes.map((c) => c.id));
-    void updateAll(changes);
+    const putBack = leave(after, [...changes.map((c) => c.id), ...due.keys()]);
+    /** Changes the due reminders, or puts them back, once the emails are saved: moving one ends its reminder. */
+    const settle = (back: boolean, moved: Promise<unknown>) => {
+      if (!due.size) return;
+      const shown = (m: Message) => {
+        const r = due.get(m.id);
+        return r ? { ...m, reminder: back ? { id: r.id, at: r.at } : undefined } : m;
+      };
+      setMessages((ms) => ms.map(shown));
+      const save = (r: { id: number; at: number; to: number | null }) =>
+        // One that was moved goes back to the time it came due.
+        r.to === null ? finishReminder(r.id, !back) : setReminder(r.id, back ? r.at : r.to);
+      void track(
+        moved.then(() => Promise.all([...due.values()].map(save))).then(
+          () => {
+            reloadPlanned();
+            if (back) void reloadMessages();
+          },
+          (error) => {
+            showToast(`Couldn't change the reminder: ${String(error)}`, undefined, ICONS.error);
+            void reloadMessages();
+          },
+        ),
+      );
+    };
+    const saving = updateAll(changes);
+    settle(false, saving);
     return () => {
-      void updateAll(changes.map((c) => ({ id: c.id, patch: c.previous })));
+      const undoing = updateAll(changes.map((c) => ({ id: c.id, patch: c.previous })));
+      settle(true, Promise.all([saving, undoing]));
       putBack();
     };
   }
@@ -1605,7 +1650,8 @@ export default function App() {
       .filter((a) => {
         const b = byId.get(a.id);
         if (!b || (ids && !ids.has(a.id))) return false;
-        return (a.state !== b.state && a.state !== "inbox") || a.folder !== b.folder;
+        const ended = b.reminder !== undefined && a.reminder === undefined;
+        return (a.state !== b.state && a.state !== "inbox") || a.folder !== b.folder || ended;
       })
       .map((a) => a.id);
   }
@@ -1719,9 +1765,11 @@ export default function App() {
     patch: MessagePatch | ((m: Message) => MessagePatch),
     text: string,
     icon?: ToastIcon,
+    ending: Message[] = [],
   ) {
-    if (!targets.length) return;
-    showToast(text, apply(targets, typeof patch === "function" ? patch : () => patch), icon);
+    if (!targets.length && !ending.length) return;
+    const undo = apply(targets, typeof patch === "function" ? patch : () => patch, new Map(ending.map((m) => [m, null])));
+    showToast(text, undo, icon);
   }
 
   /** After a message leaves the list: split view opens its neighbor, one column goes back to the list. */
@@ -2014,6 +2062,16 @@ export default function App() {
   const threadOf = (m: Message) => conversationOf(conversations, m);
   /** What moving `m` moves: its conversation's emails in the same place (see `movesWith`). */
   const together = (m: Message) => movesWith(threadOf(m), m);
+  /** The emails of `m`'s conversation that reminders brought back to the Inbox. */
+  const remindedIn = (m: Message) => threadOf(m).filter((x) => x.reminder);
+  /**
+   * What leaves the Inbox when the user acts on `m`'s row. With a due reminder that's the conversation's emails in
+   * the Inbox or Set Aside, whichever `m` is: one the reminder brought back from Sent or a folder stays kept there.
+   */
+  const leaving = (m: Message) =>
+    remindedIn(m).length
+      ? threadOf(m).filter((x) => (x.state === "inbox" && !x.screening) || x.state === "aside")
+      : together(m);
   /** `m` as stored, not a row's copy with the conversation's flags, so undo puts back its own. */
   const own = (m: Message) => messages.find((x) => x.id === m.id) ?? m;
   /** Sent from one of your accounts. */
@@ -2030,11 +2088,24 @@ export default function App() {
   const spamFolder = (account: AccountId) => folders.find((f) => f.account === account && f.role === "spam");
   const inSpam = (m: Message) => m.state === "filed" && m.folder !== undefined && m.folder === spamFolder(m.account)?.id;
 
+  /** What Set Aside moves with `m`: not what's there already, and with nothing else in the Inbox, `m` itself. */
+  const asideWith = (m: Message) => {
+    const rows = leaving(m);
+    return (rows.length ? rows : together(m)).filter((x) => x.state !== "aside");
+  };
+  /** What Trash moves with `m`: the email a reminder brought back too, if nothing else is in the Inbox. */
+  const trashedWith = (m: Message) => {
+    const rows = leaving(m);
+    return rows.length ? rows : together(m);
+  };
+  /** Out of Set Aside: on top of the Inbox, rather than down at the email's date. */
+  const backOnTop = (): MessagePatch => ({ state: "inbox", returnedAt: Date.now() });
+
   const actions = {
-    /** On an email a reminder brought back, Done ends the reminder and leaves the email where it's kept. */
+    /** On a conversation a reminder brought back, Done ends the reminder too (see `leaving`). */
     done: (m: Message) =>
-      own(m).reminder
-        ? finishReminders([own(m)])
+      remindedIn(m).length
+        ? doneAll([m])
         : m.state === "done"
           ? act(together(m), { state: "inbox" }, "Moved to Inbox", ICONS.inbox)
           : act(together(m), { state: "done" }, "Marked as Done", ICONS.done),
@@ -2042,7 +2113,7 @@ export default function App() {
     trash: (m: Message) => {
       if (isDraft(m, folders)) discardListed([m]);
       else if (m.state === "deleted") deleteForeverAsk(together(m));
-      else act(together(m), { state: "deleted" }, "Moved to Trash", ICONS.trash);
+      else act(trashedWith(m), { state: "deleted" }, "Moved to Trash", ICONS.trash, remindedIn(m));
     },
     /** Just this email of its conversation, from its card's menu. */
     trashOne: (m: Message) => {
@@ -2067,7 +2138,7 @@ export default function App() {
           const one = own(m);
           const unread = appPrefs.afterCodeCopy === "read" ? threadOf(m).filter((x) => x.unread) : [];
           const done =
-            appPrefs.afterCodeCopy === "done" && one.state === "inbox" && !one.screening && !one.reminder;
+            appPrefs.afterCodeCopy === "done" && one.state === "inbox" && !one.screening && !remindedIn(one).length;
           if (unread.length) {
             holdRows(unread);
             act(unread, { unread: false }, copiedText(code, "read"), ICONS.copy);
@@ -2086,11 +2157,12 @@ export default function App() {
       } else act([own(m)], { unread: true }, "Marked as Unread", ICONS.read);
     },
     aside: (m: Message) =>
-      m.state === "aside"
-        ? act(together(m), { state: "inbox" }, "Moved to Inbox", ICONS.inbox)
-        : act(together(m), { state: "aside" }, "Set aside", ICONS.aside),
+      m.state === "aside" && !remindedIn(m).length
+        ? act(together(m), backOnTop(), "Moved to Inbox", ICONS.inbox)
+        : act(asideWith(m), { state: "aside" }, "Set aside", ICONS.aside, remindedIn(m)),
     snooze: (m: Message, p: LaterPreset) => snoozeUntil([m], laterTime(p), p.label.toLowerCase()),
     snoozeCustom: (m: Message) => askSnoozeTime([m]),
+    remind: (m: Message) => remindMenu([m]),
     sendAgain,
     sendDraft: (m: Message) => void track(sendDraftNow(m)),
     move: (m: Message) => openMove([own(m)]),
@@ -2282,7 +2354,7 @@ export default function App() {
   const bulk: BulkActions = {
     done: () =>
       batch((rows) =>
-        rows.every((m) => m.state === "done")
+        rows.every((m) => m.state === "done" && !remindedIn(m).length)
           ? act(rows.flatMap(together), { state: "inbox" }, `${conversationCount(rows)} moved to Inbox`, ICONS.inbox)
           : doneAll(rows),
       ),
@@ -2290,8 +2362,9 @@ export default function App() {
       batch((rows) => {
         if (rows.every((m) => m.state === "deleted")) return deleteForeverAsk(rows.flatMap(together));
         const drafts = rows.filter((m) => isDraft(m, folders)).map((m) => m.id);
-        const mail = rows.filter((m) => !isDraft(m, folders) && m.state !== "deleted").flatMap(together);
-        const undo = mail.length ? apply(mail, () => ({ state: "deleted" })) : undefined;
+        const mail = rows.filter((m) => !isDraft(m, folders) && m.state !== "deleted").flatMap(trashedWith);
+        const due = new Map(rows.flatMap(remindedIn).map((m) => [m, null]));
+        const undo = mail.length ? apply(mail, () => ({ state: "deleted" }), due) : undefined;
         const text = `${conversationCount(rows)} moved to Trash`;
         if (drafts.length) {
           moveOffMessages(drafts);
@@ -2330,17 +2403,19 @@ export default function App() {
       ),
     aside: () =>
       batch((rows) =>
-        rows.every((m) => m.state === "aside")
-          ? act(rows.flatMap(together), { state: "inbox" }, `${conversationCount(rows)} moved to Inbox`, ICONS.inbox)
+        rows.every((m) => m.state === "aside" && !remindedIn(m).length)
+          ? act(rows.flatMap(together), backOnTop(), `${conversationCount(rows)} moved to Inbox`, ICONS.inbox)
           : act(
-              rows.filter((m) => m.state !== "aside").flatMap(together),
+              rows.flatMap(asideWith),
               { state: "aside" },
               `${conversationCount(rows)} set aside`,
               ICONS.aside,
+              rows.flatMap(remindedIn),
             ),
       ),
     snooze: (p) => batch((rows) => snoozeRows(rows, p)),
     snoozeCustom: () => askSnoozeTime(batchRows),
+    remind: () => remindMenu(batchRows),
     unsnooze: () =>
       batch((rows) =>
         act(rows.flatMap(together), { state: "inbox" }, `${conversationCount(rows)} back in the Inbox`, ICONS.inbox),
@@ -2357,25 +2432,74 @@ export default function App() {
 
   /**
    * Snoozes conversations until `at`; `until` says when in the toast
-   * ("tomorrow"). An email a reminder brought back has its reminder moved
-   * there instead: it stays where it's kept.
+   * ("tomorrow"). One in the Inbox only for a reminder, with its email kept
+   * elsewhere, has the reminder moved there instead.
    */
   function snoozeUntil(rows: Message[], at: number, until = formatLater(at)) {
-    const reminded = rows.filter((m) => own(m).reminder);
-    const mail = rows.filter((m) => !own(m).reminder);
-    const undoReminders = moveReminders(reminded.map(own), at);
-    const undoMail = mail.length
-      ? apply(mail.flatMap(together), () => ({ state: "snoozed", snoozedUntil: at }))
-      : undefined;
+    const elsewhere = rows.filter((m) => !leaving(m).length);
+    const mail = rows.filter((m) => leaving(m).length);
+    const ending = new Map<Message, number | null>([
+      ...mail.flatMap(remindedIn).map((m) => [m, null] as const),
+      ...elsewhere.flatMap(remindedIn).map((m) => [m, at] as const),
+    ]);
+    const undo = apply(mail.flatMap(leaving), () => ({ state: "snoozed", snoozedUntil: at }), ending);
     const what = rows.length === 1 ? "Snoozed" : `${conversationCount(rows)} snoozed`;
-    showToast(
-      `${what} until ${until}`,
-      () => {
-        undoMail?.();
-        undoReminders?.();
-      },
-      ICONS.snooze,
+    showToast(`${what} until ${until}`, undo, ICONS.snooze);
+  }
+
+  /** Whether the user wrote last in `m`'s conversation: a reminder on it waits for someone else's answer, else theirs. */
+  const wroteLast = (m: Message) => isOwnAddress((threadOf(m).at(-1) ?? m).address);
+
+  /**
+   * Sets a reminder on conversations for `at`, or (null) takes theirs off. The emails stay where they are, or if a
+   * reminder had brought them back, go back to where they're kept.
+   */
+  function remindRows(rows: Message[], at: number | null, ifNoReply: boolean) {
+    const due = new Set(rows.flatMap(remindedIn).map((m) => m.id));
+    const after = messages.map((m) => (due.has(m.id) ? { ...m, reminder: undefined } : m));
+    const putBack = due.size ? leave(after, [...due]) : () => {};
+    if (due.size) setMessages(after);
+    const reload = () => {
+      reloadPlanned();
+      return reloadMessages();
+    };
+    const failed = (error: unknown) => {
+      showToast(`Couldn't change the reminder: ${String(error)}`, undefined, ICONS.error, { duration: ERROR_TOAST_MS });
+      putBack();
+      void reload();
+    };
+    const on = rows.length === 1 ? "" : ` on ${conversationCount(rows)}`;
+    void track(
+      remindAbout(rows.map((m) => m.id), at, ifNoReply).then((changes) => {
+        void reload();
+        showToast(
+          at === null ? `Reminder removed${on}` : `Reminder set${on} for ${formatLater(at)}`,
+          () => undoReminders(changes).then(reload, failed).finally(putBack),
+          ICONS.remind,
+        );
+      }, failed),
     );
+  }
+
+  /** Spark's Remind me: a palette of times. It offers what the conversations' reminders already say. */
+  function remindMenu(rows: Message[]) {
+    const asked = rows.filter((m) => !isDraft(m, folders));
+    if (!asked.length) return;
+    const known = asked.flatMap((m) => reminderIndex.get(m.id) ?? []);
+    setPalette({
+      kind: "remind",
+      targetIds: asked.map((m) => m.id),
+      ifNoReply: known.every((r) => r.ifNoReply),
+    });
+  }
+
+  function askRemindTime(rows: Message[], ifNoReply: boolean) {
+    setPickTime({
+      title: "Remind me at",
+      confirmLabel: "Remind me",
+      initial: laterTime(presetOf("tomorrow")),
+      run: (at) => remindRows(rows, at, ifNoReply),
+    });
   }
 
   // ---- organising ----
@@ -2530,66 +2654,6 @@ export default function App() {
       initial: laterTime(presetOf("tomorrow")),
       run: (at) => batch((targets) => snoozeUntil(targets, at), rows),
     });
-  }
-
-  /** Done on emails reminders brought back: the reminders end, with Undo. */
-  function finishReminders(emails: Message[]) {
-    const count = emails.filter((m) => m.reminder).length;
-    const undo = endReminders(emails);
-    if (undo) showToast(count === 1 ? "Reminder done" : `${plural(count, "reminder")} done`, undo, ICONS.done);
-  }
-
-  /** Ends the reminders on `emails` (moving the cursor off them as they leave); returns the undo. */
-  function endReminders(emails: Message[]): (() => void) | undefined {
-    const due = new Map(emails.flatMap((m) => (m.reminder ? [[m.id, m.reminder] as const] : [])));
-    if (!due.size) return undefined;
-    const back = leaveFor(messages.map((m) => (due.has(m.id) ? { ...m, reminder: undefined } : m)));
-    const set = (done: boolean) => {
-      setMessages((ms) => ms.map((x) => (due.has(x.id) ? { ...x, reminder: done ? undefined : due.get(x.id) } : x)));
-      Promise.all([...due.values()].map((r) => finishReminder(r.id, done))).then(reloadPlanned, (error) => {
-        showToast(`Couldn't change the reminder: ${String(error)}`, undefined, ICONS.error);
-        void reloadMessages();
-      });
-    };
-    set(true);
-    return () => {
-      set(false);
-      back();
-    };
-  }
-
-  /** Snoozing an email a reminder brought back moves the reminder there instead; returns the undo. */
-  function moveReminders(emails: Message[], at: number): (() => void) | undefined {
-    const due = new Map(emails.flatMap((m) => (m.reminder ? [[m.id, m.reminder] as const] : [])));
-    if (!due.size) return undefined;
-    const back = leaveFor(messages.map((m) => (due.has(m.id) ? { ...m, reminder: undefined } : m)));
-    const move = (to: (r: { id: number; at: number }) => number, removed: boolean) => {
-      setMessages((ms) => ms.map((x) => (due.has(x.id) ? { ...x, reminder: removed ? undefined : due.get(x.id) } : x)));
-      Promise.all([...due.values()].map((r) => setReminder(r.id, to(r)))).then(reloadPlanned, (error) => {
-        showToast(`Couldn't move the reminder: ${String(error)}`, undefined, ICONS.error);
-        void reloadMessages();
-      });
-    };
-    move(() => at, true);
-    return () => {
-      // Back to when it came due: it's in the Inbox again on the next check.
-      move((r) => r.at, false);
-      back();
-    };
-  }
-
-  /** Moves the cursor off emails that leave the open list once the mail is `after`; returns putting it back. */
-  function leaveFor(after: Message[]) {
-    const before = listedIds(model);
-    const remaining = listedIds(buildList(after, view, sticky, ctx));
-    const leaving = [...before].filter((id) => !remaining.has(id));
-    const cursor = { selectedId, openId };
-    moveOffMessages(leaving);
-    return () => {
-      if (!leaving.length) return;
-      setSelectedId(cursor.selectedId);
-      setOpenId(cursor.openId);
-    };
   }
 
   /** Your sent email, as a new one to send again: its To and Cc, subject, text and files. */
@@ -2771,7 +2835,14 @@ export default function App() {
   };
 
   const reminderActions: ReminderActions = {
-    open: (r) => r.message !== undefined && openConversation(r.message),
+    open: (r) => {
+      if (r.message !== undefined) openConversation(r.message);
+    },
+    done: (r) => {
+      const m = messages.find((x) => x.id === r.message);
+      if (m && remindedIn(m).length) actions.done(m);
+      else void finishReminder(r.id, true).then(reloadPlanned);
+    },
     change: (r) =>
       setPickTime({
         title: "Remind me at",
@@ -2779,16 +2850,24 @@ export default function App() {
         initial: Math.max(r.remindAt, Date.now() + 60 * 60_000),
         run: async (at) => {
           await setReminder(r.id, at);
-          showToast(`Reminder moved to ${formatLater(at)}`, undefined, ICONS.snooze);
+          showToast(`Reminder moved to ${formatLater(at)}`, () => setReminder(r.id, r.remindAt).then(reloadPlanned), ICONS.remind);
           reloadPlanned();
           void reloadMessages();
         },
       }),
     remove: async (r) => {
-      await setReminder(r.id, null).catch(() => {});
-      showToast("Reminder removed", undefined, ICONS.snooze);
-      reloadPlanned();
-      void reloadMessages();
+      const reload = () => {
+        reloadPlanned();
+        return reloadMessages();
+      };
+      const failed = (error: unknown) => {
+        showToast(`Couldn't change the reminder: ${String(error)}`, undefined, ICONS.error);
+        void reload();
+      };
+      await removeReminder(r.id).then((changes) => {
+        showToast("Reminder removed", () => undoReminders(changes).then(reload, failed), ICONS.remind);
+        void reload();
+      }, failed);
     },
   };
 
@@ -2903,21 +2982,17 @@ export default function App() {
 
   /** A card's or sub-list's rows, each with its conversation. */
   function doneAll(items: Message[]) {
-    // Emails a reminder brought back end their reminders instead; they stay where they're kept.
-    const reminded = items.filter((m) => own(m).reminder).map(own);
-    const rows = items.filter((m) => m.state !== "done" && !own(m).reminder);
-    if (!reminded.length && !rows.length) return;
-    const undoReminders = endReminders(reminded);
-    const undoMail = rows.length ? apply(rows.flatMap(together), () => ({ state: "done" })) : undefined;
-    const count = reminded.length + rows.length;
-    showToast(
-      count === 1 ? "Marked as Done" : `${count} emails marked as Done`,
-      () => {
-        undoMail?.();
-        undoReminders?.();
-      },
-      ICONS.done,
-    );
+    const rows = items.filter((m) => m.state !== "done" || remindedIn(m).length);
+    const due = rows.flatMap(remindedIn);
+    const mail = rows.flatMap(leaving).filter((m) => m.state !== "done");
+    const text = !mail.length
+      ? due.length === 1
+        ? "Reminder done"
+        : `${plural(due.length, "reminder")} done`
+      : rows.length === 1
+        ? "Marked as Done"
+        : `${rows.length} emails marked as Done`;
+    act(mail, DONE, text, ICONS.done, due);
   }
 
   /** "Sender accepted" for one sender's mail, "N senders accepted" for several. */
@@ -2962,6 +3037,8 @@ export default function App() {
     if (!m || !patch) return;
     const moved = together(m);
     if (isDraft(m, folders)) discardListed([m]);
+    else if (remindedIn(m).length && key === "archive") actions.done(m);
+    else if (remindedIn(m).length && key === "trash") actions.trash(m);
     else if (key === "spam") act(moved, patch, "Moved to Spam", ICONS.spam);
     else if (patch.folder !== undefined) {
       const name = folders.find((f) => f.id === patch.folder)?.name ?? "the folder";
@@ -3670,6 +3747,8 @@ export default function App() {
           return bulk[action]();
         case "snooze":
           return setPalette({ kind: "snooze", targetIds: batchRows.map((m) => m.id) });
+        case "remind":
+          return remindMenu(batchRows);
         case "move":
           return openMove(batchRows);
       }
@@ -3694,6 +3773,8 @@ export default function App() {
         return m.state !== "blocked" ? actions.blockDomain(m) : undefined;
       case "snooze":
         return snoozeMenu(m);
+      case "remind":
+        return remindMenu([m]);
       case "move":
         return openMove([own(m)]);
       case "pin":
@@ -3908,6 +3989,18 @@ export default function App() {
             shortcut: shortcutLabel("snooze"),
             run: () => snoozeMenu(m),
           },
+          ...(isDraft(m, folders)
+            ? []
+            : [
+                {
+                  id: "remind",
+                  label: reminderIndex.has(m.id) ? "Change Reminder…" : "Remind Me…",
+                  keywords: "reminder follow up nudge later",
+                  Icon: AlarmClock,
+                  shortcut: shortcutLabel("remind"),
+                  run: () => remindMenu([m]),
+                },
+              ]),
           {
             id: "pin",
             label: m.pinned ? "Unpin" : "Pin",
@@ -4342,6 +4435,61 @@ export default function App() {
       ]
     : [];
 
+  const remindPalette = palette?.kind === "remind" ? palette : null;
+  const remindTargets = remindPalette?.targetIds.flatMap((id) => byId.get(id) ?? []) ?? [];
+  const remindIfNoReply = remindPalette?.ifNoReply ?? true;
+  const remindCondition = remindTargets.every(wroteLast)
+    ? "Only if nobody replies"
+    : remindTargets.some(wroteLast)
+      ? "Only if it's not answered"
+      : "Only if I haven't replied";
+  const remindAtTime = (at: number) => () =>
+    batch((rows) => remindRows(rows, at, remindIfNoReply), remindTargets);
+  const remindCommands: Command[] = remindTargets.length
+    ? [
+        ...(remindTargets.some((m) => reminderIndex.has(m.id))
+          ? [
+              {
+                id: "remove",
+                label: "Remove Reminder",
+                keywords: "clear cancel delete",
+                Icon: BellOff,
+                run: () => remindRows(remindTargets, null, remindIfNoReply),
+              },
+            ]
+          : []),
+        ...laterPresets().map((p) => ({
+          id: p.key,
+          label: p.label,
+          Icon: AlarmClock,
+          detail: presetDetail(p),
+          run: remindAtTime(laterTime(p)),
+        })),
+        {
+          id: "custom",
+          label: "Pick date & time…",
+          keywords: "custom date day",
+          Icon: AlarmClock,
+          run: () => askRemindTime(remindTargets, remindIfNoReply),
+        },
+        {
+          id: "condition",
+          label: remindCondition,
+          keywords: "always either way answered",
+          Icon: remindIfNoReply ? SquareCheck : Square,
+          // The palette stays, with the other choice.
+          run: () => remindPalette && setPalette({ ...remindPalette, ifNoReply: !remindIfNoReply }),
+        },
+      ]
+    : [];
+  /** A palette's command for a time typed in words, unless a preset it lists is that time. */
+  const typedTime = (Icon: LucideIcon, run: (at: number) => () => void) => (text: string): Command | null => {
+    const at = parseWhen(text);
+    if (at === null || laterPresets().some((p) => laterTime(p) === at && p.label.toLowerCase().includes(text.toLowerCase())))
+      return null;
+    return { id: "typed", label: formatLater(at), Icon, detail: "as typed", run: run(at) };
+  };
+
   // ---- layout ----
 
   // Stable, so typing in the composer doesn't re-render every (memoized) row.
@@ -4643,6 +4791,7 @@ export default function App() {
 
   return (
     <AccountsContext value={accounts}>
+      <RemindersContext value={reminderIndex}>
       <div className="flex h-full bg-base-100 text-base-content">
         {THREAD_WINDOW === null ? (
           <>
@@ -4911,8 +5060,28 @@ export default function App() {
                   ? `Snooze · ${snoozeTargets[0].subject}`
                   : "Snooze"
             }
-            placeholder="Snooze until…"
+            placeholder="Snooze until… (try “fri 3pm” or “in 2 hours”)"
             commands={snoozeCommands}
+            fallback={typedTime(Clock, (at) => () => batch((rows) => snoozeUntil(rows, at), snoozeTargets))}
+            onRun={(c) => {
+              setPalette(null);
+              c.run();
+            }}
+            onClose={() => setPalette(null)}
+          />
+        )}
+
+        {remindPalette && (
+          <CommandCenter
+            // Afresh after its toggle, without what was typed to find it.
+            key={`remind-${remindIfNoReply}`}
+            title={
+              `Remind me${remindIfNoReply ? remindCondition.replace("Only", "") : ""} · ` +
+              (remindTargets.length > 1 ? conversationCount(remindTargets) : remindTargets[0]?.subject || "No subject")
+            }
+            placeholder="Remind me… (try “fri 3pm” or “in 2 hours”)"
+            commands={remindCommands}
+            fallback={typedTime(AlarmClock, remindAtTime)}
             onRun={(c) => {
               setPalette(null);
               c.run();
@@ -4993,6 +5162,7 @@ export default function App() {
 
         {toast && <UndoToast toast={toast} left={THREAD_WINDOW !== null ? 16 : sidebarSpace + 16} onUndo={undoToast} />}
       </div>
+      </RemindersContext>
     </AccountsContext>
   );
 }

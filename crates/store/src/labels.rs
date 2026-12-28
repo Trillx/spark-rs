@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Version 31. Safe to run again over itself.
+/// Version 32. Safe to run again over itself.
 pub(crate) const SCHEMA_LABELS: &str = "
 CREATE TABLE IF NOT EXISTS labels (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

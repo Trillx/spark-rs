@@ -1,4 +1,5 @@
 import {
+  AlarmClock,
   ArrowDownLeft,
   Check,
   Circle,
@@ -46,6 +47,8 @@ export interface BulkActions {
   /** Asks for a day and time. */
   snoozeCustom: () => void;
   unsnooze: () => void;
+  /** Opens Remind me. */
+  remind: () => void;
   spam: () => void;
   /** Opens Move to folder. */
   move: () => void;
@@ -131,6 +134,7 @@ function Buttons({ selection: s, actions }: { selection: Selection; actions: Bul
             ))}
             <MenuItem label="Pick date & time…" onSelect={actions.snoozeCustom} />
           </Dropdown>
+          <Action tip={hint("Remind Me", "remind")} Icon={AlarmClock} onClick={actions.remind} />
           <Action
             tip={hint(s.allPinned ? "Unpin" : "Pin", "pin")}
             Icon={Pin}

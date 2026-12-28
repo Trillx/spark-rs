@@ -122,7 +122,7 @@ pub fn snooze_returned(app: &AppHandle, engine: &Engine, ids: &[i64]) {
 }
 
 /// Reminders that came due: Spark's reminder, with the subject and who it
-/// went to; a click opens the email it came back as.
+/// went to or came from; a click opens the email it came back as.
 pub fn reminders_due(app: &AppHandle, due: &[Reminder]) {
     if due.is_empty() || background::in_front(app) {
         return;
@@ -149,10 +149,10 @@ pub fn reminder_alerts(due: &[Reminder]) -> Vec<Alert> {
     }
     due.iter()
         .map(|r| Alert {
-            title: if r.if_no_reply {
-                "No reply yet"
-            } else {
-                "Reminder"
+            title: match (r.if_no_reply, r.on_received) {
+                (true, true) => "You haven't replied yet",
+                (true, false) => "No reply yet",
+                (false, _) => "Reminder",
             }
             .into(),
             lines: vec![
@@ -161,7 +161,7 @@ pub fn reminder_alerts(due: &[Reminder]) -> Vec<Alert> {
                 } else {
                     r.subject.clone()
                 },
-                format!("To {}", r.to),
+                format!("{} {}", if r.on_received { "From" } else { "To" }, r.to),
             ],
             attribution: None,
             message: r.message,
@@ -854,6 +854,7 @@ mod tests {
             to: Vec::new(),
             conversation: id,
             returned_at: None,
+            aside_at: None,
             muted: false,
             reminder: None,
             invite_kind: None,
@@ -937,11 +938,18 @@ mod tests {
             if_no_reply: true,
             due: true,
             message: Some(9),
+            on_received: false,
         };
         let alerts = reminder_alerts(std::slice::from_ref(&reminder));
         assert_eq!(alerts[0].title, "No reply yet");
         assert_eq!(alerts[0].lines, ["Lease", "To Ana <ana@x.com>"]);
         assert_eq!(alerts[0].message, Some(9));
+        let received = reminder_alerts(&[Reminder {
+            on_received: true,
+            ..reminder.clone()
+        }]);
+        assert_eq!(received[0].title, "You haven't replied yet");
+        assert_eq!(received[0].lines, ["Lease", "From Ana <ana@x.com>"]);
         assert_eq!(reminder_alerts(&vec![reminder; 5]).len(), 1);
     }
 

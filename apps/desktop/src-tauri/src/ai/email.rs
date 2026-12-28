@@ -86,6 +86,7 @@ pub mod tests {
             folder: None,
             conversation: None,
             returned_at: None,
+            aside_at: None,
             muted: false,
             reminder: None,
             invite_kind: None,

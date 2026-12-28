@@ -42,7 +42,8 @@ import type { Contact, LocalFile, Signature, Template } from "../types";
 import type { Draft } from "../lib/composeDraft";
 import { useAccounts } from "../lib/accounts";
 import { entryFor, joinAddresses, parseEntry, splitAddresses } from "../lib/addresses";
-import { formatBytes, formatLater, laterPresets, pickLater, presetDetail } from "../lib/format";
+import { formatBytes, formatLater, laterPresets, pickLater, presetDetail, type Later } from "../lib/format";
+import { remindAfter } from "../lib/reminders";
 import { IMAGE_SIZES, fillPlaceholders, textToHtml, type ImageSize } from "../lib/richText";
 import { placeholderValues, recentTemplates } from "../lib/templates";
 import { IS_MAC } from "../lib/shortcuts";
@@ -170,6 +171,9 @@ export default function Composer({
   const [dropping, setDropping] = useState(false);
   /** How big pictures go in the body (Spark's image size). */
   const [imageSize, setImageSize] = useState<ImageSize>("actual");
+  /** Schedules it; a reminder that would come before it's sent moves after. */
+  const sendLaterAt = (sendLater: Later) =>
+    onChange({ sendLater, ...(draft.remind && { remind: remindAfter(draft.remind, sendLater.at) }) });
   /** Picking a day and time for Send Later or Remind me. */
   const [picking, setPicking] = useState<"sendLater" | "remind" | null>(null);
   // File drops arrive through a listener set up once; it reads these.
@@ -663,11 +667,15 @@ export default function Composer({
       {picking && (
         <DateTimeDialog
           title={picking === "sendLater" ? "Send at" : "Remind me at"}
+          after={picking === "remind" ? draft.sendLater?.at : undefined}
           confirmLabel={picking === "sendLater" ? "Schedule" : "Remind me"}
-          initial={(picking === "sendLater" ? draft.sendLater?.at : draft.remind?.at) ?? Date.now() + 60 * 60_000}
+          initial={
+            (picking === "sendLater" ? draft.sendLater?.at : draft.remind?.at) ??
+            (picking === "remind" && draft.sendLater ? draft.sendLater.at : Date.now()) + 60 * 60_000
+          }
           onSubmit={(at) =>
             picking === "sendLater"
-              ? onChange({ sendLater: { key: "custom", at } })
+              ? sendLaterAt({ key: "custom", at })
               : onChange({ remind: { key: "custom", at, ifNoReply: draft.remind?.ifNoReply ?? true } })
           }
           onClose={() => setPicking(null)}
@@ -754,7 +762,7 @@ export default function Composer({
               label={p.label}
               detail={presetDetail(p)}
               checked={draft.sendLater?.key === p.key}
-              onSelect={() => onChange({ sendLater: pickLater(p) })}
+              onSelect={() => sendLaterAt(pickLater(p))}
             />
           ))}
           <MenuItem
@@ -773,28 +781,38 @@ export default function Composer({
             </IconButton>
           )}
         >
-          <li className="menu-title px-2 py-1 text-[11px]">Remind me</li>
-          {laterPresets().map((p) => (
-            <MenuItem
-              key={p.key}
-              label={p.label}
-              detail={presetDetail(p)}
-              checked={draft.remind?.key === p.key}
-              onSelect={() => onChange({ remind: { ...pickLater(p), ifNoReply: draft.remind?.ifNoReply ?? true } })}
-            />
-          ))}
+          <li className="menu-title px-2 py-1 text-[11px]">
+            {draft.sendLater ? `Remind me, after it's sent ${formatLater(draft.sendLater.at)}` : "Remind me"}
+          </li>
+          {/* For an email sent later, the presets count from then. */}
+          {laterPresets(draft.sendLater?.at).map((p) => {
+            const picked = pickLater(p, draft.sendLater?.at);
+            return (
+              <MenuItem
+                key={p.key}
+                label={p.label}
+                detail={draft.sendLater ? formatLater(picked.at) : presetDetail(p)}
+                checked={draft.remind?.key === p.key}
+                onSelect={() => onChange({ remind: { ...picked, ifNoReply: draft.remind?.ifNoReply ?? true } })}
+              />
+            );
+          })}
           <MenuItem
             label="Pick date & time…"
             checked={draft.remind?.key === "custom"}
             onSelect={() => setPicking("remind")}
           />
-          <li role="none" className="my-0.5 h-px bg-hairline" />
-          <MenuItem
-            label="Only if nobody replies"
-            checked={draft.remind?.ifNoReply ?? true}
-            onSelect={() => draft.remind && onChange({ remind: { ...draft.remind, ifNoReply: !draft.remind.ifNoReply } })}
-          />
-          {draft.remind && <MenuItem label="Don't remind me" onSelect={() => onChange({ remind: null })} />}
+          {draft.remind && (
+            <>
+              <li role="none" className="my-0.5 h-px bg-hairline" />
+              <MenuItem
+                label="Only if nobody replies"
+                checked={draft.remind.ifNoReply}
+                onSelect={() => draft.remind && onChange({ remind: { ...draft.remind, ifNoReply: !draft.remind.ifNoReply } })}
+              />
+              <MenuItem label="Don't remind me" onSelect={() => onChange({ remind: null })} />
+            </>
+          )}
         </Dropdown>
         <IconButton
           title={{ label: "Mark as Done after sending", card: "doneAfter" }}

@@ -1,7 +1,9 @@
-import { AlarmClock, CalendarClock, Pencil, RefreshCw, Send, Trash2, type LucideIcon } from "lucide-react";
+import { AlarmClock, CalendarClock, Check, Pencil, RefreshCw, Send, Trash2, type LucideIcon } from "lucide-react";
 import type { ReminderView, ScheduledView } from "../types";
 import { useAccounts } from "../lib/accounts";
 import { formatLater } from "../lib/format";
+import { reminderText } from "../lib/reminders";
+import { shortcutLabel } from "../lib/shortcuts";
 import { tipAttrs, tipLabel, type Tip } from "../lib/tooltip";
 import AccountMark from "./AccountMark";
 
@@ -16,8 +18,10 @@ export interface ScheduledActions {
 }
 
 export interface ReminderActions {
-  /** The email it's about, once it's back in the Inbox. */
+  /** The email it's about, if it's been found. */
   open: (r: ReminderView) => void;
+  /** Ends one that brought its email back. */
+  done: (r: ReminderView) => void;
   /** Asks for a new day and time. */
   change: (r: ReminderView) => void;
   remove: (r: ReminderView) => void;
@@ -26,7 +30,7 @@ export interface ReminderActions {
 /**
  * The Scheduled and Reminders lists, which hold what's planned rather than
  * mail: Send Later's queue, soonest first, with mail that couldn't be sent
- * yet and is tried again, and the reminders on sent mail.
+ * yet and is tried again, and the reminders, by when they come.
  */
 export default function PlannedList(
   props:
@@ -74,12 +78,22 @@ export default function PlannedList(
               key={r.id}
               account={r.account}
               to={r.to}
+              from={r.onReceived}
               subject={r.subject}
-              snippet={r.ifNoReply ? "If nobody replies" : "Whether or not anyone replies"}
-              when={r.due ? "In your Inbox" : `Reminds you ${formatLater(r.remindAt)}`}
+              snippet={
+                r.due
+                  ? reminderText(r)
+                  : !r.ifNoReply
+                    ? "Whether or not it's answered"
+                    : r.onReceived
+                      ? "Unless you reply first"
+                      : "If nobody replies"
+              }
+              when={!r.due ? formatLater(r.remindAt) : r.message !== undefined ? "In your Inbox" : "Due"}
               Icon={AlarmClock}
               onOpen={() => (r.message !== undefined ? props.actions.open(r) : props.actions.change(r))}
               buttons={[
+                ...(r.due ? [{ tip: "Done", Icon: Check, run: () => props.actions.done(r) }] : []),
                 { tip: "Change the time", Icon: AlarmClock, run: () => props.actions.change(r) },
                 { tip: "Remove the reminder", Icon: Trash2, run: () => props.actions.remove(r) },
               ]}
@@ -94,6 +108,7 @@ export default function PlannedList(
 function Row({
   account,
   to,
+  from = false,
   subject,
   snippet,
   when,
@@ -104,6 +119,8 @@ function Row({
 }: {
   account: number;
   to: string;
+  /** `to` is who it came from. */
+  from?: boolean;
   subject: string;
   snippet: string;
   when: string;
@@ -118,14 +135,21 @@ function Row({
   return (
     <div
       role="listitem"
-      className="group flex h-[70px] cursor-default items-center gap-2.5 rounded-lg px-2.5 hover:bg-row-hover"
+      tabIndex={0}
+      className="group flex h-[70px] cursor-default items-center gap-2.5 rounded-lg px-2.5 outline-none hover:bg-row-hover focus-visible:bg-row-hover"
       onClick={onOpen}
+      onKeyDown={(e) => {
+        if (e.key !== "Enter" || e.target !== e.currentTarget) return;
+        e.preventDefault();
+        e.stopPropagation();
+        onOpen();
+      }}
     >
       {color && <AccountMark color={color} />}
       <div className="min-w-0 flex-1">
         <div className="flex h-5 items-center gap-1">
           <span className="truncate text-sm font-medium leading-5">
-            {to.trim() ? `To: ${to}` : <i className="font-normal">No recipients</i>}
+            {to.trim() ? `${from ? "From" : "To"}: ${to}` : <i className="font-normal">No recipients</i>}
           </span>
           <span
             className={`ml-auto flex shrink-0 items-center gap-1 pl-2 text-[11px] leading-5 group-hover:hidden ${problem ? "text-error" : "text-priority"}`}
@@ -173,7 +197,7 @@ function Empty({ kind }: { kind: "scheduled" | "reminders" }) {
           "Nothing scheduled",
           "Mail you send later waits here until it goes out, as does mail that couldn't be sent yet.",
         ]
-      : [AlarmClock, "No reminders", "Choose Remind me when you send, and the email comes back if nobody replies."];
+      : [AlarmClock, "No reminders", `Press ${shortcutLabel("remind")} on an email, or choose Remind me when you send one. It comes back if it isn't answered.`];
   return (
     <div className="flex flex-col items-center px-6 pt-20 text-center">
       <span className="grid size-24 place-items-center rounded-full bg-base-200 text-text-3">

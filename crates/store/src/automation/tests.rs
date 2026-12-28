@@ -1195,6 +1195,8 @@ fn version_23_databases_gain_the_reply_queue() {
                  ALTER TABLE messages DROP COLUMN content_rev;
                  ALTER TABLE messages DROP COLUMN unsubscribe;
                  ALTER TABLE messages DROP COLUMN sign_in_code;
+                 ALTER TABLE messages DROP COLUMN aside_at;
+                 ALTER TABLE reminders DROP COLUMN on_received;
                  PRAGMA user_version = 23;",
             )
             .unwrap();
@@ -1344,6 +1346,8 @@ fn version_24_databases_gain_server_versions() {
              ALTER TABLE messages DROP COLUMN content_rev;
              ALTER TABLE messages DROP COLUMN unsubscribe;
              ALTER TABLE messages DROP COLUMN sign_in_code;
+             ALTER TABLE messages DROP COLUMN aside_at;
+             ALTER TABLE reminders DROP COLUMN on_received;
              PRAGMA user_version = 24;",
         )
         .unwrap();

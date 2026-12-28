@@ -192,19 +192,23 @@ export function DateTimeDialog({
   title,
   confirmLabel,
   initial,
+  after,
   onSubmit,
   onClose,
 }: {
   title: string;
   confirmLabel: string;
   initial: number;
+  /** When the email goes out, for a time that has to come after it. */
+  after?: number;
   onSubmit: (at: number) => Promise<void> | void;
   onClose: () => void;
 }) {
   const [value, setValue] = useState(() => localInput(initial));
   const { busy, error, run } = useAction(onClose);
   const at = value ? new Date(value).getTime() : NaN;
-  const valid = Number.isFinite(at) && at > Date.now();
+  const early = after !== undefined && at <= after;
+  const valid = Number.isFinite(at) && at > Date.now() && !early;
 
   function submit(e: FormEvent) {
     e.preventDefault();
@@ -223,7 +227,7 @@ export function DateTimeDialog({
           min={localInput(Date.now())}
           onChange={(e) => setValue(e.target.value)}
         />
-        {value && !valid && <p className="mt-2 text-[13px] text-error">Pick a time in the future.</p>}
+        {value && !valid && <p className="mt-2 text-[13px] text-error">{early ? "Pick a time after the email is sent." : "Pick a time in the future."}</p>}
         {error && <p className="mt-2 text-[13px] text-error">{error}</p>}
         <div className="mt-5 flex justify-end gap-2">
           <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>

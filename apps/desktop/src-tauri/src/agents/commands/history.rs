@@ -76,6 +76,7 @@ impl Snapshot {
             unread: Some(self.unread),
             pinned: Some(self.pinned),
             priority: Some(self.priority),
+            returned_at: None,
         }
     }
 }

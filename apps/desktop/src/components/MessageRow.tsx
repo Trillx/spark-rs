@@ -17,7 +17,8 @@ import {
 import { memo, useEffect, useReducer } from "react";
 import type { Message } from "../types";
 import { dragMessage } from "../lib/drag";
-import { formatLater, formatLaterShort, formatListDate } from "../lib/format";
+import { formatFullDate, formatLater, formatLaterShort, formatListDate } from "../lib/format";
+import { reminderText, useReminder } from "../lib/reminders";
 import { recipientNames } from "../lib/recipients";
 import { CODE_FRESH_MS, rowCode } from "../lib/signInCode";
 import { hint } from "../lib/shortcuts";
@@ -85,8 +86,11 @@ function MessageRow({
   const snoozed = m.state === "snoozed" && m.snoozedUntil !== undefined;
   /** Back from Snooze since it arrived: it shows when it came back, as it sorts. */
   const returned = m.state === "inbox" && m.returnedAt !== undefined && m.returnedAt > m.timestamp;
+  const reminder = useReminder(m);
   /** In the Inbox for a reminder that came due. */
   const reminded = m.reminder !== undefined;
+  /** Set aside, since when: Set Aside sorts it there. */
+  const aside = !reminded && m.state === "aside" ? m.asideAt : undefined;
   const hover = inPriorityCard ? "hover:bg-priority-line/60" : "hover:bg-row-hover";
   const to = recipients ? recipientNames(m.to) : null;
   const weight = m.unread ? "font-semibold" : "font-medium";
@@ -147,10 +151,12 @@ function MessageRow({
               snoozed
                 ? `Snoozed until ${formatLater(m.snoozedUntil!)}`
                 : reminded
-                  ? "Reminder: Done takes it out of the Inbox"
+                  ? `${reminder ? reminderText(reminder) : "Reminder"}. Done takes it out of the Inbox`
                   : returned
-                    ? "Back from Snooze"
-                    : undefined
+                    ? "Back in the Inbox"
+                    : aside !== undefined
+                      ? `Set aside ${formatFullDate(aside)}`
+                      : undefined
             }
             className={`ml-auto flex shrink-0 items-center gap-1 pl-2 text-[11px] leading-5 group-hover:hidden ${
               snoozed || returned || reminded ? "text-priority" : "text-text-2"
@@ -170,6 +176,11 @@ function MessageRow({
               <>
                 <Clock size={12} />
                 {formatListDate(m.returnedAt!)}
+              </>
+            ) : aside !== undefined ? (
+              <>
+                <ArrowDownLeft size={12} />
+                {formatListDate(aside)}
               </>
             ) : (
               formatListDate(m.timestamp)
@@ -228,6 +239,11 @@ function MessageRow({
           )}
           {m.autoLabel && <AutoLabelChip label={m.autoLabel} />}
           {m.attachment && <Paperclip size={12} className="shrink-0 rotate-45 text-text-2" aria-label="Has attachment" />}
+          {reminder && !reminder.due && (
+            <span data-tip={`Reminder: ${reminderText(reminder)}`} className="shrink-0 text-priority">
+              <AlarmClock size={12} aria-label="Has a reminder" />
+            </span>
+          )}
           {m.muted && <BellOff size={12} className="shrink-0 text-text-2" aria-label="Muted" />}
         </div>
         {code ? (

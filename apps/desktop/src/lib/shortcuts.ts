@@ -9,6 +9,7 @@ export type ActionId =
   | "close"
   | "done"
   | "snooze"
+  | "remind"
   | "pin"
   | "aside"
   | "read"
@@ -71,6 +72,7 @@ const SHORTCUTS: Record<ActionId, Binding[]> = {
   close: [{ key: "Escape" }],
   done: [{ key: "e" }],
   snooze: [{ key: "s" }],
+  remind: [{ key: "h" }],
   pin: [{ key: "d" }],
   aside: [{ key: "g" }],
   read: [{ key: "u" }],

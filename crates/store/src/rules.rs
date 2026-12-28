@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Version 32. Safe to run again over itself.
+/// Version 33. Safe to run again over itself.
 pub(crate) const SCHEMA_RULES: &str = "
 -- `rule` is a `RuleDraft` as JSON, but for `enabled`. `since`: mail from
 -- before then isn't sorted unless the user asks (Unix ms); turning a rule

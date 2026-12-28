@@ -394,13 +394,14 @@ fn every_kind_of_change_follows_from_the_log() {
             sent_at: 1_000,
             remind_at: 5_000,
             if_no_reply: false,
+            ..Default::default()
         })
         .unwrap();
     assert_eq!(copy.follow(&store, "reminder set"), 0);
     let due = store
         .wake_reminders(5_000, &HashMap::from([(account, 5_000)]))
         .unwrap();
-    assert_eq!(due[0].message, Some(sent));
+    assert_eq!(due.due[0].message, Some(sent));
     assert_eq!(copy.follow(&store, "reminder due"), 1);
     store.finish_reminder(reminder, true).unwrap();
     copy.follow(&store, "reminder done");
