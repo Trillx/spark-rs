@@ -147,6 +147,8 @@ import SignatureFrame, { type SignatureFrameHandle } from "./SignatureFrame";
 import TemplatesPage, { type TemplateDraft } from "./TemplatesPage";
 import InboxAutomationPage from "./InboxAutomationPage";
 import { tipAttrs } from "../lib/tooltip";
+import { HINTS, type HintText } from "../lib/settingsHints";
+import Hint from "./Hint";
 
 export type SettingsPage =
   | "accounts"
@@ -364,10 +366,33 @@ export default function Settings({
 
 // ---- shared rows ----
 
-export function Group({ title, children, note }: { title?: string; children: ReactNode; note?: ReactNode }) {
+/** A group's heading, with an info icon after it if it has a `hint`. */
+function GroupTitle({ title, hint }: { title: string; hint?: HintText }) {
+  const heading = <h3 className="text-[13px] font-semibold text-text-2">{title}</h3>;
+  if (!hint) return <div className="mb-2 px-1">{heading}</div>;
+  return (
+    <div className="mb-2 flex items-center gap-1 px-1">
+      {heading}
+      <Hint {...hint} about={title} />
+    </div>
+  );
+}
+
+export function Group({
+  title,
+  children,
+  note,
+  hint,
+}: {
+  title?: string;
+  children: ReactNode;
+  note?: ReactNode;
+  /** What the group does, on an info icon after its title. */
+  hint?: HintText;
+}) {
   return (
     <section className="mb-7">
-      {title && <h3 className="mb-2 px-1 text-[13px] font-semibold text-text-2">{title}</h3>}
+      {title && <GroupTitle title={title} hint={hint} />}
       <div className="divide-y divide-hairline rounded-2xl border border-hairline">{children}</div>
       {note && <p className="mt-2 px-1 text-xs leading-[18px] text-text-2">{note}</p>}
     </section>
@@ -379,18 +404,31 @@ export function Row({
   description,
   children,
   htmlFor,
+  hint,
 }: {
   label: string;
   description?: ReactNode;
   children?: ReactNode;
   htmlFor?: string;
+  /** What the description leaves out, with an example, on an info icon after the label. */
+  hint?: HintText;
 }) {
   return (
     <div className="flex min-h-[52px] flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5">
       <div className="min-w-0 flex-1">
-        <label htmlFor={htmlFor} className="block text-[13px] font-medium leading-5">
-          {label}
-        </label>
+        {hint ? (
+          // Inline, so the icon follows a long label's last word.
+          <div className="text-[13px] leading-5">
+            <label htmlFor={htmlFor} className="mr-1 font-medium">
+              {label}
+            </label>
+            <Hint {...hint} about={label} />
+          </div>
+        ) : (
+          <label htmlFor={htmlFor} className="block text-[13px] font-medium leading-5">
+            {label}
+          </label>
+        )}
         {description && <div className="text-xs leading-[18px] text-text-2">{description}</div>}
       </div>
       {children}
@@ -804,7 +842,7 @@ function GmailForm({ onAdded, onCancel }: FormProps) {
               className={INPUT}
             />
           </Row>
-          <Row label="App password" htmlFor="gmail-password" description="16 letters, from Google.">
+          <Row label="App password" htmlFor="gmail-password" hint={HINTS.accounts.appPassword} description="16 letters, from Google.">
             <input
               id="gmail-password"
               type="password"
@@ -894,7 +932,7 @@ function MicrosoftForm({ onAdded, onCancel }: FormProps) {
       </Intro>
       <fieldset disabled={waiting}>
         <Group title="Microsoft 365">
-          <Row label="Application (client) ID" htmlFor="ms-client">
+          <Row label="Application (client) ID" htmlFor="ms-client" hint={HINTS.accounts.microsoftClient}>
             <input
               id="ms-client"
               autoFocus
@@ -906,7 +944,7 @@ function MicrosoftForm({ onAdded, onCancel }: FormProps) {
               className={INPUT}
             />
           </Row>
-          <Row label="Directory (tenant) ID" htmlFor="ms-tenant" description="Or your organization's domain.">
+          <Row label="Directory (tenant) ID" htmlFor="ms-tenant" hint={HINTS.accounts.microsoftTenant} description="Or your organization's domain.">
             <input
               id="ms-tenant"
               autoComplete="off"
@@ -920,6 +958,7 @@ function MicrosoftForm({ onAdded, onCancel }: FormProps) {
           <Row
             label="Shared mailbox"
             htmlFor="ms-shared"
+            hint={HINTS.accounts.sharedMailbox}
             description="Optional. To open a shared mailbox you have access to, enter its address and sign in as yourself."
           >
             <input
@@ -1033,7 +1072,7 @@ function ImapForm({ onAdded, onCancel }: FormProps) {
               className={INPUT}
             />
           </Row>
-          <Row label="Password" htmlFor="imap-password">
+          <Row label="Password" htmlFor="imap-password" hint={HINTS.accounts.imapPassword}>
             <input
               id="imap-password"
               type="password"
@@ -1046,7 +1085,7 @@ function ImapForm({ onAdded, onCancel }: FormProps) {
           <LabelRow id="imap-label" placeholder={domain || "Mail"} value={form.label} onChange={(label) => set({ label })} />
         </Group>
         <Group title="Servers" note="Port 993 or 465 uses TLS; 143 or 587 uses STARTTLS.">
-          <Row label="IMAP (incoming)" htmlFor="imap-host">
+          <Row label="IMAP (incoming)" htmlFor="imap-host" hint={HINTS.accounts.imapServer}>
             <div className="flex items-center gap-1.5">
               <input
                 id="imap-host"
@@ -1066,7 +1105,7 @@ function ImapForm({ onAdded, onCancel }: FormProps) {
               />
             </div>
           </Row>
-          <Row label="SMTP (outgoing)" htmlFor="smtp-host">
+          <Row label="SMTP (outgoing)" htmlFor="smtp-host" hint={HINTS.accounts.smtpServer}>
             <div className="flex items-center gap-1.5">
               <input
                 id="smtp-host"
@@ -1118,7 +1157,7 @@ function LabelRow({
   onChange: (value: string) => void;
 }) {
   return (
-    <Row label="Label" htmlFor={id} description="Shown in the sidebar.">
+    <Row label="Label" htmlFor={id} hint={HINTS.accounts.label} description="Shown in the sidebar.">
       <input
         id={id}
         autoComplete="off"
@@ -1187,6 +1226,7 @@ function AgentsPage({ onAddAccount }: { onAddAccount: () => void }) {
 
       <Group
         title="What agents can do"
+        hint={HINTS.agents.access}
         note="Emails can contain text written to trick an agent. Allow sending only if you trust the agents you use."
       >
         {view.accounts.length === 0 ? (
@@ -1210,6 +1250,7 @@ function AgentsPage({ onAddAccount }: { onAddAccount: () => void }) {
 
       <Group
         title="Connect an agent"
+        hint={HINTS.agents.connect}
         note="Run the command in a terminal, then start a new session in that agent."
       >
         {cli ? (
@@ -1277,7 +1318,10 @@ function AgentActivityGroup() {
   return (
     <>
       <div className="mb-2 flex items-center justify-between px-1">
-        <h3 className="text-[13px] font-semibold text-text-2">Agent activity</h3>
+        <div className="flex items-center gap-1">
+          <h3 className="text-[13px] font-semibold text-text-2">Agent activity</h3>
+          <Hint {...HINTS.agents.activity} about="Agent activity" />
+        </div>
         <div role="radiogroup" aria-label="Show" className="flex rounded-full border border-hairline bg-base-200 p-0.5 text-xs">
           {[
             { key: false, label: "Changes" },
@@ -1420,7 +1464,8 @@ function GatekeeperPage({ mode, onMode }: { mode: GatekeeperMode; onMode: (mode:
   return (
     <section className="mb-7">
       <p className="mb-4 px-1 text-[13px] leading-5 text-text-2">
-        The Gatekeeper keeps unwanted mail out of your Inbox: the first time someone writes, you accept or block them.
+        The Gatekeeper keeps unwanted mail out of your Inbox: the first time someone writes, you accept or block them.{" "}
+        <Hint {...HINTS.gatekeeper.mode} about="the Gatekeeper" />
       </p>
       <div role="radiogroup" aria-label="Gatekeeper mode" className="grid gap-2">
         {GATEKEEPER_CHOICES.map((c) => (
@@ -1482,6 +1527,7 @@ function PriorityPage({
           label="Show"
           description="Priority emails stay on top of your Inbox until they're Done. Show all opens the rest."
           htmlFor="priority-lines"
+          hint={HINTS.priority.lines}
         >
           <select
             id="priority-lines"
@@ -1500,6 +1546,7 @@ function PriorityPage({
 
       <Group
         title="Priority senders"
+        hint={HINTS.priority.senders}
         note="Every email from a Priority sender is Priority, the ones you have and the ones still to come. You can also add a sender from an email's ⋯ menu or the Command Center."
       >
         {senders.map((sender) => (
@@ -1634,6 +1681,7 @@ function HomeScreenPage({ settings, onChange }: { settings: HomeSettings; onChan
           label="Enable Home Screen"
           description="Between visits to your Inbox, a calm screen greets you with what came while you were away."
           htmlFor="home-enabled"
+          hint={HINTS.home.enable}
         >
           <Switch id="home-enabled" on={on} onToggle={() => set({ enabled: !on })} />
         </Row>
@@ -1653,6 +1701,9 @@ function HomeScreenPage({ settings, onChange }: { settings: HomeSettings; onChan
                 className="input input-sm h-8 w-16 rounded-lg border-hairline px-2 text-center text-[13px]"
               />
               <span>min inactivity</span>
+              <span className="-ml-1 flex self-center">
+                <Hint {...HINTS.home.timeout} about="Show Home Screen after" />
+              </span>
             </div>
             <div className="text-xs leading-[18px] text-text-2">
               The Home Screen comes back when spark-rs has been in the background this long, except while you write or
@@ -1680,6 +1731,7 @@ function HomeScreenPage({ settings, onChange }: { settings: HomeSettings; onChan
           label="Set Email Focus Schedule"
           description="Choose the times you plan to check your email. In between, the Home Screen says when the next one is."
           htmlFor="home-schedule"
+          hint={HINTS.home.schedule}
         >
           <Switch
             id="home-schedule"
@@ -1778,7 +1830,7 @@ function NotificationsPage() {
   return (
     <>
       <section className="mb-7">
-        <h3 className="mb-2 px-1 text-[13px] font-semibold text-text-2">Notify me about new mail</h3>
+        <GroupTitle title="Notify me about new mail" hint={HINTS.notifications.newMail} />
         <div role="radiogroup" aria-label="Notify me about new mail" className="grid grid-cols-4 gap-3">
           {NOTIFY_CHOICES.map((c) => (
             <button
@@ -1805,13 +1857,19 @@ function NotificationsPage() {
       </section>
 
       <Group>
-        <Row label="Sound" description="Windows' New Mail sound, set in Windows' sound settings." htmlFor="notify-sound">
+        <Row
+          label="Sound"
+          description="Windows' New Mail sound, set in Windows' sound settings."
+          htmlFor="notify-sound"
+          hint={HINTS.notifications.sound}
+        >
           <Switch id="notify-sound" on={prefs.sound} disabled={off} onToggle={() => void change({ sound: !prefs.sound })} />
         </Row>
         <Row
           label="Snoozed mail returns"
           description="A notification when snoozed mail comes back to the Inbox."
           htmlFor="snooze-alert"
+          hint={HINTS.notifications.snoozed}
         >
           <Switch id="snooze-alert" on={prefs.snoozeAlert} onToggle={() => void change({ snoozeAlert: !prefs.snoozeAlert })} />
         </Row>
@@ -1819,6 +1877,7 @@ function NotificationsPage() {
           label="Sign-in codes"
           description="Emails with a one-time code notify from any sender, with a button that copies the code."
           htmlFor="code-alerts"
+          hint={HINTS.notifications.signInCodes}
         >
           <Switch
             id="code-alerts"
@@ -1831,6 +1890,7 @@ function NotificationsPage() {
           label="After copying a code"
           description="What copying a sign-in code, from a notification or the list, does to its email."
           htmlFor="after-code-copy"
+          hint={HINTS.notifications.afterCode}
         >
           <select
             id="after-code-copy"
@@ -1852,11 +1912,12 @@ function NotificationsPage() {
         </Row>
       </Group>
 
-      <Group title="App icon badge">
+      <Group title="App icon badge" hint={accounts.length > 1 ? HINTS.notifications.badgeAccounts : undefined}>
         <Row
           label="Badge count"
           description="The number on spark-rs's taskbar button: unread conversations in the Inbox, or all of them."
           htmlFor="badge-count"
+          hint={HINTS.notifications.badge}
         >
           <select
             id="badge-count"
@@ -1898,6 +1959,7 @@ function NotificationsPage() {
           label="Event alerts"
           description="A notification at each event's alert time, as set in Outlook, with Snooze. Clicking it opens the event."
           htmlFor="event-alerts"
+          hint={HINTS.notifications.eventAlerts}
         >
           <Switch id="event-alerts" on={prefs.eventAlerts} onToggle={() => void change({ eventAlerts: !prefs.eventAlerts })} />
         </Row>
@@ -1915,7 +1977,7 @@ function NotificationsPage() {
             ))}
           </select>
         </Row>
-        <Row label="Default alert for new events" htmlFor="event-alert">
+        <Row label="Default alert for new events" htmlFor="event-alert" hint={HINTS.notifications.eventAlert}>
           <select
             id="event-alert"
             value={prefs.eventAlert ?? "none"}
@@ -1929,7 +1991,7 @@ function NotificationsPage() {
             ))}
           </select>
         </Row>
-        <Row label="Default all-day event alert" htmlFor="all-day-alert">
+        <Row label="Default all-day event alert" htmlFor="all-day-alert" hint={HINTS.notifications.allDayAlert}>
           <select
             id="all-day-alert"
             value={prefs.allDayAlert ?? "none"}
@@ -1950,6 +2012,7 @@ function NotificationsPage() {
           label="Show meeting pop-up"
           description="A card over your other windows before each meeting, with the time left and a button to join the call."
           htmlFor="meeting-popup"
+          hint={HINTS.notifications.meetingPopup}
         >
           <select
             id="meeting-popup"
@@ -2002,6 +2065,7 @@ function NotificationsPage() {
           label="Keep running when closed"
           description="Closing the window leaves spark-rs in the notification area, checking for mail. Quit from its icon there."
           htmlFor="keep-running"
+          hint={HINTS.notifications.keepRunning}
         >
           <Switch
             id="keep-running"
@@ -2067,6 +2131,7 @@ function ComposerPage() {
           label="Undo Send"
           description="How long you have to take a message back after pressing Send."
           htmlFor="undo-send"
+          hint={HINTS.composer.undoSend}
         >
           <select
             id="undo-send"
@@ -2085,6 +2150,7 @@ function ComposerPage() {
           label="Mark as Done after sending replies"
           description="Replies start with Send and Done on: the email you answer leaves the Inbox when you send."
           htmlFor="send-and-done"
+          hint={HINTS.composer.sendAndDone}
         >
           <Switch id="send-and-done" on={prefs.sendAndDone} onToggle={() => void change({ sendAndDone: !prefs.sendAndDone })} />
         </Row>
@@ -2092,6 +2158,7 @@ function ComposerPage() {
           label="Attachments with Replies"
           description="Whether a reply takes the files of the email you answer."
           htmlFor="reply-attachments"
+          hint={HINTS.composer.replyAttachments}
         >
           <select
             id="reply-attachments"
@@ -2110,7 +2177,11 @@ function ComposerPage() {
           title="Default email app"
           note="Windows asks you to choose spark-rs for email in its Default apps settings."
         >
-          <Row label="Open email links in spark-rs" description="Email links (mailto:) start a new email here.">
+          <Row
+            label="Open email links in spark-rs"
+            description="Email links (mailto:) start a new email here."
+            hint={HINTS.composer.defaultApp}
+          >
             {mail.default ? (
               <span className="flex items-center gap-1.5 text-[13px] text-success">
                 <CircleCheck size={14} />
@@ -2138,7 +2209,11 @@ function ComposerPage() {
         </Group>
       )}
       {accounts.length > 0 && (
-        <Group title="Automatic Cc and Bcc" note="Added to every new message, reply and forward from the account.">
+        <Group
+          title="Automatic Cc and Bcc"
+          note="Added to every new message, reply and forward from the account."
+          hint={HINTS.composer.autoCc}
+        >
           {accounts.map((a) => (
             <Row key={a.id} label={a.label} description={a.email}>
               <div className="flex flex-col gap-1.5">
@@ -2167,6 +2242,7 @@ function ComposerPage() {
           label="Suggest recipients"
           description="Suggests people from your mail as you type in To, Cc and Bcc."
           htmlFor="suggest-recipients"
+          hint={HINTS.composer.suggestRecipients}
         >
           <Switch
             id="suggest-recipients"
@@ -2208,6 +2284,7 @@ function GifKeyRow() {
       <Row
         label="GIPHY API key"
         htmlFor="gif-key"
+        hint={HINTS.composer.gifKey}
         description={
           hasKey && !replacing ? `Saved in ${KEY_STORE}.` : `Free from developers.giphy.com. Stored in ${KEY_STORE}.`
         }
@@ -2326,6 +2403,7 @@ function AppearancePage({
           label="Minimize old emails"
           description="Emails before the first new one in a conversation show as one line each. Click one to read it."
           htmlFor="minimize-old"
+          hint={HINTS.appearance.minimize}
         >
           <Switch id="minimize-old" on={minimize} onToggle={() => onMinimize(!minimize)} />
         </Row>
@@ -2333,6 +2411,7 @@ function AppearancePage({
           label="Always open conversations in a new window"
           description="In the one-column layout, opening a conversation opens a window of its own. Ctrl+Alt+N does it for one."
           htmlFor="pop-out"
+          hint={HINTS.appearance.popOut}
         >
           <Switch id="pop-out" on={popOut} onToggle={() => onPopOut(!popOut)} />
         </Row>
@@ -2340,6 +2419,7 @@ function AppearancePage({
           label="Load remote images"
           description="Senders may use remote images to track if you've opened their email. Tracking pixels stay blocked either way."
           htmlFor="remote-images"
+          hint={HINTS.appearance.remoteImages}
         >
           <Switch id="remote-images" on={remoteImages} onToggle={() => saveLoadRemoteImages(!remoteImages)} />
         </Row>
@@ -2348,6 +2428,7 @@ function AppearancePage({
             label="Auto-download attachments"
             description="An email's files download as you open it, so they open at once. Off, they download when you open or save one."
             htmlFor="auto-download"
+            hint={HINTS.appearance.autoDownload}
           >
             <Switch
               id="auto-download"
@@ -2360,6 +2441,15 @@ function AppearancePage({
     </>
   );
 }
+
+/** The cards whose name doesn't say which emails they hold. */
+const CARD_HINTS: Partial<Record<CardKey, HintText>> = {
+  priority: HINTS.inbox.priorityCard,
+  pinned: HINTS.inbox.pinnedCard,
+  people: HINTS.inbox.peopleCard,
+  responses: HINTS.inbox.responsesCard,
+  seen: HINTS.inbox.seenCard,
+};
 
 const CHECK_MAIL_CHOICES = [
   { seconds: 10, label: "Every 10 seconds" },
@@ -2382,6 +2472,7 @@ function InboxPage({ cards, onCards }: { cards: CardPrefs; onCards: (cards: Card
             label="Check for new mail"
             description="How often Microsoft 365 inboxes are checked. Gmail and IMAP inboxes get new mail as it arrives, and use this only when that connection drops."
             htmlFor="check-mail"
+            hint={HINTS.inbox.checkMail}
           >
             <select
               id="check-mail"
@@ -2400,11 +2491,11 @@ function InboxPage({ cards, onCards }: { cards: CardPrefs; onCards: (cards: Card
       )}
       <StatusLine status={status} />
 
-      <Group title="Unread cards" note="A card that's off gives its emails to People.">
+      <Group title="Unread cards" note="A card that's off gives its emails to People." hint={HINTS.inbox.cards}>
         {CARD_ORDER.map((key) => {
           const on = !cards.hidden.includes(key);
           return (
-            <Row key={key} label={CARDS[key].label} htmlFor={`card-${key}`}>
+            <Row key={key} label={CARDS[key].label} htmlFor={`card-${key}`} hint={CARD_HINTS[key]}>
               <div className="flex items-center gap-2">
                 {sized(key) && (
                   <select
@@ -2444,6 +2535,7 @@ function InboxPage({ cards, onCards }: { cards: CardPrefs; onCards: (cards: Card
           label="Show starred folders' unread mail as cards"
           description="Each folder starred in the sidebar gets a card in the Inbox with its unread emails. Off, that mail stays in its folder."
           htmlFor="folder-cards"
+          hint={HINTS.inbox.folderCards}
         >
           <Switch id="folder-cards" on={cards.folders} onToggle={() => onCards({ ...cards, folders: !cards.folders })} />
         </Row>
@@ -2623,7 +2715,11 @@ function SignaturesPage() {
           Create signature
         </button>
       </div>
-      <Group title="Default signatures" note="Most recent is the signature last sent from that address.">
+      <Group
+        title="Default signatures"
+        note="Most recent is the signature last sent from that address."
+        hint={HINTS.signatures.defaults}
+      >
         {view.defaults.map((d) => (
           <Row
             key={d.mailbox}
@@ -3036,7 +3132,7 @@ function AiPage() {
       </p>
 
       <section className="mb-7">
-        <h3 className="mb-2 px-1 text-[13px] font-semibold text-text-2">Provider</h3>
+        <GroupTitle title="Provider" hint={HINTS.ai.provider} />
         <div role="radiogroup" aria-label="Provider" className="grid grid-cols-3 gap-3">
           {PRESETS.map((p) => (
             <button
@@ -3068,6 +3164,7 @@ function AiPage() {
         <Row
           label="API key"
           htmlFor="ai-key"
+          hint={HINTS.ai.apiKey}
           description={
             hasKey && !replacingKey
               ? `Saved in ${KEY_STORE}.`
@@ -3128,6 +3225,7 @@ function AiPage() {
         <Row
           label="Base URL"
           htmlFor="ai-url"
+          hint={HINTS.ai.baseUrl}
           description={preset === "custom" ? "Usually ends in /v1." : "Change only for a proxy or gateway."}
         >
           <input
@@ -3141,7 +3239,12 @@ function AiPage() {
             className={INPUT}
           />
         </Row>
-        <Row label="Model" htmlFor="ai-model" description={preset === "anthropic" ? "Claude Opus 5.5 by default." : undefined}>
+        <Row
+          label="Model"
+          htmlFor="ai-model"
+          description={preset === "anthropic" ? "Claude Opus 5.5 by default." : undefined}
+          hint={HINTS.ai.model}
+        >
           <div className="flex items-center gap-1.5">
             <ModelPicker
               id="ai-model"
@@ -3171,7 +3274,12 @@ function AiPage() {
           </div>
         </Row>
         {preset === "anthropic" && (
-          <Row label="Effort" htmlFor="ai-effort" description="How much the model thinks before answering. Higher is slower and costs more.">
+          <Row
+            label="Effort"
+            htmlFor="ai-effort"
+            description="How much the model thinks before answering. Higher is slower and costs more."
+            hint={HINTS.ai.effort}
+          >
             <select
               id="ai-effort"
               value={form.effort ?? "medium"}
@@ -3197,6 +3305,7 @@ function AiPage() {
           {status.kind === "busy" && <LoaderCircle size={14} className="animate-spin" />}
           Test connection
         </button>
+        <Hint {...HINTS.ai.test} about="Test connection" />
         <StatusLine status={status} />
       </div>
 

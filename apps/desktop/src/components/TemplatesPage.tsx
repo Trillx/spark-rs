@@ -4,7 +4,9 @@ import { deleteTemplate, listTemplates, orderTemplates, saveTemplate } from "../
 import type { Template } from "../types";
 import { placeholderHtml } from "../lib/richText";
 import { PRESET_PLACEHOLDERS } from "../lib/templates";
+import { HINTS } from "../lib/settingsHints";
 import Dropdown, { MenuItem } from "./Dropdown";
+import Hint from "./Hint";
 import RichEditor, { type RichEditorHandle } from "./RichEditor";
 import { Group, INPUT, StatusLine, type Status } from "./Settings";
 
@@ -83,7 +85,7 @@ export default function TemplatesPage({ start, onStarted }: { start?: TemplateDr
         </button>
       </div>
       {templates.length > 0 && (
-        <Group title="My Templates">
+        <Group title="My Templates" hint={HINTS.templates.order}>
           {templates.map((t, i) => (
             <div key={t.id} className="flex min-h-[52px] items-center first:rounded-t-2xl last:rounded-b-2xl hover:bg-base-content/5">
               <button
@@ -224,6 +226,7 @@ function TemplateEditor({ initial, onDone }: { initial: TemplateDraft; onDone: (
             <li role="separator" className="my-0.5 h-px bg-hairline" />
             <MenuItem label="Custom…" onSelect={() => setCustom("")} />
           </Dropdown>
+          <Hint {...HINTS.templates.placeholder} about="placeholders" />
           {custom !== null && (
             <form onSubmit={addCustom} className="flex flex-1 items-center gap-2">
               <input

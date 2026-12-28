@@ -1,7 +1,9 @@
 import { CircleCheck, Download, LoaderCircle, RefreshCw } from "lucide-react";
 import { useState } from "react";
+import { HINTS } from "../lib/settingsHints";
 import type { Updates } from "../lib/updates";
 import { ConfirmDialog } from "./Dialog";
+import Hint from "./Hint";
 
 export default function About({ updates }: { updates: Updates }) {
   const { view, progress, check, install } = updates;
@@ -22,27 +24,30 @@ export default function About({ updates }: { updates: Updates }) {
         </p>
       </div>
       <section className="rounded-2xl border border-hairline p-4" aria-label="Updates">
-        <div className="flex items-center gap-2 text-[13px] font-semibold" role="status">
-          {busy ? (
-            <LoaderCircle size={16} className="animate-spin text-primary" />
-          ) : available ? (
-            <Download size={16} className="text-primary" />
-          ) : (
-            <CircleCheck size={16} className="text-text-2" />
-          )}
-          {view?.installing
-            ? "Downloading update…"
-            : view?.checking
-              ? "Checking for updates…"
-              : !view
-                ? "Updates"
-                : !view.canUpdate
-                  ? "Updates are available in installed copies"
-                  : available
-                    ? `${available.behind.count} ${available.behind.count === 1 ? "commit" : "commits"} behind`
-                    : view.checkedAt
-                      ? "Up to date"
-                      : "Ready to check for updates"}
+        <div className="flex items-center gap-1">
+          <div className="flex items-center gap-2 text-[13px] font-semibold" role="status">
+            {busy ? (
+              <LoaderCircle size={16} className="animate-spin text-primary" />
+            ) : available ? (
+              <Download size={16} className="text-primary" />
+            ) : (
+              <CircleCheck size={16} className="text-text-2" />
+            )}
+            {view?.installing
+              ? "Downloading update…"
+              : view?.checking
+                ? "Checking for updates…"
+                : !view
+                  ? "Updates"
+                  : !view.canUpdate
+                    ? "Updates are available in installed copies"
+                    : available
+                      ? `${available.behind.count} ${available.behind.count === 1 ? "commit" : "commits"} behind`
+                      : view.checkedAt
+                        ? "Up to date"
+                        : "Ready to check for updates"}
+          </div>
+          {available && !busy && <Hint {...HINTS.about.behind} about="commits behind" />}
         </div>
         {view && !view.canUpdate ? (
           <p className="mt-2 text-xs leading-5 text-text-2">

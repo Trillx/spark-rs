@@ -17,6 +17,7 @@ import { AUTO_LABELS, AUTO_LABEL_ORDER } from "../lib/autoLabels";
 import type { AccountId, AutoLabel } from "../types";
 import AccountMark from "./AccountMark";
 import ModelPicker from "./ModelPicker";
+import { HINTS } from "../lib/settingsHints";
 import { Group, INPUT, Row, StatusLine, Switch, type Status } from "./Settings";
 
 /** What each Auto-Label is for, under its switch. */
@@ -174,6 +175,7 @@ export default function InboxAutomationPage({ onOpenAi }: { onOpenAi: () => void
 
       <Group
         title="Auto-Labels"
+        hint={HINTS.automation.labels}
         note="Each new email gets the one label that fits it. Gmail keeps them as labels and Microsoft 365 as Outlook categories, so they show in your other mail apps too. Turned on, the past week's mail is labeled as well."
       >
         {accounts.map((a) => (
@@ -195,7 +197,7 @@ export default function InboxAutomationPage({ onOpenAi }: { onOpenAi: () => void
       </Group>
 
       {labelsOn && (
-        <Group title="Labels" note="A label that's off isn't given to new mail.">
+        <Group title="Labels" note="A label that's off isn't given to new mail." hint={HINTS.automation.labelSwitches}>
           {AUTO_LABEL_ORDER.map((label) => (
             <Row
               key={label}
@@ -222,6 +224,7 @@ export default function InboxAutomationPage({ onOpenAi }: { onOpenAi: () => void
 
       <Group
         title="Auto-Drafts"
+        hint={HINTS.automation.drafts}
         note="When a new email needs a reply, a draft waits in the conversation and in Drafts, written in the email's language and signed with your signature. Nothing is sent without you."
       >
         {accounts.map((a) => (
@@ -240,6 +243,7 @@ export default function InboxAutomationPage({ onOpenAi }: { onOpenAi: () => void
             <Row
               label="Delete unused Auto-Drafts"
               htmlFor="drafts-cleanup"
+              hint={HINTS.automation.cleanup}
               description="Drafts you haven't edited or sent are removed after this many days."
             >
               <input
@@ -265,6 +269,7 @@ export default function InboxAutomationPage({ onOpenAi }: { onOpenAi: () => void
             <Row
               label="Create Auto-Drafts for new senders in Gatekeeper"
               htmlFor="drafts-gatekeeper"
+              hint={HINTS.automation.gatekeeperDrafts}
               description="Off, people writing for the first time get no draft until you accept them."
             >
               <Switch
@@ -281,6 +286,7 @@ export default function InboxAutomationPage({ onOpenAi }: { onOpenAi: () => void
         <>
           <Group
             title="Custom instructions"
+            hint={HINTS.automation.instructions}
             note="For example: Never use an em dash. Always answer in German from my work address. Keep replies to two sentences."
           >
             {view.instructions.map((i) => (
@@ -342,6 +348,7 @@ export default function InboxAutomationPage({ onOpenAi }: { onOpenAi: () => void
 
           <Group
             title="Disable Auto-Drafts for"
+            hint={HINTS.automation.excluded}
             note="Mail from these senders never gets a draft. Remove one to have drafts written again."
           >
             {view.excluded.length === 0 && (

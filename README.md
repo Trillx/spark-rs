@@ -185,7 +185,8 @@ my mail data and saved passwords** in the uninstaller to remove them too.
 ## Accounts
 
 Settings (`Ctrl+,`) → Accounts → Add an account. Until the first account is
-added the app shows a demo mailbox.
+added the app shows a demo mailbox. Throughout Settings, the small info icon
+after an option says what it does, with an example.
 
 Mail is stored in `mail.sqlite` in the app's local data folder
 (`%LOCALAPPDATA%\dev.sparkrs.desktop` on Windows). Passwords and Microsoft

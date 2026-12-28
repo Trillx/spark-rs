@@ -16,6 +16,7 @@ interface Shown {
   keys?: string;
   detail?: string;
   card?: CardId;
+  example?: string;
   /** `data-tip-side="right"`: beside the element (the sidebar rail), not below it. */
   right: boolean;
   /** Shown straight after another one: swap instead of popping in. */
@@ -31,6 +32,9 @@ interface Placed {
 
 const tipTarget = (target: EventTarget | null) =>
   target instanceof Element ? target.closest<HTMLElement>("[data-tip], [data-tip-card]") : null;
+
+/** Whether a click shows this element's tip (`Tip.click`) rather than putting it away. */
+const showsOnClick = (el: HTMLElement | null) => el?.dataset.tipClick !== undefined;
 
 /**
  * Tooltips for the whole app. Elements opt in with `tipAttrs` (data-tip and
@@ -60,6 +64,7 @@ export default function TooltipLayer() {
         keys: el.dataset.tipKeys || undefined,
         detail: el.dataset.tipDetail || undefined,
         card: card && card in CARDS ? card : undefined,
+        example: el.dataset.tipExample || undefined,
         right: el.dataset.tipSide === "right",
         warm,
       };
@@ -74,7 +79,7 @@ export default function TooltipLayer() {
       setPlaced(null);
     }
 
-    function aim(el: HTMLElement) {
+    function aim(el: HTMLElement, now = false) {
       window.clearTimeout(timer);
       const warm = visible || Date.now() - hiddenAt < WARM_FOR;
       if (visible) hiddenAt = Date.now();
@@ -82,7 +87,7 @@ export default function TooltipLayer() {
       current = el;
       setShown(null);
       setPlaced(null);
-      const delay = warm ? 0 : el.dataset.tipCard ? CARD_DELAY : SHOW_DELAY;
+      const delay = warm || now ? 0 : el.dataset.tipCard ? CARD_DELAY : SHOW_DELAY;
       timer = window.setTimeout(() => {
         if (current !== el || !el.isConnected) return;
         const next = read(el, warm);
@@ -103,12 +108,24 @@ export default function TooltipLayer() {
       aim(el);
     };
     const onOut = (e: PointerEvent) => {
+      // A finger lifted: what its tap showed stays until the next one.
+      if (e.pointerType === "touch" && showsOnClick(current)) return;
       // Left the window.
       if (e.relatedTarget === null && current) hide();
     };
-    const onPress = () => {
+    const onPress = (e: Event) => {
+      const el = tipTarget(e.target);
+      const click = e.type === "pointerdown" || (e instanceof KeyboardEvent && (e.key === "Enter" || e.key === " "));
+      if (click && el && el === current && showsOnClick(el)) return;
       pressed = current;
       if (current) hide();
+    };
+    // By mouse, touch, Enter or a screen reader. Shown already, it stays.
+    const onClick = (e: MouseEvent) => {
+      const el = tipTarget(e.target);
+      if (!el || !showsOnClick(el)) return;
+      pressed = null;
+      if (el !== current || !visible) aim(el, true);
     };
     const onFocus = (e: FocusEvent) => {
       const el = tipTarget(e.target);
@@ -117,15 +134,26 @@ export default function TooltipLayer() {
     const onBlur = () => {
       if (current) hide();
     };
+    const onFocusOut = (e: FocusEvent) => {
+      // Pressing the icon takes the focus from elsewhere: its tip stays.
+      if (showsOnClick(current) && !current!.contains(e.target as Node)) return;
+      onBlur();
+    };
+    const onScroll = () => {
+      // Tabbing to an icon out of view scrolls to it: its tip shows where it ends up.
+      if (current && showsOnClick(current) && current.matches(":focus-visible")) aim(current);
+      else onBlur();
+    };
 
     document.addEventListener("pointerover", onOver);
     document.addEventListener("pointerout", onOut);
     document.addEventListener("pointerdown", onPress, true);
     document.addEventListener("keydown", onPress, true);
     document.addEventListener("wheel", onPress, { capture: true, passive: true });
-    document.addEventListener("scroll", onBlur, true);
+    document.addEventListener("click", onClick);
+    document.addEventListener("scroll", onScroll, true);
     document.addEventListener("focusin", onFocus);
-    document.addEventListener("focusout", onBlur);
+    document.addEventListener("focusout", onFocusOut);
     window.addEventListener("blur", onBlur);
     // Elements can vanish under a tooltip (a closed composer, a re-render).
     const check = window.setInterval(() => {
@@ -139,9 +167,10 @@ export default function TooltipLayer() {
       document.removeEventListener("pointerdown", onPress, true);
       document.removeEventListener("keydown", onPress, true);
       document.removeEventListener("wheel", onPress, true);
-      document.removeEventListener("scroll", onBlur, true);
+      document.removeEventListener("click", onClick);
+      document.removeEventListener("scroll", onScroll, true);
       document.removeEventListener("focusin", onFocus);
-      document.removeEventListener("focusout", onBlur);
+      document.removeEventListener("focusout", onFocusOut);
       window.removeEventListener("blur", onBlur);
     };
   }, []);
@@ -161,6 +190,9 @@ export default function TooltipLayer() {
     if (top + h > window.innerHeight - MARGIN && r.top - GAP - h >= MARGIN) {
       top = r.top - GAP - h;
       vertical = "bottom";
+    } else if (shown.example) {
+      // An explanation is tall: with room on neither side, it still shows whole.
+      top = Math.max(Math.min(top, window.innerHeight - MARGIN - h), MARGIN);
     }
     const center = r.left + r.width / 2;
     const left = Math.min(Math.max(center - w / 2, MARGIN), window.innerWidth - MARGIN - w);
@@ -203,6 +235,15 @@ export default function TooltipLayer() {
               </span>
             </div>
           )}
+        </div>
+      ) : shown.example ? (
+        <div className="w-[300px] max-w-[calc(100vw-16px)] break-words rounded-xl border border-hairline bg-popover px-3.5 py-3 text-xs leading-[18px] text-base-content shadow-popup">
+          {shown.detail && <div className="mb-0.5 text-[13px] font-semibold leading-5">{shown.label}</div>}
+          <p>{shown.detail ?? shown.label}</p>
+          <div className="mt-2.5 border-l-2 border-primary/60 pl-2.5">
+            <div className="text-[11px] font-semibold text-text-2">Example</div>
+            <p className="text-base-content/80">{shown.example}</p>
+          </div>
         </div>
       ) : (
         <div className="tip-simple max-w-[320px] rounded-lg px-2.5 py-1.5 text-xs font-medium leading-[18px] shadow-lg">

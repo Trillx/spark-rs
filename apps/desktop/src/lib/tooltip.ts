@@ -17,7 +17,18 @@ import {
  * What a hover tooltip says: a label, optionally its shortcut, a second line,
  * or one of Spark's feature cards. A bare string is just the label.
  */
-export type Tip = string | { label: string; keys?: string; detail?: string; card?: CardId };
+export type Tip =
+  | string
+  | {
+      label: string;
+      keys?: string;
+      detail?: string;
+      card?: CardId;
+      /** Makes it an explanation: the label (a title if there's a detail too), and the example set apart below. */
+      example?: string;
+      /** A click shows it, rather than putting it away: for an icon that's only there for its tip (`Hint`). */
+      click?: boolean;
+    };
 
 /** Spark's feature cards: a question, the action that answers it, and a line on what it does. */
 export const CARDS = {
@@ -115,6 +126,8 @@ export function tipAttrs(tip: Tip | undefined) {
     "data-tip-keys": t.keys,
     "data-tip-detail": t.detail,
     "data-tip-card": t.card,
+    "data-tip-example": t.example,
+    "data-tip-click": t.click ? "" : undefined,
   };
 }
 
