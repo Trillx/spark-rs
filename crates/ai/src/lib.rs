@@ -194,6 +194,10 @@ pub enum Part {
     Text {
         text: String,
     },
+    /// A file the user sent with their message.
+    File {
+        file: FilePart,
+    },
     /// The model asks for a tool. `input` is an object, or the text the model
     /// sent when it wasn't valid JSON (see [`Part::invalid_input`]).
     ToolCall {
@@ -275,9 +279,10 @@ impl Turn {
         })
     }
 
-    /// The files its tool results carry.
+    /// The files the user sent in it and those its tool results carry.
     pub fn files(&self) -> impl Iterator<Item = &FilePart> {
         self.parts.iter().flat_map(|p| match p {
+            Part::File { file } => std::slice::from_ref(file),
             Part::ToolResult { files, .. } => files.as_slice(),
             _ => &[],
         })

@@ -5,6 +5,7 @@ import {
   Copy,
   History,
   LoaderCircle,
+  Paperclip,
   Sparkles,
   Square,
   SquarePen,
@@ -12,7 +13,9 @@ import {
   X,
 } from "lucide-react";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { describeFiles, onFileDrag, overAssistant, pickFiles } from "../api";
 import {
+  asSent,
   assistantDecide,
   assistantDeleteSession,
   assistantSend,
@@ -23,6 +26,7 @@ import {
   reduceAnswer,
   type Answer,
   type AssistantEvent,
+  type Attach,
   type Card,
   type DraftCard,
   type EmailRef,
@@ -32,10 +36,13 @@ import {
   type SessionInfo,
 } from "../assistant";
 import { citedIds, parseAnswer, plainAnswer, revealTo, type Inline, type TextBlock } from "../lib/assistantText";
-import { formatAgo, formatListDate } from "../lib/format";
+import { addFiles, MAX_BYTES, pastedName, readable } from "../lib/attach";
+import { loadContent } from "../lib/content";
+import { formatAgo, formatBytes, formatListDate } from "../lib/format";
 import { openLink } from "../lib/links";
-import { fileKind } from "./Attachments";
+import { AttachmentChip, fileKind } from "./Attachments";
 import Avatar from "./Avatar";
+import Dropdown from "./Dropdown";
 
 /** The panel's 364px and the margin around it: what the mail beside it gives up. */
 export const ASSISTANT_SPACE = 380;
@@ -111,6 +118,12 @@ export interface Ask {
   screen?: Screen;
 }
 
+/** A file put in the chat box from outside the panel, for the user to ask about; `nonce` as for `Ask`. */
+export interface AttachAsk {
+  file: Attach;
+  nonce: number;
+}
+
 /**
  * The AI Assistant: a chat at the right of the window over the user's mail and calendar,
  * answered by their own AI provider. It stays mounted while closed, so reopening it goes on with
@@ -119,19 +132,25 @@ export interface Ask {
 export default function AssistantPanel({
   open,
   ask,
+  attach,
   screen,
+  withFiles,
   name,
   onClose,
   onOpenEmail,
   onOpenFile,
   onOpenDraft,
   onOpenSettings,
+  onError,
   onCopied,
   suggestions,
 }: {
   open: boolean;
   ask: Ask | null;
+  attach: AttachAsk | null;
   screen: Screen;
+  /** The emails of the open conversation that have attachments, which the paperclip offers. */
+  withFiles: number[];
   /** The user's first name, for the greeting. */
   name: string;
   onClose: () => void;
@@ -140,6 +159,8 @@ export default function AssistantPanel({
   onOpenFile: (id: number, index: number) => Promise<void>;
   onOpenDraft: (draft: DraftCard) => void;
   onOpenSettings: () => void;
+  /** Says why a file couldn't be attached. */
+  onError: (error: unknown) => void;
   onCopied: () => void;
   suggestions: string[];
 }) {
@@ -147,6 +168,10 @@ export default function AssistantPanel({
   /** The answer being written arrived here, so it types out; a chat from History shows at once. */
   const [live, setLive] = useState(false);
   const [input, setInput] = useState("");
+  /** The files in the chat box, to go with the next question typed there. */
+  const [files, setFiles] = useState<Attach[]>([]);
+  /** Files are dragged over the panel. */
+  const [dropping, setDropping] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   /** Bumped by every send and switch, so events from an earlier one are dropped. */
   const run = useRef(0);
@@ -176,23 +201,65 @@ export default function AssistantPanel({
     });
   }
 
-  /** Asks `question` in this chat, or with `fresh` in a new one; about `about`, if given, rather than the screen. */
-  async function send(question: string, fresh = false, about?: Screen) {
+  /** Puts files in the chat box, saying so if one can't go in. Reads the box's latest, as a drop or a picker comes in late. */
+  const boxed = useRef(files);
+  boxed.current = files;
+  function attachFiles(more: Attach[]) {
+    const added = addFiles(boxed.current, more);
+    boxed.current = added.files;
+    setFiles(added.files);
+    if (added.problem) onError(added.problem);
+    inputRef.current?.focus();
+  }
+
+  async function attachFromComputer() {
+    try {
+      attachFiles((await pickFiles()).map((f) => ({ kind: "file", ...f })));
+    } catch (error) {
+      onError(error);
+    }
+  }
+
+  async function paste(pasted: File[]) {
+    try {
+      attachFiles(await Promise.all(pasted.map(fromClipboard)));
+    } catch (error) {
+      onError(error);
+    }
+  }
+
+  /** Asks what's in the chat box, its files too. */
+  function submit() {
+    const sent = files;
+    setFiles([]);
+    void send(input, { files: sent });
+  }
+
+  /** Asks `question`, with `files`, in this chat, or with `fresh` in a new one; about `about`, if given, rather than the screen. */
+  async function send(question: string, { fresh = false, about, files = [] }: { fresh?: boolean; about?: Screen; files?: Attach[] } = {}) {
     const text = question.trim();
-    if (!text) return;
+    if (!text && !files.length) return;
     if (working && chat.id) await stop();
     const token = ++run.current;
     if (fresh) chatId.current = null;
-    const asked: Entry[] = [{ role: "user", text }, { role: "assistant", answer: emptyAnswer() }];
+    const asked: Entry[] = [{ role: "user", text, files: asSent(files) }, { role: "assistant", answer: emptyAnswer() }];
     setLive(true);
     setInput("");
     setChat((c) => (fresh ? { id: null, entries: asked } : { ...c, entries: [...c.entries, ...asked] }));
     const onEvent = (event: AssistantEvent) => updateAnswer(token, (a) => reduceAnswer(a, event));
+    // Not sent, files needn't be found again: they go back in the box with their question.
+    const giveBack = () => {
+      if (!files.length || run.current !== token) return;
+      setFiles((now) => (now.length ? now : files));
+      setInput((now) => now || text);
+    };
     try {
-      const id = await assistantSend(chatId.current, text, about ?? screen, onEvent);
-      if (run.current === token && id) setChat((c) => ({ ...c, id }));
+      const id = await assistantSend(chatId.current, text, files, about ?? screen, onEvent);
+      if (!id) giveBack();
+      else if (run.current === token) setChat((c) => ({ ...c, id }));
     } catch (error) {
       updateAnswer(token, (a) => ({ ...a, status: "failed", message: String(error) }));
+      giveBack();
     }
   }
 
@@ -238,9 +305,36 @@ export default function AssistantPanel({
   useEffect(() => {
     if (!ask || asked.current === ask.nonce) return;
     asked.current = ask.nonce;
-    void send(ask.text, true, ask.screen);
+    void send(ask.text, { fresh: true, about: ask.screen });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ask]);
+
+  // A file from Ask AI on an attachment waits in the box for the question.
+  const attached = useRef<number | null>(null);
+  useEffect(() => {
+    if (!attach || attached.current === attach.nonce) return;
+    attached.current = attach.nonce;
+    attachFiles([attach.file]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [attach]);
+
+  // Files dropped on the panel. The listener is set up once; it calls the latest `attachFiles`.
+  const drop = useRef(attachFiles);
+  drop.current = attachFiles;
+  useEffect(() => {
+    if (!open) return;
+    const stop = onFileDrag((e) => {
+      const over = e.type !== "leave" && overAssistant(e.at);
+      setDropping(e.type === "over" && over);
+      if (e.type === "drop" && over)
+        describeFiles(e.paths).then((found) => drop.current(found.map((f) => ({ kind: "file", ...f }))), onError);
+    });
+    return () => {
+      stop();
+      setDropping(false);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
   useEffect(() => {
     if (open) inputRef.current?.focus();
@@ -305,12 +399,25 @@ export default function AssistantPanel({
           <div className="flex flex-col gap-6">
             {chat.entries.map((e, i) =>
               e.role === "user" ? (
-                <p
-                  key={i}
-                  className="ml-12 self-end whitespace-pre-wrap break-words rounded-[20px] bg-secondary/10 px-3.5 py-[7px] text-sm"
-                >
-                  {e.text}
-                </p>
+                <div key={i} className="flex max-w-[calc(100%-48px)] flex-col items-end gap-1.5 self-end">
+                  {!!e.files?.length && (
+                    <ul aria-label="Files you attached" className="flex max-w-full flex-wrap justify-end gap-1.5">
+                      {e.files.map(({ number, name, mime, email, index }) => (
+                        <FileChip
+                          key={number}
+                          name={name}
+                          mime={mime}
+                          onOpen={email !== undefined && index !== undefined ? () => onOpenFile(email, index) : undefined}
+                        />
+                      ))}
+                    </ul>
+                  )}
+                  {e.text && (
+                    <p className="max-w-full whitespace-pre-wrap break-words rounded-[20px] bg-secondary/10 px-3.5 py-[7px] text-sm">
+                      {e.text}
+                    </p>
+                  )}
+                </div>
               ) : (
                 <AnswerView
                   key={i}
@@ -335,18 +442,33 @@ export default function AssistantPanel({
         className="relative m-3 mt-1"
         onSubmit={(e) => {
           e.preventDefault();
-          void send(input);
+          submit();
         }}
       >
         <InputBox
           ref={inputRef}
           value={input}
+          files={files}
           working={working}
           onChange={setInput}
-          onSubmit={() => void send(input)}
+          onRemove={(file) => {
+            setFiles((now) => now.filter((f) => f !== file));
+            inputRef.current?.focus();
+          }}
+          onPaste={(pasted) => void paste(pasted)}
+          onSubmit={submit}
           onStop={() => void stop()}
+          attach={<AttachButton emails={withFiles} onAttach={attachFiles} onPick={() => void attachFromComputer()} />}
         />
       </form>
+      {dropping && (
+        <div className="pointer-events-none absolute inset-0 z-10 grid place-items-center rounded-[inherit] border-2 border-dashed border-secondary bg-secondary/10">
+          <div className="flex flex-col items-center gap-2 rounded-2xl bg-base-100/90 px-6 py-4 text-secondary shadow-popup">
+            <Paperclip size={26} className="rotate-45" />
+            <span className="text-sm font-semibold">Drop files to ask about them</span>
+          </div>
+        </div>
+      )}
     </aside>
   );
 }
@@ -411,26 +533,164 @@ function Greeting({ name, suggestions, onAsk }: { name: string; suggestions: str
   );
 }
 
+/** A file off the clipboard, which the app gets whole: the page has no path for it. */
+function fromClipboard(file: File): Promise<Attach> {
+  const name = pastedName(file.name, file.type);
+  // The box turns it down by its size, so there's no need to read it.
+  if (file.size > MAX_BYTES) return Promise.resolve({ kind: "pasted", name, size: file.size, data: "" });
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const url = String(reader.result);
+      resolve({ kind: "pasted", name, size: file.size, data: url.slice(url.indexOf(",") + 1) });
+    };
+    reader.onerror = () => reject(`Couldn't paste ${name}.`);
+    reader.readAsDataURL(file);
+  });
+}
+
 /**
- * The question box: two lines, growing to five; Enter sends, Shift+Enter starts a line. Its
+ * The chat box's paperclip: a menu of the open conversation's attachments and the computer's
+ * files or, with no attachments there, the file picker at once.
+ */
+function AttachButton({
+  emails,
+  onAttach,
+  onPick,
+}: {
+  emails: number[];
+  onAttach: (files: Attach[]) => void;
+  onPick: () => void;
+}) {
+  return (
+    <Dropdown
+      direction="up"
+      width="w-72"
+      trigger={({ open, toggle }) => (
+        <button
+          type="button"
+          aria-label="Attach files"
+          aria-expanded={emails.length ? open : undefined}
+          data-tip={open ? undefined : "Attach files"}
+          onClick={emails.length ? toggle : onPick}
+          className={`grid size-6 place-items-center rounded-md hover:bg-base-content/10 hover:text-base-content ${
+            open ? "bg-base-content/10 text-base-content" : "text-text-2"
+          }`}
+        >
+          <Paperclip size={15} className="rotate-45" />
+        </button>
+      )}
+    >
+      <EmailFiles emails={emails} onAttach={onAttach} />
+      <li role="none">
+        <button role="menuitem" type="button" className="flex items-center gap-2 rounded-md" onClick={onPick}>
+          <span className="grid size-6 shrink-0 place-items-center">
+            <Paperclip size={14} className="rotate-45" />
+          </span>
+          From your computer…
+        </button>
+      </li>
+    </Dropdown>
+  );
+}
+
+/** The menu's attachments of `emails`, the ones the assistant can read. */
+function EmailFiles({ emails, onAttach }: { emails: number[]; onAttach: (files: Attach[]) => void }) {
+  const [files, setFiles] = useState<Attach[] | null>(null);
+  useEffect(() => {
+    let live = true;
+    const of = (email: number) =>
+      loadContent(email).then(
+        (content) => content.attachments.map((a, index): Attach => ({ kind: "email", email, index, name: a.name, size: a.size })),
+        () => [],
+      );
+    void Promise.all(emails.map(of)).then((found) => {
+      if (live) setFiles(found.flat().filter((f) => readable(f.name)));
+    });
+    return () => {
+      live = false;
+    };
+    // The menu lists what was there as it opened.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  if (!files) {
+    return (
+      <li className="grid h-8 place-items-center text-text-2">
+        <LoaderCircle size={14} className="animate-spin" />
+      </li>
+    );
+  }
+  if (!files.length) return null;
+  return (
+    <>
+      <li className="menu-title px-3 py-1 text-[11px]">In this conversation</li>
+      <li role="none" className="max-h-60 w-full flex-nowrap overflow-y-auto">
+        <ul role="none" className="m-0 w-full p-0 before:hidden">
+          {files.map((f, i) => {
+            const kind = fileKind(f.name);
+            return (
+              <li key={i} role="none" className="w-full">
+                <button
+                  role="menuitem"
+                  type="button"
+                  className="flex w-full min-w-0 items-center gap-2 rounded-md"
+                  onClick={() => onAttach([f])}
+                >
+                  <span className={`grid size-6 shrink-0 place-items-center rounded-md ${kind.tint}`}>
+                    <kind.Icon size={14} />
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-left">{f.name}</span>
+                  {f.size > 0 && <span className="shrink-0 text-xs text-text-2">{formatBytes(f.size)}</span>}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      </li>
+      {files.length > 1 && (
+        <li role="none">
+          <button role="menuitem" type="button" className="rounded-md" onClick={() => onAttach(files)}>
+            Attach all {files.length}
+          </button>
+        </li>
+      )}
+      <li role="none" className="my-1 h-px bg-hairline" />
+    </>
+  );
+}
+
+/**
+ * The question box: the files to send, then two lines, growing to five; Enter sends,
+ * Shift+Enter starts a line. A pasted picture or file is attached. Its
  * border lights up while it has focus. It doesn't shrink on blur, so the chat above stays put
  * while its buttons are clicked.
  */
 function InputBox({
   ref,
   value,
+  files,
   working,
   onChange,
+  onRemove,
+  onPaste,
   onSubmit,
   onStop,
+  attach,
 }: {
   ref: React.Ref<HTMLTextAreaElement>;
   value: string;
+  files: Attach[];
   working: boolean;
   onChange: (v: string) => void;
+  onRemove: (file: Attach) => void;
+  onPaste: (files: File[]) => void;
   onSubmit: () => void;
   onStop: () => void;
+  /** The attach button. */
+  attach: ReactNode;
 }) {
+  const ready = value.trim() !== "" || files.length > 0;
   const [focused, setFocused] = useState(false);
   const own = useRef<HTMLTextAreaElement | null>(null);
   useLayoutEffect(() => {
@@ -443,6 +703,13 @@ function InputBox({
   return (
     <div className={`rounded-2xl p-px ${focused ? "bg-ai-gradient shadow-popup" : "bg-base-content/15"}`}>
       <div className="relative rounded-[15px] bg-base-100 px-3 pb-10 pt-3">
+        {files.length > 0 && (
+          <ul aria-label="Files to send" className="-mx-1 mb-2 flex max-h-[122px] flex-wrap gap-1.5 overflow-y-auto">
+            {files.map((f, i) => (
+              <AttachmentChip key={i} name={f.name} size={f.size} onRemove={() => onRemove(f)} />
+            ))}
+          </ul>
+        )}
         <textarea
           ref={(el) => {
             own.current = el;
@@ -453,11 +720,20 @@ function InputBox({
           value={value}
           spellCheck
           aria-label="Ask me anything"
-          placeholder="Ask me anything..."
+          placeholder={
+            files.length ? `Ask about ${files.length > 1 ? "them" : "it"}, or press Enter for a summary` : "Ask me anything..."
+          }
           className="block w-full resize-none bg-transparent text-sm leading-5 outline-none placeholder:text-text-2"
           onFocus={() => setFocused(true)}
           onBlur={() => setFocused(false)}
           onChange={(e) => onChange(e.target.value)}
+          onPaste={(e) => {
+            // Copied text, such as cells of a spreadsheet, can come with a picture of it: that's pasted as text.
+            const pasted = [...e.clipboardData.files];
+            if (!pasted.length || e.clipboardData.getData("text/plain")) return;
+            e.preventDefault();
+            onPaste(pasted);
+          }}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
@@ -465,11 +741,12 @@ function InputBox({
             }
           }}
         />
+        <div className="absolute bottom-2 left-2">{attach}</div>
         <button
           type={working ? "button" : "submit"}
           aria-label={working ? "Stop" : "Send"}
           data-tip={working ? "Stop" : undefined}
-          disabled={!working && !value.trim()}
+          disabled={!working && !ready}
           onClick={(e) => {
             if (working) {
               e.preventDefault();
@@ -477,7 +754,7 @@ function InputBox({
             }
           }}
           className={`absolute bottom-2 right-2 grid size-6 place-items-center rounded-full text-white transition-colors ${
-            working || value.trim() ? "bg-ai-gradient hover:brightness-90" : "bg-base-content/25"
+            working || ready ? "bg-ai-gradient hover:brightness-90" : "bg-base-content/25"
           }`}
         >
           {working ? <Square size={10} fill="currentColor" /> : <ArrowUp size={15} strokeWidth={2.5} />}
@@ -721,39 +998,62 @@ function Progress({ label }: { label: string }) {
   );
 }
 
+/** A file in the chat: a button that opens it or, without `onOpen`, just its name. */
+function FileChip({ name, mime, tip = "Open", onOpen }: { name: string; mime: string; tip?: string; onOpen?: () => Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  const kind = fileKind(name, mime);
+  const look = "flex h-8 max-w-full items-center gap-1.5 rounded-lg border border-hairline bg-base-100 pl-1 pr-2.5 text-xs font-medium";
+  const inside = (
+    <>
+      <span className={`grid size-6 shrink-0 place-items-center rounded-md ${kind.tint}`}>
+        {busy ? <LoaderCircle size={14} className="animate-spin" /> : <kind.Icon size={14} />}
+      </span>
+      <span className="truncate">{name}</span>
+    </>
+  );
+  return (
+    <li className="min-w-0 max-w-full">
+      {onOpen ? (
+        <button
+          type="button"
+          data-tip={tip}
+          data-tip-detail={name}
+          disabled={busy}
+          className={`${look} hover:border-secondary/40 hover:bg-base-200`}
+          onClick={() => {
+            setBusy(true);
+            void onOpen().finally(() => setBusy(false));
+          }}
+        >
+          {inside}
+        </button>
+      ) : (
+        <span className={look} data-tip={name}>
+          {inside}
+        </span>
+      )}
+    </li>
+  );
+}
+
 /** Files shown before "Show all". */
 const FILES_SHOWN = 4;
 
 /** The files an answer is based on, each a button that opens it. */
 function Files({ files, onOpen }: { files: FileRef[]; onOpen: (file: FileRef) => Promise<void> }) {
   const [all, setAll] = useState(false);
-  const [busy, setBusy] = useState<FileRef | null>(null);
   const shown = all ? files : files.slice(0, FILES_SHOWN);
   return (
     <ul aria-label="Files it read" className="flex flex-wrap gap-1.5">
-      {shown.map((f) => {
-        const kind = fileKind(f.name, f.mime);
-        return (
-          <li key={`${f.email}-${f.index ?? f.name}`} className="min-w-0 max-w-full">
-            <button
-              type="button"
-              data-tip={f.index === undefined ? "Open the email" : "Open"}
-              data-tip-detail={f.name}
-              disabled={busy === f}
-              className="flex h-8 max-w-full items-center gap-1.5 rounded-lg border border-hairline bg-base-100 pl-1 pr-2.5 text-xs font-medium hover:border-secondary/40 hover:bg-base-200"
-              onClick={() => {
-                setBusy(f);
-                void onOpen(f).finally(() => setBusy(null));
-              }}
-            >
-              <span className={`grid size-6 shrink-0 place-items-center rounded-md ${kind.tint}`}>
-                {busy === f ? <LoaderCircle size={14} className="animate-spin" /> : <kind.Icon size={14} />}
-              </span>
-              <span className="truncate">{f.name}</span>
-            </button>
-          </li>
-        );
-      })}
+      {shown.map((f) => (
+        <FileChip
+          key={`${f.email}-${f.index ?? f.name}`}
+          name={f.name}
+          mime={f.mime}
+          tip={f.index === undefined ? "Open the email" : "Open"}
+          onOpen={() => onOpen(f)}
+        />
+      ))}
       {files.length > shown.length && (
         <li>
           <button

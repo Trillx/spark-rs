@@ -2,7 +2,8 @@
 //! with tool results and thinking blocks, so a chat can go on where it left
 //! off) and what the chat shows (the entries). The pictures and PDFs the
 //! model was shown are files of their own beside it, since the chat's is
-//! written again with every step.
+//! written again with every step, and so are copies of the ones the user
+//! attached.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -10,6 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use spark_ai::{FilePart, Part, Role, Tool, Turn};
 
+use super::attached::ChatFile;
 use super::tools::{Card, CardState, EmailRef, FileRef};
 
 /// Older chats beyond this many are deleted.
@@ -33,6 +35,9 @@ pub struct Session {
     /// How many files it was given, for the next one's key.
     #[serde(default)]
     pub files: u32,
+    /// The files the user attached, over the whole chat.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attached: Vec<ChatFile>,
     pub turns: Vec<Turn>,
     pub entries: Vec<Entry>,
 }
@@ -46,16 +51,23 @@ pub fn tools_mark(tools: &[Tool]) -> u64 {
     hasher.finish()
 }
 
-/// What a tool's result says in place of a file that's gone.
+/// What the model is told in place of a file that's gone.
 const FILE_GONE: &str =
-    "\n\n[This file isn't in the chat anymore. Call read_attachment again to see it.]";
+    "[This file isn't in the chat anymore. Call read_attachment again to see it.]";
 
 /// A line of the chat as the panel shows it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "role", rename_all = "camelCase")]
 pub enum Entry {
-    User { text: String },
-    Assistant { answer: Answer },
+    User {
+        /// Empty when they sent only files.
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<ChatFile>,
+    },
+    Assistant {
+        answer: Answer,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -189,22 +201,29 @@ pub struct SessionInfo {
 
 impl Session {
     pub fn new(id: String, system: String, question: &str, now: i64) -> Self {
-        let line = question.split_whitespace().collect::<Vec<_>>().join(" ");
-        let title = match line.char_indices().nth(TITLE_CHARS) {
-            Some((cut, _)) => format!("{}…", line[..cut].trim_end()),
-            None => line,
-        };
-        Self {
+        let mut session = Self {
             id,
-            title,
+            title: String::new(),
             created: now,
             updated: now,
             system,
             tools: 0,
             files: 0,
+            attached: Vec::new(),
             turns: Vec::new(),
             entries: Vec::new(),
-        }
+        };
+        session.set_title(question);
+        session
+    }
+
+    /// Names the chat after `text`, on one line and cut to length.
+    pub fn set_title(&mut self, text: &str) {
+        let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        self.title = match line.char_indices().nth(TITLE_CHARS) {
+            Some((cut, _)) => format!("{}…", line[..cut].trim_end()),
+            None => line,
+        };
     }
 
     /// Gets a saved chat ready to go on with `tools`. The model's earlier
@@ -315,23 +334,31 @@ pub fn forget_thinking(turns: &mut Vec<Turn>) {
     turns.retain(|t| !t.parts.is_empty());
 }
 
-/// Takes the files out of `turns` where `gone` says so; `gone` can add to
-/// the result they came with. Returns whether there were any.
+/// Takes the files out of `turns` where `gone` says so, with its note for
+/// the model in their place. Returns whether there were any.
 pub fn drop_files(
     turns: &mut [Turn],
     mut gone: impl FnMut(&mut FilePart) -> Option<String>,
 ) -> bool {
     let mut any = false;
     for part in turns.iter_mut().flat_map(|t| &mut t.parts) {
-        if let Part::ToolResult { content, files, .. } = part {
-            files.retain_mut(|file| match gone(file) {
+        match part {
+            Part::ToolResult { content, files, .. } => files.retain_mut(|file| match gone(file) {
                 Some(note) => {
                     any = true;
+                    content.push_str("\n\n");
                     content.push_str(&note);
                     false
                 }
                 None => true,
-            });
+            }),
+            Part::File { file } => {
+                if let Some(note) = gone(file) {
+                    any = true;
+                    *part = Part::text(note);
+                }
+            }
+            _ => {}
         }
     }
     any
@@ -405,6 +432,24 @@ impl Sessions {
         }
         let json = serde_json::to_vec(session).map_err(|e| e.to_string())?;
         write(&path, &json).map_err(failed)
+    }
+
+    /// Where chat `id` has its copy of the file attached as `number`.
+    fn copy(&self, id: &str, number: usize) -> Result<PathBuf, String> {
+        Ok(self.files(id)?.join(format!("u{number}")))
+    }
+
+    /// Keeps a copy of a file attached to chat `id`.
+    pub fn keep(&self, id: &str, number: usize, bytes: &[u8]) -> Result<(), String> {
+        let path = self.copy(id, number)?;
+        std::fs::create_dir_all(self.files(id)?)
+            .and_then(|()| write(&path, bytes))
+            .map_err(|e| format!("The file couldn't be added to the chat: {e}"))
+    }
+
+    pub fn kept(&self, id: &str, number: usize) -> Result<Vec<u8>, String> {
+        std::fs::read(self.copy(id, number)?)
+            .map_err(|_| "The chat doesn't have this file anymore.".into())
     }
 
     pub fn delete(&self, id: &str) -> Result<(), String> {
@@ -508,6 +553,7 @@ mod tests {
         });
         s.entries.push(Entry::User {
             text: "Archive the newsletters".into(),
+            files: Vec::new(),
         });
         s.answer().push_card(Card::Action {
             id: "t1".into(),
@@ -716,5 +762,50 @@ mod tests {
         let mut chat: Session = serde_json::from_value(value).unwrap();
         chat.resume(new);
         assert!(!thinks(&chat));
+    }
+
+    #[test]
+    fn what_the_user_attached_is_kept_beside_the_chat() {
+        let sessions = Sessions::new(dir("attached"));
+        let mut s = Session::new("s1".into(), String::new(), "What's this?", 1);
+        s.turns.push(Turn {
+            role: Role::User,
+            parts: vec![
+                Part::File {
+                    file: FilePart {
+                        name: "photo.png".into(),
+                        mime: "image/png".into(),
+                        key: "f1".into(),
+                        data: "QUJD".into(),
+                    },
+                },
+                Part::text("What's this?"),
+            ],
+        });
+        // Before the chat itself is saved.
+        sessions.keep("s1", 1, b"ABC").unwrap();
+        sessions.save(&s).unwrap();
+        assert_eq!(sessions.kept("s1", 1).unwrap(), b"ABC");
+        assert!(sessions.kept("s1", 2).is_err());
+        assert_eq!(sessions.load_whole("s1").unwrap().files_size(), 4);
+
+        std::fs::remove_file(sessions.dir.join("s1.files/f1")).unwrap();
+        let without = sessions.load_whole("s1").unwrap();
+        assert_eq!(without.turns[0].parts[0], Part::text(FILE_GONE));
+        sessions.delete("s1").unwrap();
+        assert!(sessions.kept("s1", 1).is_err());
+    }
+
+    #[test]
+    fn chats_from_before_files_could_be_attached_open() {
+        let entry: Entry = serde_json::from_value(json!({ "role": "user", "text": "Hi" })).unwrap();
+        let files = Vec::new();
+        assert_eq!(
+            entry,
+            Entry::User {
+                text: "Hi".into(),
+                files
+            }
+        );
     }
 }

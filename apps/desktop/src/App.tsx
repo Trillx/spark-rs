@@ -179,6 +179,7 @@ import AssistantPanel, {
   AssistantPill,
   assistantSuggestions,
   type Ask,
+  type AttachAsk,
 } from "./components/AssistantPanel";
 import type { DraftCard, EmailRef } from "./assistant";
 import { AccountsContext, isDemoMode, isFromYou } from "./lib/accounts";
@@ -583,6 +584,8 @@ export default function App() {
   /** The AI Assistant's panel at the right, and a question for it from the pill. */
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [assistantAsk, setAssistantAsk] = useState<Ask | null>(null);
+  /** An attachment for its chat box, from Ask AI on the email's tile. */
+  const [assistantAttach, setAssistantAttach] = useState<AttachAsk | null>(null);
   /** `draftKey` of the composer's draft as it is in Drafts (opened or saved), if it is. */
   const [draftSaved, setDraftSaved] = useState<string | null>(null);
   /** The saved draft each composer session (by `composerKey`) saved to. */
@@ -4389,6 +4392,13 @@ export default function App() {
     replyWithAi,
     // A conversation's own window has no assistant.
     askAssistant: THREAD_WINDOW === null ? (m, question) => openAssistant(question, m) : undefined,
+    attachToAssistant:
+      THREAD_WINDOW === null
+        ? (m, index, { name, size }) => {
+            setAssistantOpen(true);
+            setAssistantAttach({ file: { kind: "email", email: m.id, index, name, size }, nonce: Date.now() });
+          }
+        : undefined,
     replyAll: (m) => void replyAll(m),
     forward: (m) => void forward(m),
     openAttachment: (m, index) => openFile(m.id, index),
@@ -4808,13 +4818,16 @@ export default function App() {
           <AssistantPanel
             open={assistantOpen}
             ask={assistantAsk}
+            attach={assistantAttach}
             screen={{ openEmail: openMessage?.id }}
+            withFiles={conversation.filter((m) => m.attachment).map((m) => m.id)}
             name={(accounts.find((a) => !a.demo)?.name ?? accounts[0]?.name ?? "").split(/\s+/)[0]}
             suggestions={assistantSuggestions(openMessage)}
             onClose={() => setAssistantOpen(false)}
             onOpenEmail={openAssistantEmail}
             onOpenFile={openFile}
             onOpenDraft={openAssistantDraft}
+            onError={fileError}
             onOpenSettings={() => openSettings("ai")}
             onCopied={() => showToast("Copied", undefined, ICONS.copy)}
           />

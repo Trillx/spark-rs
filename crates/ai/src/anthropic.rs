@@ -150,6 +150,7 @@ fn turn(turn: &Turn) -> Value {
             // The API rejects empty text blocks.
             Part::Text { text } if text.is_empty() => None,
             Part::Text { text } => Some(json!({ "type": "text", "text": text })),
+            Part::File { file } => Some(file_block(file)),
             Part::ToolCall { id, name, input } => Some(json!({
                 "type": "tool_use",
                 "id": id,
@@ -182,15 +183,18 @@ fn tool_content(content: &str, files: &[FilePart]) -> Value {
         return json!(content);
     }
     let text = (!content.is_empty()).then(|| json!({ "type": "text", "text": content }));
-    let files = files.iter().map(|f| {
-        let source = json!({ "type": "base64", "media_type": f.mime, "data": &*f.data });
-        if f.is_pdf() {
-            json!({ "type": "document", "title": f.name, "source": source })
-        } else {
-            json!({ "type": "image", "source": source })
-        }
-    });
-    text.into_iter().chain(files).collect()
+    text.into_iter()
+        .chain(files.iter().map(file_block))
+        .collect()
+}
+
+fn file_block(file: &FilePart) -> Value {
+    let source = json!({ "type": "base64", "media_type": file.mime, "data": &*file.data });
+    if file.is_pdf() {
+        json!({ "type": "document", "title": file.name, "source": source })
+    } else {
+        json!({ "type": "image", "source": source })
+    }
 }
 
 #[derive(Debug, Default)]
@@ -589,6 +593,33 @@ mod tests {
         assert!(proxy.get("cache_control").is_none());
         let without = conversation_body(&config, &conversation(), true, true);
         assert!(without.get("cache_control").is_none());
+    }
+
+    #[test]
+    fn the_users_files_go_where_they_are_in_the_message() {
+        let turn = turn(&Turn {
+            role: Role::User,
+            parts: vec![
+                Part::text("File 1:"),
+                Part::File {
+                    file: FilePart {
+                        name: "a.png".into(),
+                        mime: "image/png".into(),
+                        key: "f1".into(),
+                        data: "UE5H".into(),
+                    },
+                },
+                Part::text("What's this?"),
+            ],
+        });
+        assert_eq!(
+            turn["content"],
+            json!([
+                { "type": "text", "text": "File 1:" },
+                { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "UE5H" } },
+                { "type": "text", "text": "What's this?" },
+            ])
+        );
     }
 
     fn decode_turn(stream: &str) -> (String, Reply) {

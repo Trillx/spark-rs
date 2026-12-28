@@ -44,7 +44,7 @@ import {
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { QUICK_REPLIES, SUMMARY_STYLES, type QuickReply, type SummaryStyle } from "../ai";
 import { senderStatus } from "../api";
-import type { AccountView, AutoLabel, Category, Message, MessageContent, SenderStatus } from "../types";
+import type { AccountView, Attachment, AutoLabel, Category, Message, MessageContent, SenderStatus } from "../types";
 
 const CATEGORIES: { key: Category; label: string }[] = [
   { key: "people", label: "People" },
@@ -56,7 +56,6 @@ import { conversationLabel } from "../lib/autoLabels";
 import { readingStart } from "../lib/conversation";
 import { decidableDomain, domainOf } from "../lib/gatekeeper";
 import { shownFromCache, useInlineImages, useMessageContent, type ContentState } from "../lib/content";
-import { fileQuestion } from "../lib/readable";
 import { allowRemoteImages, useRemoteImagesAllowed } from "../lib/remoteImages";
 import { canUnsubscribe } from "../lib/unsubscribe";
 import {
@@ -148,6 +147,8 @@ export interface ThreadActions {
   replyWithAi: (m: Message, instructions: string) => void;
   /** Opens the AI Assistant asking `question` about `m`; absent where there's no assistant (a conversation's own window). */
   askAssistant?: (m: Message, question: string) => void;
+  /** Puts an attachment of `m` in the assistant's chat box, to ask about; absent like `askAssistant`. */
+  attachToAssistant?: (m: Message, index: number, file: Attachment) => void;
   replyAll: (m: Message) => void;
   forward: (m: Message) => void;
   /** The Gatekeeper's decisions about `m`'s sender, or everyone at its domain, for every account. */
@@ -1434,7 +1435,7 @@ function CardContent({
             onOpen={(i) => actions.openAttachment(m, i)}
             onSave={(i) => actions.saveAttachment(m, i)}
             onSaveAll={() => actions.saveAllAttachments(m)}
-            onAsk={actions.askAssistant && ((i) => actions.askAssistant?.(m, fileQuestion(content.attachments[i].name)))}
+            onAsk={actions.attachToAssistant && ((i) => actions.attachToAssistant?.(m, i, content.attachments[i]))}
           />
         )}
       </div>

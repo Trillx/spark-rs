@@ -20,7 +20,7 @@ import {
 import { useState } from "react";
 import type { Attachment } from "../types";
 import { formatBytes, plural } from "../lib/format";
-import { readable } from "../lib/readable";
+import { readable } from "../lib/attach";
 
 interface FileKind {
   /** Short type label, e.g. "PDF". */

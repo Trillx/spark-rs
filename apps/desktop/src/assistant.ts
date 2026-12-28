@@ -1,6 +1,6 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 
-// Mirrors src-tauri/src/ai/assistant.rs and its tools.rs and sessions.rs.
+// Mirrors src-tauri/src/ai/assistant.rs and its tools.rs, sessions.rs and attached.rs.
 
 /** An email the assistant looked at, for the citations in its answers. */
 export interface EmailRef {
@@ -76,7 +76,29 @@ export interface Answer {
   message?: string;
 }
 
-export type Entry = { role: "user"; text: string } | { role: "assistant"; answer: Answer };
+/** A file the user attached to a question. */
+export interface ChatFile {
+  /** From 1, through the chat. */
+  number: number;
+  name: string;
+  mime: string;
+  size: number;
+  /** The email it's attached to and which attachment it is; absent for one from the computer. */
+  email?: number;
+  index?: number;
+}
+
+/** A file in the chat box, to go with the next question. */
+export type Attach =
+  | { kind: "file"; path: string; name: string; size: number }
+  /** Off the clipboard, in base64. */
+  | { kind: "pasted"; name: string; size: number; data: string }
+  /** Attachment `index` of an email. */
+  | { kind: "email"; email: number; index: number; name: string; size: number };
+
+export type Entry =
+  /** `text` is empty when only files were sent. */
+  { role: "user"; text: string; files?: ChatFile[] } | { role: "assistant"; answer: Answer };
 
 export interface SessionInfo {
   id: string;
@@ -148,22 +170,35 @@ export function reduceAnswer(answer: Answer, event: AssistantEvent): Answer {
   }
 }
 
+/** The files of a question as the chat shows them. */
+export function asSent(files: Attach[]): ChatFile[] {
+  return files.map((f, i) => ({
+    number: i + 1,
+    name: f.name,
+    mime: "",
+    size: f.size,
+    ...(f.kind === "email" && { email: f.email, index: f.index }),
+  }));
+}
+
 /**
- * Asks in chat `session` (null for a new one). Resolves with the chat's id once it has started,
- * or null when nothing was saved (no provider set up); events arrive on `onEvent`.
+ * Asks in chat `session` (null for a new one), about `text`, `files` or both. Resolves with the
+ * chat's id once it has started, or null when nothing was saved (no provider set up); events
+ * arrive on `onEvent`.
  */
 export function assistantSend(
   session: string | null,
   text: string,
+  files: Attach[],
   screen: Screen,
   onEvent: (event: AssistantEvent) => void,
 ): Promise<string | null> {
   if (isTauri()) {
     const events = new Channel<AssistantEvent>();
     events.onmessage = onEvent;
-    return invoke("assistant_send", { session, text, screen, onEvent: events });
+    return invoke("assistant_send", { session, text, files, screen, onEvent: events });
   }
-  return Promise.resolve(preview.send(session, text, onEvent));
+  return Promise.resolve(preview.send(session, text, files, onEvent));
 }
 
 /** Stops the answer being written; resolves with it as it stands. */
@@ -223,11 +258,11 @@ const preview = {
   timers: new Map<string, number>(),
   waiting: new Map<string, (approve: boolean) => void>(),
 
-  send(session: string | null, text: string, onEvent: (event: AssistantEvent) => void): string {
+  send(session: string | null, text: string, files: Attach[], onEvent: (event: AssistantEvent) => void): string {
     const id = session ?? `p${Date.now()}`;
-    const s = this.sessions.get(id) ?? { id, title: text.trim().slice(0, 80), updated: 0, entries: [] };
+    const s = this.sessions.get(id) ?? { id, title: (text.trim() || files.map((f) => f.name).join(", ")).slice(0, 80), updated: 0, entries: [] };
     s.updated = Date.now();
-    s.entries.push({ role: "user", text: text.trim() });
+    s.entries.push({ role: "user", text: text.trim(), files: asSent(files) });
     this.sessions.delete(id);
     this.sessions.set(id, s);
     let answer = emptyAnswer();
@@ -244,6 +279,7 @@ const preview = {
     const card = previewCard(text);
     const file = /attach|\.\w{3,4}"/i.test(text) ? PREVIEW_FILE : null;
     const steps: (() => boolean)[] = [
+      ...files.map((f) => () => (emit({ event: "step", data: { label: `Reading ${f.name}` } }), true)),
       () => (emit({ event: "step", data: { label: "Checking your emails" } }), true),
       () => (emit({ event: "emails", data: { emails: [PREVIEW_EMAIL] } }), true),
       ...(file

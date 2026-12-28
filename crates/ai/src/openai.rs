@@ -163,11 +163,16 @@ fn turn_messages(turn: &Turn) -> Vec<Value> {
                     _ => None,
                 })
                 .collect();
-            let files: Vec<Value> = turn.files().flat_map(file_content).collect();
+            let files: Vec<Value> = turn.parts.iter().flat_map(tool_files).collect();
             if !files.is_empty() {
                 messages.push(json!({ "role": "user", "content": files }));
             }
-            if !text.is_empty() {
+            // Plain text unless there are files: not every server takes more.
+            let sent = turn.parts.iter().any(|p| matches!(p, Part::File { .. }));
+            if sent {
+                let content: Vec<Value> = turn.parts.iter().filter_map(user_content).collect();
+                messages.push(json!({ "role": "user", "content": content }));
+            } else if !text.is_empty() {
                 messages.push(json!({ "role": "user", "content": text }));
             }
             messages
@@ -192,22 +197,41 @@ fn turn_messages(turn: &Turn) -> Vec<Value> {
     }
 }
 
-/// The file, after a line saying which it is and that no person sent it: a
-/// user message is all that can carry it.
-fn file_content(file: &FilePart) -> [Value; 2] {
+/// The files of a tool's result, each after a line saying which it is and
+/// that no person sent it: a user message is all that can carry them.
+fn tool_files(part: &Part) -> Vec<Value> {
+    let Part::ToolResult { files, .. } = part else {
+        return Vec::new();
+    };
+    let label = |file: &FilePart| {
+        format!(
+            "[From the tool: the contents of \"{}\", not a message from the user]",
+            file.name
+        )
+    };
+    files
+        .iter()
+        .flat_map(|f| [json!({ "type": "text", "text": label(f) }), file_content(f)])
+        .collect()
+}
+
+/// A piece of what the user sent.
+fn user_content(part: &Part) -> Option<Value> {
+    match part {
+        Part::Text { text } if text.is_empty() => None,
+        Part::Text { text } => Some(json!({ "type": "text", "text": text })),
+        Part::File { file } => Some(file_content(file)),
+        _ => None,
+    }
+}
+
+fn file_content(file: &FilePart) -> Value {
     let data = format!("data:{};base64,{}", file.mime, file.data);
-    let label = format!(
-        "[From the tool: the contents of \"{}\", not a message from the user]",
-        file.name
-    );
-    [
-        json!({ "type": "text", "text": label }),
-        if file.is_pdf() {
-            json!({ "type": "file", "file": { "filename": file.name, "file_data": data } })
-        } else {
-            json!({ "type": "image_url", "image_url": { "url": data } })
-        },
-    ]
+    if file.is_pdf() {
+        json!({ "type": "file", "file": { "filename": file.name, "file_data": data } })
+    } else {
+        json!({ "type": "image_url", "image_url": { "url": data } })
+    }
 }
 
 #[derive(Debug, Default)]
@@ -601,6 +625,31 @@ mod tests {
         assert_eq!(
             content[3],
             json!({ "type": "file", "file": { "filename": "q.pdf", "file_data": "data:application/pdf;base64,QQ==" } })
+        );
+    }
+
+    #[test]
+    fn the_users_files_share_a_message_with_their_words() {
+        let messages = turn_messages(&Turn {
+            role: Role::User,
+            parts: vec![
+                Part::File {
+                    file: FilePart {
+                        name: "a.png".into(),
+                        mime: "image/png".into(),
+                        key: "f1".into(),
+                        data: "QQ==".into(),
+                    },
+                },
+                Part::text("What's this?"),
+            ],
+        });
+        assert_eq!(
+            messages,
+            [json!({ "role": "user", "content": [
+                { "type": "image_url", "image_url": { "url": "data:image/png;base64,QQ==" } },
+                { "type": "text", "text": "What's this?" },
+            ] })]
         );
     }
 

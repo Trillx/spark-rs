@@ -481,13 +481,19 @@ When the answer is in a file, it opens the file: pictures and screenshots,
 PDFs, Word, Excel, PowerPoint and OpenDocument files, CSV, text, web pages and
 attached emails, also the pictures in an email's text. Ask "which of these
 invoices are due this week?" and it reads the invoices. The files it read are
-listed under the answer, and clicking one opens it. The Ask AI button on an
-attachment asks about that one. Pictures and PDFs are shown to the model as
+listed under the answer, and clicking one opens it. Pictures and PDFs are shown to the model as
 they are, so scans and handwriting work with a model that sees pictures. PDF
 pages are shown to Anthropic, OpenAI and OpenRouter models; others get a PDF's
 text. It reads files up to 40 MB, long ones in parts, and can't read HEIC
 photos, old Word and PowerPoint files (.doc, .ppt), CAD files, audio or video;
 of a zip it sees the list of files.
+
+You can attach files to a question too. The paperclip in the chat box lists
+the attachments of the open conversation and takes files from your computer.
+You can also drop files on the chat, paste a screenshot into it, or click Ask
+AI on an attachment in an email. Then ask about them, or press Enter with
+nothing typed for a summary. A question takes up to 10 files. The chat keeps
+its own copy of files that aren't from an email.
 
 Ask it to tidy up and it proposes the change on a card: mark emails Done,
 snooze, pin, set aside or delete them, or accept or block senders. Ask it to
@@ -501,8 +507,8 @@ edit and send. The assistant can't send email itself.
 
 Stop ends an answer early. **Start new chat** clears the panel, and **View
 past chats** brings back an earlier chat, which you can continue or delete.
-Chats are saved on your computer, with the pictures and PDFs the assistant
-opened in them; the 50 most recent are kept.
+Chats are saved on your computer, with the files you attached and the pictures
+and PDFs the assistant opened in them; the 50 most recent are kept.
 
 ### Auto-Labels and Auto-Drafts
 
@@ -533,12 +539,13 @@ Your provider gets only what you use AI on, under its terms. A summary sends
 the email's sender, date, subject and text. The composer sends what you ask
 for, the draft or the part you selected, the email you're replying to or
 forwarding, and, when no signature follows, your name for the sign-off.
-The AI Assistant sends your question, the date and time, the subject and
-sender of the email open in the reader, and what its tools find while it
-answers: the sender, subject, date and snippet of emails it searches or lists,
-the full text of emails it reads, the attachments and pictures it opens (a
-document's text, or the picture or PDF itself), and your calendar events for
-the days it checks. The rest of a chat goes too when you continue it.
+The AI Assistant sends your question and the files you attach to it, the date
+and time, the subject and sender of the email open in the reader and the names
+of its attachments, and what its tools find while it answers: the sender,
+subject, date and snippet of emails it searches or lists, the full text of
+emails it reads, the attachments and pictures it opens, and your calendar
+events for the days it checks. A file goes as its text, or as the picture or
+PDF itself. The rest of a chat goes too when you continue it.
 Nothing is sent in the background unless you turn on Inbox Automation: then
 each new Inbox email in those accounts is sent (sender, recipients, date,
 subject and text, a few at a time), and for a draft, the earlier emails of

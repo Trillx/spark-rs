@@ -613,6 +613,11 @@ export function onFileDrag(handler: (e: FileDrag) => void): () => void {
   return () => void stop.then((unlisten) => unlisten());
 }
 
+/** Whether files dragged to `at` are over the AI Assistant's panel, which takes them for its chat. */
+export function overAssistant(at: DragPoint): boolean {
+  return document.elementFromPoint(at.x, at.y)?.closest("[data-assistant]") != null;
+}
+
 /**
  * Opens a conversation in a window of its own, or brings its window forward; with `then`, a
  * summary style, the window summarizes it too.

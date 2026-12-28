@@ -30,6 +30,7 @@ import {
   getPrefs,
   listTemplates,
   onFileDrag,
+  overAssistant,
   pickFiles,
   readImage,
   resolveSignature,
@@ -214,7 +215,9 @@ export default function Composer({
   useEffect(
     () =>
       onFileDrag((e) => {
-        if (e.type === "drop") {
+        // The assistant's panel, beside the composer or over it, takes its own.
+        if (e.type !== "leave" && overAssistant(e.at)) setDropping(false);
+        else if (e.type === "drop") {
           setDropping(false);
           void dropFiles(e.paths, e.at);
         } else {
