@@ -1,6 +1,6 @@
 //! Outgoing mail: the composer's draft and turning it into a MIME message.
 
-use lettre::message::header::{ContentType, HeaderName, HeaderValue};
+use lettre::message::header::{Bcc, ContentType, HeaderName, HeaderValue};
 use lettre::message::{Attachment, Mailbox, Mailboxes, MessageBuilder, MultiPart, SinglePart};
 use serde::{Deserialize, Serialize};
 
@@ -418,6 +418,17 @@ pub fn build_message(
         .bodies(original, None)
         .build(builder, files)
         .map_err(|e| Error::Config(format!("Couldn't build the message: {e}")))
+}
+
+/// `message`, built from `draft`, as the sender keeps it: with the Bcc that
+/// isn't sent.
+pub(crate) fn sent_copy(message: &lettre::Message, draft: &Draft) -> Result<Vec<u8>> {
+    let mut copy = message.clone();
+    let bcc = recipients(&draft.bcc)?;
+    if !bcc.is_empty() {
+        copy.headers_mut().set(Bcc::from(Mailboxes::from_iter(bcc)));
+    }
+    Ok(copy.formatted())
 }
 
 #[cfg(test)]

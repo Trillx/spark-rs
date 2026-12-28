@@ -187,9 +187,13 @@ pub async fn action(env: &Env<'_>, a: &Args<'_>) -> Done {
         "snooze" => {
             let date = a
                 .str("date")
-                .ok_or("Pass date: when they come back, e.g. 2026-04-10T09:00.")?;
-            let until = parse_time(date, false)?;
-            if until <= now_ms() {
+                .ok_or("Pass date: when they come back, e.g. 2026-04-10T09:00, or someday.")?;
+            let until = if date.trim().eq_ignore_ascii_case("someday") {
+                None
+            } else {
+                Some(parse_time(date, false)?)
+            };
+            if until.is_some_and(|t| t <= now_ms()) {
                 return Err(Fail::Error(format!(
                     "{date} has passed; snooze until a time to come."
                 )));
@@ -197,11 +201,11 @@ pub async fn action(env: &Env<'_>, a: &Args<'_>) -> Done {
             (
                 Patch {
                     state: Some(MessageState::Snoozed),
-                    snoozed_until: Some(until),
+                    snoozed_until: until,
                     ..Patch::default()
                 },
                 Reach::Together,
-                format!("snoozed {{}} until {}", when(until)),
+                format!("snoozed {{}} until {}", until.map_or("someday".into(), when)),
             )
         }
         "moveToFolder" | "markAsSpam" => {

@@ -86,6 +86,7 @@ export interface EmailMenuRuns {
   /** The snooze presets, each with its time. */
   snooze: { key: string; label: string; detail: string; run: () => void }[];
   snoozeCustom: () => void;
+  snoozeSomeday: () => void;
   unsnooze: () => void;
   remind?: () => void;
   mute?: () => void;
@@ -272,7 +273,10 @@ function snoozeMenu(s: EmailMenuState, run: EmailMenuRuns): Menu {
   return groups([
     s.snoozed ? [{ id: "unsnooze", label: "Discard Snooze", run: run.unsnooze }] : [],
     run.snooze.map(({ key, label, detail, run }) => ({ id: key, label, detail, run })),
-    [{ id: "custom", label: "Pick a time…", run: run.snoozeCustom }],
+    [
+      { id: "someday", label: "Someday", run: run.snoozeSomeday },
+      { id: "custom", label: "Pick a time…", run: run.snoozeCustom },
+    ],
   ]);
 }
 

@@ -688,13 +688,14 @@ fn apply(message: &mut Message, patch: &Patch, folders: &[FolderView]) -> Result
     }
     if let Some(state) = state {
         message.aside_at = match state {
-            MessageState::Aside => message.aside_at.or_else(|| Some(now_ms())),
+            MessageState::Aside => message
+                .aside_at
+                .or(patch.aside_at)
+                .or_else(|| Some(now_ms())),
             _ => None,
         };
         message.state = state;
-        if state != MessageState::Snoozed {
-            message.snoozed_until = None;
-        }
+        message.snoozed_until = None;
     }
     if let Some(until) = patch.snoozed_until {
         message.snoozed_until = Some(until);
@@ -724,7 +725,8 @@ fn wake_snoozed(messages: &mut [Message], now: i64) {
     for m in messages {
         if m.state == MessageState::Snoozed && m.snoozed_until.is_some_and(|t| t <= now) {
             m.state = MessageState::Inbox;
-            m.returned_at = m.snoozed_until.take();
+            m.snoozed_until = None;
+            m.returned_at = Some(now);
             m.unread = true;
         }
     }

@@ -21,7 +21,7 @@ use crate::{
     category_str, from_json, json, labels, message_in, refused, set_muted_in,
 };
 
-/// Version 33. Safe to run again over itself.
+/// Version 34. Safe to run again over itself.
 pub(crate) const SCHEMA_RULES: &str = "
 -- `rule` is a `RuleDraft` as JSON, but for `enabled`. `since`: mail from
 -- before then isn't sorted unless the user asks (Unix ms); turning a rule

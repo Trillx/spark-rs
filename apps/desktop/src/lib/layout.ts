@@ -286,7 +286,9 @@ const newestInInbox = (a: Message, b: Message) => inboxTime(b) - inboxTime(a);
 /** Where a message sorts in Set Aside: when it was set aside, or if that isn't known, when it arrived. */
 const asideTime = (m: Message) => m.asideAt ?? m.timestamp;
 const lastSetAside = (a: Message, b: Message) => asideTime(b) - asideTime(a) || newestFirst(a, b);
-const soonestBack = (a: Message, b: Message) => (a.snoozedUntil ?? 0) - (b.snoozedUntil ?? 0);
+/** Mail snoozed until someday comes last. */
+const soonestBack = (a: Message, b: Message) =>
+  a.snoozedUntil === b.snoozedUntil ? newestFirst(a, b) : (a.snoozedUntil ?? Infinity) - (b.snoozedUntil ?? Infinity);
 const isLive = (m: Message) => m.state !== "deleted" && m.state !== "blocked";
 
 /**
@@ -304,9 +306,9 @@ export function inboxMessages(
     .filter(
       (m) =>
         // A reminder that came due brings its email to the Inbox, wherever it's kept,
-        // unless it was deleted, blocked or snoozed since.
+        // unless it was deleted or blocked since. Snoozing it ends the reminder: one due on snoozed mail came first.
         (m.state === "inbox" ||
-          (m.reminder !== undefined && m.state !== "deleted" && m.state !== "blocked" && m.state !== "snoozed") ||
+          (m.reminder !== undefined && m.state !== "deleted" && m.state !== "blocked") ||
           (showDone && m.state === "done" && !waiting(m, mode))) &&
         (account === "all" || m.account === account),
     )
@@ -366,12 +368,12 @@ function withPeriods(
   return blocks;
 }
 
-/** Snoozed rows under "Later today", "Tomorrow", … for when they come back. */
+/** Snoozed rows under "Later today", "Tomorrow", … for when they come back, or "Someday". */
 function withReturnPeriods(items: Message[]): ListBlock[] {
   const blocks: ListBlock[] = [];
   let last = "";
   for (const m of items) {
-    const period = futurePeriod(m.snoozedUntil ?? m.timestamp);
+    const period = m.snoozedUntil === undefined ? "Someday" : futurePeriod(m.snoozedUntil);
     if (period !== last) blocks.push({ kind: "period", title: period });
     last = period;
     blocks.push({ kind: "row", message: m });

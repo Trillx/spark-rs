@@ -52,6 +52,8 @@ pub struct Snapshot {
     pinned: bool,
     priority: bool,
     folder: Option<i64>,
+    #[serde(default)]
+    aside_at: Option<i64>,
 }
 
 impl Snapshot {
@@ -63,6 +65,7 @@ impl Snapshot {
             pinned: m.pinned,
             priority: m.priority,
             folder: m.folder,
+            aside_at: m.aside_at,
         }
     }
 
@@ -77,6 +80,7 @@ impl Snapshot {
             pinned: Some(self.pinned),
             priority: Some(self.priority),
             returned_at: None,
+            aside_at: self.aside_at,
         }
     }
 }

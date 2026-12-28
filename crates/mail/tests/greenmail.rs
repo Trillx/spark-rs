@@ -1,5 +1,6 @@
 //! End-to-end IMAP/SMTP test against a GreenMail server. Skipped unless
-//! SPARK_TEST_GREENMAIL names its host (plain IMAP on 3143, SMTP on 3025):
+//! SPARK_TEST_GREENMAIL names its host (plain IMAP on 3143, SMTP on 3025,
+//! or the ports in SPARK_TEST_GREENMAIL_PORTS, "imap,smtp"):
 //!
 //!   docker network create spark-test
 //!   docker run -d --rm --name spark-greenmail --network spark-test \
@@ -53,6 +54,15 @@ fn plain(host: &str, port: u16) -> Server {
     }
 }
 
+/// The IMAP and SMTP ports: those of `-Dgreenmail.setup.test.all`, unless
+/// SPARK_TEST_GREENMAIL_PORTS gives others, as "3143,3025".
+fn ports() -> (u16, u16) {
+    std::env::var("SPARK_TEST_GREENMAIL_PORTS").map_or((3143, 3025), |ports| {
+        let (imap, smtp) = ports.split_once(',').expect("two ports");
+        (imap.parse().unwrap(), smtp.parse().unwrap())
+    })
+}
+
 async fn deliver(smtp: &Server, from: &str, to: &str, subject: &str, list: bool) {
     let mut builder = lettre::Message::builder()
         .from(from.parse().unwrap())
@@ -93,8 +103,8 @@ async fn imap_round_trip() {
         eprintln!("skipped: set SPARK_TEST_GREENMAIL to a GreenMail host");
         return;
     };
-    let imap = plain(&host, 3143);
-    let smtp = plain(&host, 3025);
+    let imap = plain(&host, ports().0);
+    let smtp = plain(&host, ports().1);
     let me = format!("me{}@example.com", now_ms());
 
     deliver(&smtp, "Ana Ruiz <ana@x.com>", &me, "Lunch?", false).await;
@@ -408,8 +418,8 @@ async fn imap_folders() {
         eprintln!("skipped: set SPARK_TEST_GREENMAIL to a GreenMail host");
         return;
     };
-    let imap = plain(&host, 3143);
-    let smtp = plain(&host, 3025);
+    let imap = plain(&host, ports().0);
+    let smtp = plain(&host, ports().1);
     let me = format!("folders{}@example.com", now_ms());
     deliver(
         &smtp,
@@ -620,8 +630,8 @@ async fn imap_moves_between_folders() {
         eprintln!("skipped: set SPARK_TEST_GREENMAIL to a GreenMail host");
         return;
     };
-    let imap = plain(&host, 3143);
-    let smtp = plain(&host, 3025);
+    let imap = plain(&host, ports().0);
+    let smtp = plain(&host, ports().1);
     let me = format!("moves{}@example.com", now_ms());
     deliver(
         &smtp,
@@ -820,8 +830,8 @@ async fn imap_drafts() {
         eprintln!("skipped: set SPARK_TEST_GREENMAIL to a GreenMail host");
         return;
     };
-    let imap = plain(&host, 3143);
-    let smtp = plain(&host, 3025);
+    let imap = plain(&host, ports().0);
+    let smtp = plain(&host, ports().1);
     let me = format!("drafts{}@example.com", now_ms());
     deliver(&smtp, "Ana Ruiz <ana@x.com>", &me, "Plans", false).await;
 
@@ -1005,8 +1015,8 @@ async fn imap_inbox_reaches_back() {
         eprintln!("skipped: set SPARK_TEST_GREENMAIL to a GreenMail host");
         return;
     };
-    let imap = plain(&host, 3143);
-    let smtp = plain(&host, 3025);
+    let imap = plain(&host, ports().0);
+    let smtp = plain(&host, ports().1);
     let me = format!("older{}@example.com", now_ms());
     let total = imap::FIRST_SYNC_LIMIT + OLDER_STEP + 20;
     let mut other = imap::login(&imap, &me, "pw").await.unwrap();
@@ -1124,8 +1134,8 @@ async fn imap_follows_changes_made_elsewhere() {
         eprintln!("skipped: set SPARK_TEST_GREENMAIL to a GreenMail host");
         return;
     };
-    let imap = plain(&host, 3143);
-    let smtp = plain(&host, 3025);
+    let imap = plain(&host, ports().0);
+    let smtp = plain(&host, ports().1);
     let me = format!("elsewhere{}@example.com", now_ms());
     let mut other = imap::login(&imap, &me, "pw").await.unwrap();
     append_many(&mut other, "INBOX", 5).await;
@@ -1261,8 +1271,8 @@ async fn imap_folders_reach_back() {
         eprintln!("skipped: set SPARK_TEST_GREENMAIL to a GreenMail host");
         return;
     };
-    let imap = plain(&host, 3143);
-    let smtp = plain(&host, 3025);
+    let imap = plain(&host, ports().0);
+    let smtp = plain(&host, ports().1);
     let me = format!("olderfolders{}@example.com", now_ms());
     let total = imap::FOLDER_LIMIT as usize + 50;
     let mut other = imap::login(&imap, &me, "pw").await.unwrap();
@@ -1330,8 +1340,8 @@ async fn imap_searches_reach_past_the_sync() {
         eprintln!("skipped: set SPARK_TEST_GREENMAIL to a GreenMail host");
         return;
     };
-    let imap = plain(&host, 3143);
-    let smtp = plain(&host, 3025);
+    let imap = plain(&host, ports().0);
+    let smtp = plain(&host, ports().1);
     let me = format!("search{}@example.com", now_ms());
     let mut other = imap::login(&imap, &me, "pw").await.unwrap();
     // An invoice older than the first sync reaches, and 300 newer mails.
@@ -1411,8 +1421,8 @@ async fn imap_blocked_mail_moves_to_the_blocked_folder() {
         eprintln!("skipped: set SPARK_TEST_GREENMAIL to a GreenMail host");
         return;
     };
-    let imap = plain(&host, 3143);
-    let smtp = plain(&host, 3025);
+    let imap = plain(&host, ports().0);
+    let smtp = plain(&host, ports().1);
     let me = format!("blocked{}@example.com", now_ms());
     deliver(&smtp, "Ana <ana@x.com>", &me, "Known", false).await;
 
@@ -1499,8 +1509,8 @@ async fn imap_deletes_for_good() {
         eprintln!("skipped: set SPARK_TEST_GREENMAIL to a GreenMail host");
         return;
     };
-    let imap = plain(&host, 3143);
-    let smtp = plain(&host, 3025);
+    let imap = plain(&host, ports().0);
+    let smtp = plain(&host, ports().1);
     let me = format!("purge{}@example.com", now_ms());
     for subject in ["Keep", "Trash me", "Junk A", "Back out"] {
         deliver(&smtp, "Ana Ruiz <ana@x.com>", &me, subject, false).await;
@@ -1583,8 +1593,8 @@ async fn imap_people_written_to_elsewhere_skip_the_gatekeeper() {
         eprintln!("skipped: set SPARK_TEST_GREENMAIL to a GreenMail host");
         return;
     };
-    let imap = plain(&host, 3143);
-    let smtp = plain(&host, 3025);
+    let imap = plain(&host, ports().0);
+    let smtp = plain(&host, ports().1);
     let me = format!("sent{}@example.com", now_ms());
     deliver(&smtp, "Ana <ana@x.com>", &me, "Known", false).await;
     // The user wrote to Dana from their phone: it's in Sent, not in spark-rs.
@@ -1628,8 +1638,8 @@ async fn imap_blocked_folder_renamed_elsewhere_is_made_again() {
         eprintln!("skipped: set SPARK_TEST_GREENMAIL to a GreenMail host");
         return;
     };
-    let imap = plain(&host, 3143);
-    let smtp = plain(&host, 3025);
+    let imap = plain(&host, ports().0);
+    let smtp = plain(&host, ports().1);
     let me = format!("renamed{}@example.com", now_ms());
     deliver(&smtp, "Spam <spam@z.net>", &me, "Offer 1", false).await;
     let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
@@ -1686,8 +1696,8 @@ async fn imap_sent_folders_of_every_account_let_senders_through() {
         eprintln!("skipped: set SPARK_TEST_GREENMAIL to a GreenMail host");
         return;
     };
-    let imap = plain(&host, 3143);
-    let smtp = plain(&host, 3025);
+    let imap = plain(&host, ports().0);
+    let smtp = plain(&host, ports().1);
     let stamp = now_ms();
     let (home, work) = (
         format!("home{stamp}@example.com"),
@@ -1747,8 +1757,8 @@ async fn imap_accepted_mail_comes_back_from_a_renamed_blocked_folder() {
         eprintln!("skipped: set SPARK_TEST_GREENMAIL to a GreenMail host");
         return;
     };
-    let imap = plain(&host, 3143);
-    let smtp = plain(&host, 3025);
+    let imap = plain(&host, ports().0);
+    let smtp = plain(&host, ports().1);
     let me = format!("unrenamed{}@example.com", now_ms());
     deliver(&smtp, "Spam <spam@z.net>", &me, "Offer", false).await;
     let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
@@ -1790,7 +1800,7 @@ async fn imap_sent_search_needs_the_exact_address() {
         eprintln!("skipped: set SPARK_TEST_GREENMAIL to a GreenMail host");
         return;
     };
-    let imap = plain(&host, 3143);
+    let imap = plain(&host, ports().0);
     let me = format!("exact{}@example.com", now_ms());
     let mut session = imap::login(&imap, &me, "pw").await.unwrap();
     session.create("Sent").await.unwrap();
@@ -1814,8 +1824,8 @@ async fn imap_idle_reports_new_mail() {
         eprintln!("skipped: set SPARK_TEST_GREENMAIL to a GreenMail host");
         return;
     };
-    let imap = plain(&host, 3143);
-    let smtp = plain(&host, 3025);
+    let imap = plain(&host, ports().0);
+    let smtp = plain(&host, ports().1);
     let me = format!("idle{}@example.com", now_ms());
     deliver(&smtp, "Ana Ruiz <ana@x.com>", &me, "First", false).await;
     let mut session = imap::login(&imap, &me, "pw").await.unwrap();
@@ -1861,8 +1871,8 @@ async fn imap_engine_watches_the_inbox() {
         eprintln!("skipped: set SPARK_TEST_GREENMAIL to a GreenMail host");
         return;
     };
-    let imap = plain(&host, 3143);
-    let smtp = plain(&host, 3025);
+    let imap = plain(&host, ports().0);
+    let smtp = plain(&host, ports().1);
     let me = format!("watch{}@example.com", now_ms());
     deliver(&smtp, "Ana Ruiz <ana@x.com>", &me, "First", false).await;
     let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
@@ -1959,8 +1969,8 @@ async fn imap_inbox_downloads_a_year_in_the_background() {
         eprintln!("skipped: set SPARK_TEST_GREENMAIL to a GreenMail host");
         return;
     };
-    let imap = plain(&host, 3143);
-    let smtp = plain(&host, 3025);
+    let imap = plain(&host, ports().0);
+    let smtp = plain(&host, ports().1);
     let me = format!("year{}@example.com", now_ms());
     let today = imap::FIRST_SYNC_LIMIT;
     // Oldest first, so UIDs go up with the dates: 120 from 700 to 581 days
@@ -2274,4 +2284,237 @@ async fn imap_inbox_downloads_a_year_in_the_background() {
 
     drop(engine);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Delivers an answer to `original` (a bare Message-ID), with `extra` headers.
+async fn answer(
+    smtp: &Server,
+    from: &str,
+    to: &str,
+    subject: &str,
+    original: &str,
+    extra: &[(&'static str, &str)],
+) {
+    let mut builder = lettre::Message::builder()
+        .from(from.parse().unwrap())
+        .to(to.parse().unwrap())
+        .subject(subject)
+        .in_reply_to(format!("<{original}>"))
+        .references(format!("<{original}>"))
+        .message_id(None);
+    for (name, value) in extra {
+        builder = builder.raw_header(HeaderValue::new(
+            HeaderName::new_from_ascii_str(name),
+            (*value).to_owned(),
+        ));
+    }
+    let message = builder.body("Hello\n".to_owned()).unwrap();
+    smtp::send(smtp, "sender", "pw", message).await.unwrap();
+}
+
+/// Sends `draft` now, as the app does.
+async fn send(engine: &Engine, account: i64, draft: Draft) {
+    engine
+        .store()
+        .queue_send(
+            account,
+            &serde_json::to_string(&draft).unwrap(),
+            now_ms(),
+            &[],
+        )
+        .unwrap();
+    let outcomes = engine.send_due(account).await.unwrap();
+    assert!(matches!(outcomes[0].result, Ok(true)), "{outcomes:?}");
+}
+
+/// Files what was sent and syncs the Sent folder, as the app does; its mailbox.
+async fn sync_sent(engine: &Engine, account: i64) -> String {
+    engine.file_sent_copies(account, i64::MAX).await.unwrap();
+    let folders = engine.store().folders().unwrap();
+    let sent = folders
+        .iter()
+        .find(|f| f.account_id == account && f.role == Some(FolderRole::Sent))
+        .unwrap();
+    let round = Round {
+        folders: vec![sent.id],
+        ..Default::default()
+    };
+    engine.run_round(account, &round).await.unwrap();
+    sent.remote_id.clone()
+}
+
+/// Snooze, Set Aside and reminders over a mail server: what other people's
+/// answers, automatic ones, forwards and the user's own replies do to them.
+#[tokio::test]
+async fn imap_snooze_aside_and_reminders() {
+    const DAY: i64 = 24 * 60 * 60 * 1000;
+    let Ok(host) = std::env::var("SPARK_TEST_GREENMAIL") else {
+        eprintln!("skipped: set SPARK_TEST_GREENMAIL to a GreenMail host");
+        return;
+    };
+    let (imap, smtp) = (plain(&host, ports().0), plain(&host, ports().1));
+    let me = format!("later{}@example.com", now_ms());
+    let ana = "Ana Ruiz <ana@x.com>";
+    for subject in ["Contract", "Snoozed plan", "Aside plan", "Alone"] {
+        deliver(&smtp, ana, &me, subject, false).await;
+    }
+    let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+    let engine = Engine::new(store.clone(), Arc::new(MemorySecrets::default()));
+    let account = engine
+        .add_password_account(AccountKind::Imap, &me, "pw", "", imap.clone(), smtp.clone())
+        .await
+        .unwrap();
+    let mut session = imap::login(&imap, &me, "pw").await.unwrap();
+    session.create("Sent").await.unwrap();
+    session.logout().await.unwrap();
+    let round = Round {
+        fetch: true,
+        list_folders: true,
+        ..Default::default()
+    };
+    engine.run_round(account.id, &round).await.unwrap();
+    let id_of = |m: &spark_store::Message| {
+        engine
+            .store()
+            .headers(m.id)
+            .unwrap()
+            .and_then(|h| h.message_id)
+            .unwrap()
+    };
+    let later = now_ms() + DAY;
+    let synced = HashMap::from([(account.id, later)]);
+
+    // A reminder to answer Ana: passing her email on to someone else isn't
+    // an answer, before or after the sent copy syncs. Answering her is.
+    let contract = find(&engine, "Contract");
+    engine
+        .store()
+        .remind_about(contract.id, later, true, now_ms())
+        .unwrap()
+        .unwrap();
+    let to_send = |to: &str, subject: &str| Draft {
+        account: account.id,
+        to: to.into(),
+        subject: subject.into(),
+        body: "Hi".into(),
+        send_at: now_ms(),
+        ..Default::default()
+    };
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let forward = Draft {
+        reply_to: Some(contract.id),
+        quote: Some("---------- Forwarded message ----------".into()),
+        ..to_send("bob@y.org", "Fwd: Contract")
+    };
+    send(&engine, account.id, forward).await;
+    assert_eq!(engine.store().reminders().unwrap().len(), 1, "forwarded");
+    sync_sent(&engine, account.id).await;
+    find(&engine, "Fwd: Contract");
+    engine
+        .store()
+        .wake_reminders(now_ms(), &HashMap::new())
+        .unwrap();
+    assert_eq!(
+        engine.store().reminders().unwrap().len(),
+        1,
+        "forward synced"
+    );
+    let reply = Draft {
+        reply_to: Some(contract.id),
+        ..to_send("ana@x.com", "Re: Contract")
+    };
+    send(&engine, account.id, reply).await;
+    assert!(engine.store().reminders().unwrap().is_empty(), "answered");
+
+    // Remind me on emails being sent. A vacation notice that keeps the
+    // subject, as Gmail's do, answers nothing; a person's reply does; and
+    // with neither, the sent email itself comes back.
+    for subject in ["Offer", "Invoice"] {
+        let draft = Draft {
+            remind: Some(spark_mail::draft::Remind {
+                at: later,
+                if_no_reply: true,
+            }),
+            ..to_send("ana@x.com", subject)
+        };
+        send(&engine, account.id, draft).await;
+    }
+    // This server doesn't file sent mail, so the app does, once each.
+    let mut check = imap::login(&imap, &me, "pw").await.unwrap();
+    let sent = sync_sent(&engine, account.id).await;
+    assert_eq!(count(&mut check, &sent, "Offer").await, 1);
+    assert_eq!(count(&mut check, &sent, "Re: Contract").await, 1);
+    assert_eq!(
+        engine.file_sent_copies(account.id, i64::MAX).await.unwrap(),
+        None,
+        "all there"
+    );
+    engine
+        .store()
+        .wake_reminders(now_ms(), &HashMap::new())
+        .unwrap();
+    assert_eq!(engine.store().reminders().unwrap().len(), 2);
+    let offer = find(&engine, "Offer");
+    let offer_id = id_of(&offer);
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let vacation = [("Auto-Submitted", "auto-replied"), ("Precedence", "bulk")];
+    answer(&smtp, ana, &me, "Re: Offer", &offer_id, &vacation).await;
+    engine.run(account.id, true).await.unwrap();
+    engine
+        .store()
+        .wake_reminders(now_ms(), &HashMap::new())
+        .unwrap();
+    assert_eq!(engine.store().reminders().unwrap().len(), 2, "on vacation");
+    answer(&smtp, ana, &me, "Re: Offer", &offer_id, &[]).await;
+    engine.run(account.id, true).await.unwrap();
+    let woken = engine.store().wake_reminders(later, &synced).unwrap();
+    assert_eq!(woken.due.len(), 1, "{woken:?}");
+    assert_eq!(woken.due[0].subject, "Invoice");
+    let invoice = find(&engine, "Invoice");
+    assert_eq!(woken.due[0].message, Some(invoice.id));
+    assert!(invoice.reminder.is_some());
+
+    // Parked mail stays in the server's inbox, and parked, through syncs.
+    let snoozed = find(&engine, "Snoozed plan");
+    let aside = find(&engine, "Aside plan");
+    let alone = find(&engine, "Alone");
+    for m in [&snoozed, &alone] {
+        let patch = Patch {
+            state: Some(MessageState::Snoozed),
+            snoozed_until: Some(later),
+            ..Patch::default()
+        };
+        back_in_time(&engine, m.id, patch);
+    }
+    let patch = Patch {
+        state: Some(MessageState::Aside),
+        ..Patch::default()
+    };
+    back_in_time(&engine, aside.id, patch);
+    engine.run(account.id, true).await.unwrap();
+    engine.run(account.id, true).await.unwrap();
+    assert_eq!(find(&engine, "Snoozed plan").state, MessageState::Snoozed);
+    assert_eq!(find(&engine, "Aside plan").state, MessageState::Aside);
+
+    // A vacation notice leaves them parked; a reply brings them back.
+    for m in [&snoozed, &aside] {
+        let subject = format!("Re: {}", m.subject);
+        answer(&smtp, ana, &me, &subject, &id_of(m), &vacation).await;
+    }
+    engine.run(account.id, true).await.unwrap();
+    assert_eq!(find(&engine, "Snoozed plan").state, MessageState::Snoozed);
+    assert_eq!(find(&engine, "Aside plan").state, MessageState::Aside);
+    for m in [&snoozed, &aside] {
+        let subject = format!("Re: {}", m.subject);
+        answer(&smtp, ana, &me, &subject, &id_of(m), &[]).await;
+    }
+    engine.run(account.id, true).await.unwrap();
+    assert_eq!(find(&engine, "Snoozed plan").state, MessageState::Inbox);
+    assert_eq!(find(&engine, "Aside plan").state, MessageState::Inbox);
+
+    // Woken after days with the app closed, it's as new as the moment it
+    // came back, not under all that arrived since it was due.
+    let monday = later + 3 * DAY;
+    assert_eq!(engine.store().wake_snoozed(monday).unwrap(), [alone.id]);
+    assert_eq!(find(&engine, "Alone").returned_at, Some(monday));
 }

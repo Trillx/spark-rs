@@ -71,6 +71,10 @@ const SENT_CHECKS: [Duration; 6] = [
     Duration::from_secs(20),
     Duration::from_secs(40),
 ];
+/// How long a server has to file sent mail in Sent itself before the app
+/// does (`Engine::file_sent_copies`), and the wait after that failed.
+const SENT_COPY_AFTER: Duration = Duration::from_secs(12);
+const SENT_COPY_RETRY: Duration = Duration::from_secs(5 * 60);
 
 pub struct Live {
     pub engine: Arc<Engine>,
@@ -472,6 +476,7 @@ async fn work(
     let mut last_sync: Option<i64> = None;
     let mut untold = Untold::default();
     let mut sent_copies = SentCopies::default();
+    let mut copies_after: Option<Instant> = None;
     loop {
         if !matches!(engine.store().account(account_id), Ok(Some(_))) {
             break;
@@ -554,6 +559,19 @@ async fn work(
             && let Ok(Some(sent)) = engine.sent_folder_id(account_id)
         {
             folders.insert(sent);
+        }
+        if copies_after.is_none_or(|t| Instant::now() >= t) {
+            let before = now_ms() - SENT_COPY_AFTER.as_millis() as i64;
+            match engine.file_sent_copies(account_id, before).await {
+                Ok(sent) => {
+                    copies_after = None;
+                    folders.extend(sent);
+                }
+                Err(e) => {
+                    eprintln!("spark-rs: saving sent mail of account {account_id}: {e}");
+                    copies_after = Some(Instant::now() + SENT_COPY_RETRY);
+                }
+            }
         }
         let wanted = Wanted {
             sweep: requested,

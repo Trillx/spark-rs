@@ -98,11 +98,12 @@ pub fn catalog() -> Value {
         },
         {
             "name": "update_messages",
-            "description": "Triage: mark messages Done (archive), move them back to the inbox, set them aside, delete them (to the trash), mark them read or unread, pin or unpin them, or snooze them until a time. Needs triage access. Changes reach the server after a few seconds.",
+            "description": "Triage: mark messages Done (archive), move them back to the inbox, set them aside, delete them (to the trash), mark them read or unread, pin or unpin them, snooze them until a time, or set a reminder on them. Snoozed mail leaves the inbox until then; a reminder leaves it where it is and brings it back to the inbox at that time, unless it was answered by then (by someone else if the user wrote last, else by the user). Needs triage access. Changes reach the server after a few seconds.",
             "inputSchema": { "type": "object", "properties": {
                 "ids": { "type": "array", "items": { "type": "integer" }, "minItems": 1 },
-                "action": { "type": "string", "enum": ["done", "inbox", "set_aside", "delete", "mark_read", "mark_unread", "pin", "unpin", "snooze"] },
-                "until": { "type": "string", "description": "For snooze: when the messages come back, as an RFC 3339 time such as 2026-10-23T09:00:00-05:00." },
+                "action": { "type": "string", "enum": ["done", "inbox", "set_aside", "delete", "mark_read", "mark_unread", "pin", "unpin", "snooze", "remind", "clear_reminder"] },
+                "until": { "type": "string", "description": "For snooze and remind: when the messages come back, as an RFC 3339 time such as 2026-10-23T09:00:00-05:00. For snooze also \"someday\", with no time to come back." },
+                "even_if_answered": { "type": "boolean", "description": "For remind: remind the user even if the message was answered. Default: false." },
             }, "required": ["ids", "action"] },
         },
         {
@@ -342,6 +343,9 @@ fn update_messages(cx: &mut Context, args: &Value) -> ToolResult {
         .map(|id| id.as_i64().ok_or("Message ids are numbers."))
         .collect::<Result<_, _>>()?;
     let action = args["action"].as_str().unwrap_or("");
+    if matches!(action, "remind" | "clear_reminder") {
+        return remind(cx, &ids, args, action == "remind");
+    }
     let (patch, done) = match action {
         "done" => (state(MessageState::Done), "marked {} Done"),
         "inbox" => (state(MessageState::Inbox), "moved {} back to the inbox"),
@@ -375,27 +379,17 @@ fn update_messages(cx: &mut Context, args: &Value) -> ToolResult {
             },
             "unpinned {}",
         ),
-        "snooze" => {
-            let until = args["until"]
-                .as_str()
-                .ok_or("Pass until: when the messages come back.")?;
-            let until = DateTime::parse_from_rfc3339(until)
-                .map_err(|_| {
-                    format!("{until} isn't an RFC 3339 time such as 2026-10-23T09:00:00-05:00.")
-                })?
-                .timestamp_millis();
-            if until <= cx.now {
-                return Err("until must be in the future.".into());
-            }
-            (
-                Patch {
-                    state: Some(MessageState::Snoozed),
-                    snoozed_until: Some(until),
-                    ..Patch::default()
+        "snooze" => (
+            Patch {
+                state: Some(MessageState::Snoozed),
+                snoozed_until: match args["until"].as_str() {
+                    Some(SOMEDAY) => None,
+                    _ => Some(until(cx, args)?),
                 },
-                "snoozed {}",
-            )
-        }
+                ..Patch::default()
+            },
+            "snoozed {}",
+        ),
         other => return Err(format!("There's no action {other:?}.")),
     };
     // Check every message first, so a refusal changes nothing.
@@ -412,6 +406,51 @@ fn update_messages(cx: &mut Context, args: &Value) -> ToolResult {
         json!({ "updated": ids, "note": "Changes reach the server after a few seconds." }),
         Some(Effect::Changed { summary }),
     ))
+}
+
+/// What `until` says for snoozing without a time to come back.
+pub const SOMEDAY: &str = "someday";
+
+/// The time to come that `until` names, for snoozes and reminders.
+fn until(cx: &Context, args: &Value) -> Result<i64, String> {
+    let until = args["until"]
+        .as_str()
+        .ok_or("Pass until: when the messages come back.")?;
+    let until = DateTime::parse_from_rfc3339(until)
+        .map_err(|_| format!("{until} isn't an RFC 3339 time such as 2026-10-23T09:00:00-05:00."))?
+        .timestamp_millis();
+    if until <= cx.now {
+        return Err("until must be in the future.".into());
+    }
+    Ok(until)
+}
+
+/// Sets a reminder on the conversations of `ids`, in place of any they have,
+/// or takes theirs off.
+fn remind(cx: &mut Context, ids: &[i64], args: &Value, set: bool) -> ToolResult {
+    let at = set.then(|| until(cx, args)).transpose()?;
+    for &id in ids {
+        let m = message(cx, id)?;
+        let account = cx.account(m.account_id)?;
+        cx.check(&account, Access::Triage, "set reminders")?;
+    }
+    let if_no_reply = !args["even_if_answered"].as_bool().unwrap_or(false);
+    for &id in ids {
+        match at {
+            Some(at) => cx
+                .store
+                .remind_about(id, at, if_no_reply, cx.now)
+                .map(|_| ()),
+            None => cx.store.clear_reminders(id).map(|_| ()),
+        }
+        .map_err(db)?;
+    }
+    let n = emails(ids.len());
+    let summary = match at {
+        Some(_) => format!("set a reminder on {n}"),
+        None => format!("removed the reminder on {n}"),
+    };
+    Ok((json!({ "updated": ids }), Some(Effect::Changed { summary })))
 }
 
 fn decide_senders(cx: &mut Context, args: &Value) -> ToolResult {

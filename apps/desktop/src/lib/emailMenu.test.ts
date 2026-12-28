@@ -35,6 +35,7 @@ const several: EmailMenuRuns = {
   aside: run,
   snooze: [{ key: "tomorrow", label: "Tomorrow", detail: "9:00 AM", run }],
   snoozeCustom: run,
+  snoozeSomeday: run,
   unsnooze: run,
   remind: run,
   recentFolders: [{ id: "folder-4", label: "Receipts", run }],
@@ -145,7 +146,7 @@ test("several emails: nothing that's only for one", () => {
 
 test("Snooze has the presets with their times, and Discard Snooze for snoozed mail", () => {
   const snooze = entry(emailMenu({ ...plain, snoozed: true }, one), "snooze")!.children!;
-  assert.deepEqual(labels(snooze), [["Discard Snooze"], ["Tomorrow"], ["Pick a time…"]]);
+  assert.deepEqual(labels(snooze), [["Discard Snooze"], ["Tomorrow"], ["Someday", "Pick a time…"]]);
   assert.equal(entry(snooze, "tomorrow")?.detail, "9:00 AM");
 });
 

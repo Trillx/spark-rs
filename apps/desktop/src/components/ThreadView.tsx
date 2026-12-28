@@ -120,6 +120,8 @@ export interface ThreadActions {
   snooze: (m: Message, preset: LaterPreset) => void;
   /** Asks for a day and time to snooze until. */
   snoozeCustom: (m: Message) => void;
+  /** Snoozes it with no time to come back. */
+  snoozeSomeday: (m: Message) => void;
   unsnooze: (m: Message) => void;
   /** Opens Remind me, to set, change or remove its conversation's reminder. */
   remind: (m: Message) => void;
@@ -410,9 +412,9 @@ export default function ThreadView({
             <Zap size={12} className="fill-current" /> Priority
           </Pill>
         )}
-        {m.state === "snoozed" && m.snoozedUntil !== undefined && (
+        {m.state === "snoozed" && (
           <Pill className="bg-priority-fill text-priority">
-            <Clock size={12} /> Snoozed until {formatLater(m.snoozedUntil)}
+            <Clock size={12} /> Snoozed until {m.snoozedUntil === undefined ? "someday" : formatLater(m.snoozedUntil)}
           </Pill>
         )}
         {m.state === "aside" && (
@@ -859,6 +861,7 @@ function Toolbar({
         {laterPresets().map((p) => (
           <MenuItem key={p.key} label={p.label} detail={presetDetail(p)} onSelect={() => actions.snooze(m, p)} />
         ))}
+        <MenuItem label="Someday" onSelect={() => actions.snoozeSomeday(m)} />
         <MenuItem label="Pick date & time…" onSelect={() => actions.snoozeCustom(m)} />
       </Dropdown>
       <ToolbarButton

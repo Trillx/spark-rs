@@ -72,6 +72,12 @@ pub fn parse_message(raw: &[u8]) -> Option<Incoming> {
                 .is_some_and(unsubscribe::offered),
         ),
         sign_in_code,
+        // Not "auto-generated", which ticket systems put on people's answers too.
+        auto_reply: m
+            .header_raw("Auto-Submitted")
+            .is_some_and(|v| v.trim().to_ascii_lowercase().starts_with("auto-replied"))
+            || m.header_raw("Precedence")
+                .is_some_and(|p| p.trim().eq_ignore_ascii_case("auto_reply")),
         body: Body::Whole,
         ..Default::default()
     })

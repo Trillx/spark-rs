@@ -632,7 +632,7 @@ fn matches(term: &Term, m: &Message, answers: &Answers, own: &HashSet<String>, n
         Term::Is(Is::Priority) => m.priority,
         Term::Is(Is::Muted) => m.muted,
         Term::Is(Is::Snoozed) => {
-            m.state == MessageState::Snoozed && m.snoozed_until.is_some_and(|t| t > now)
+            m.state == MessageState::Snoozed && m.snoozed_until.is_none_or(|t| t > now)
         }
         Term::Is(Is::Unreplied) => {
             !own.contains(&m.from_address.to_lowercase()) && !answers.by_you.contains(&m.id)
