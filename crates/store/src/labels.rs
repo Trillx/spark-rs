@@ -632,7 +632,7 @@ fn named(labels: &[(i64, String)], name: &str) -> Option<i64> {
 ///   make two of one.
 /// - `"`, `\`, `*` and `%` are IMAP's own in mailbox names.
 /// - Gmail's internal labels start with "^".
-fn check_name(conn: &Connection, id: Option<i64>, name: &str) -> Result<()> {
+pub(crate) fn check_name(conn: &Connection, id: Option<i64>, name: &str) -> Result<()> {
     if name.is_empty() {
         return Err(refused("Give the label a name."));
     }

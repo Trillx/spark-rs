@@ -752,6 +752,12 @@ impl Store {
         Ok(preview)
     }
 
+    /// Whether a rule being written can ask for a new label called `name`:
+    /// why it can't be made, in words for the user.
+    pub fn check_new_label(&self, name: &str) -> Result<()> {
+        labels::check_name(&self.conn, None, name.trim())
+    }
+
     /// Runs saved rule `rule` on the emails of `ids` it matches that are in
     /// the Inbox, whenever they came, and even if it's off: the user asked.
     /// The rules still run on them as they would have.

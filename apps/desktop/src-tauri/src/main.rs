@@ -230,6 +230,7 @@ fn main() {
             rules::apply_rule,
             rules::undo_rule_runs,
             rules::list_rule_runs,
+            rules::suggest::suggest_rule,
             labels::list_labels,
             labels::save_label,
             labels::delete_label,

@@ -16,6 +16,8 @@
 //! The store is held for a few emails at a time, and never with a lock of
 //! this module's.
 
+pub mod suggest;
+
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
