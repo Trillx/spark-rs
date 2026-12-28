@@ -3919,6 +3919,7 @@ fn reminders_come_back_unless_someone_replied() {
     assert!(store.wake_reminders(6_000, &synced).unwrap().due.is_empty());
     store.set_reminder(first, None).unwrap();
     assert!(store.reminders().unwrap().is_empty());
+    assert!(!store.wake_reminders(6_000, &synced).unwrap().changed);
 
     // Sent where the copy isn't stored yet: due anyway after the grace
     // period, and it finds its email once that's synced.
@@ -3926,13 +3927,11 @@ fn reminders_come_back_unless_someone_replied() {
         .add_reminder(&remind(account, "<5@example.com>", "Later"))
         .unwrap();
     let offline = HashMap::new();
-    assert!(
-        store
-            .wake_reminders(5_000, &offline)
-            .unwrap()
-            .due
-            .is_empty()
-    );
+    let waiting = store.wake_reminders(5_000, &offline).unwrap();
+    assert!(waiting.due.is_empty());
+    assert_eq!(waiting.check, [account], "asks for new mail");
+    let waiting = store.wake_reminders(5_015, &offline).unwrap();
+    assert!(waiting.check.is_empty(), "once");
     let due = store
         .wake_reminders(5_000 + 10 * 60_000, &offline)
         .unwrap()

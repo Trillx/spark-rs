@@ -97,6 +97,9 @@ pub struct Woken {
     /// Some reminder changed, those included: one came due, was answered,
     /// or found its email.
     pub changed: bool,
+    /// Accounts to check for new mail now: a reminder's time just came,
+    /// and it waits for a sync. Each reminder asks once.
+    pub check: Vec<i64>,
 }
 
 /// A reminder as it was stored, all of it (`Store::remove_reminder`).
@@ -606,6 +609,7 @@ impl Store {
             .retain(|&(id, at), _| live.iter().any(|r| r.id == id && r.remind_at == at));
         let mut came_due = Vec::new();
         let mut changed = false;
+        let mut check = Vec::new();
         for r in live {
             // Another copy of it than one in Trash, if there is one.
             let by_id: Option<i64> = match &r.message_id {
@@ -639,11 +643,16 @@ impl Store {
                 continue;
             }
             let comes_due = !r.due && now >= r.remind_at && {
-                let noticed = *self.overdue.entry((r.id, r.remind_at)).or_insert(now);
-                synced
+                let current = synced
                     .get(&r.account_id)
-                    .is_some_and(|&at| at >= r.remind_at)
-                    || now >= noticed + SYNC_GRACE_MS
+                    .is_some_and(|&at| at >= r.remind_at);
+                let noticed = *self.overdue.entry((r.id, r.remind_at)).or_insert_with(|| {
+                    if !current && !check.contains(&r.account_id) {
+                        check.push(r.account_id);
+                    }
+                    now
+                });
+                current || now >= noticed + SYNC_GRACE_MS
             };
             let gone: bool = (r.due || comes_due)
                 && tx
@@ -676,7 +685,11 @@ impl Store {
             .into_iter()
             .filter_map(|id| self.reminder(id).transpose())
             .collect::<Result<_>>()?;
-        Ok(Woken { due, changed })
+        Ok(Woken {
+            due,
+            changed,
+            check,
+        })
     }
 
     /// A due reminder ends when the user moves its email, but for into the

@@ -2364,15 +2364,19 @@ async fn imap_snooze_aside_and_reminders() {
         .add_password_account(AccountKind::Imap, &me, "pw", "", imap.clone(), smtp.clone())
         .await
         .unwrap();
-    let mut session = imap::login(&imap, &me, "pw").await.unwrap();
-    session.create("Sent").await.unwrap();
-    session.logout().await.unwrap();
     let round = Round {
         fetch: true,
         list_folders: true,
         ..Default::default()
     };
     engine.run_round(account.id, &round).await.unwrap();
+    // A new mailbox has no Sent folder: the first email sent makes it.
+    let sent_folders = || {
+        let folders = engine.store().folders().unwrap();
+        let sent = folders.iter().filter(|f| f.role == Some(FolderRole::Sent));
+        sent.count()
+    };
+    assert_eq!(sent_folders(), 0);
     let id_of = |m: &spark_store::Message| {
         engine
             .store()
@@ -2409,6 +2413,7 @@ async fn imap_snooze_aside_and_reminders() {
     send(&engine, account.id, forward).await;
     assert_eq!(engine.store().reminders().unwrap().len(), 1, "forwarded");
     sync_sent(&engine, account.id).await;
+    assert_eq!(sent_folders(), 1, "made");
     find(&engine, "Fwd: Contract");
     engine
         .store()

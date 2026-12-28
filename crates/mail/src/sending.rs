@@ -18,7 +18,7 @@ use crate::{Result, drafts, parse, signature, trackers};
 /// (`SendingMail::stored`), for every window to hear of it.
 const STORED_KEPT: Duration = Duration::from_secs(10 * 60);
 /// How many emails wait for their copies at most, the newest kept: an
-/// account without a Sent folder never gets any.
+/// account whose server won't keep them never gets any.
 const SENT_KEPT: usize = 100;
 /// How much of two snippets has to agree for them to be the same email's.
 const SAME_SNIPPET: usize = 40;

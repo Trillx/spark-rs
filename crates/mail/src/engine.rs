@@ -1452,9 +1452,9 @@ impl Engine {
     }
 
     /// Puts mail sent by `before` in the account's Sent folder, on servers
-    /// that haven't themselves by then. Returns the folder's stored id if
-    /// that added any, for it to sync. Mail that can't be put there for
-    /// `SENT_COPY_KEPT_MS` is given up on.
+    /// that haven't themselves by then, making the folder if there's none.
+    /// Returns its stored id if that added any, for it to sync. Mail that
+    /// can't be put there for `SENT_COPY_KEPT_MS` is given up on.
     pub async fn file_sent_copies(&self, account_id: i64, before: i64) -> Result<Option<i64>> {
         let copies = {
             let store = self.store();
@@ -1474,11 +1474,11 @@ impl Engine {
         let account = self.account(account_id)?;
         let sent = self.sent_folder(account_id)?;
         let filed = match (config(&account)?, sent) {
-            (AccountConfig::Imap { username, imap, .. }, Some(sent)) => {
-                self.file_copies(&imap, &username, account_id, &sent, &copies)
+            (AccountConfig::Imap { username, imap, .. }, sent) => {
+                self.file_copies(&imap, &username, &account, sent, &copies)
                     .await
             }
-            _ => Ok(false),
+            (AccountConfig::Microsoft { .. }, _) => Ok(false),
         };
         for copy in copies {
             if copy.sent_at < now_ms() - SENT_COPY_KEPT_MS {
@@ -1492,26 +1492,31 @@ impl Engine {
         }
     }
 
-    /// Adds those of `copies` that `mailbox` doesn't have, going by their
-    /// Message-IDs; whether there were any.
+    /// Adds those of `copies` that `sent` doesn't have, going by their
+    /// Message-IDs; whether there were any. With no Sent folder stored, it's
+    /// looked for on the server, and made there if it has none.
     async fn file_copies(
         &self,
         server: &Server,
         username: &str,
-        account_id: i64,
-        mailbox: &str,
+        account: &Account,
+        sent: Option<String>,
         copies: &[SentCopy],
     ) -> Result<bool> {
-        let mut session = imap::login(server, username, &self.password(account_id)?).await?;
+        let mut session = imap::login(server, username, &self.password(account.id)?).await?;
         let filed = async {
+            let mailbox = match sent {
+                Some(mailbox) => mailbox,
+                None => self.make_sent_folder(&mut session, account).await?,
+            };
             let mut added = false;
-            session.examine(mailbox).await?;
+            session.examine(&mailbox).await?;
             for copy in copies {
                 let query = format!("HEADER Message-ID {}", imap::quoted(&copy.message_id));
                 if session.uid_search(query).await?.is_empty() {
                     let sent = imap::date_time(copy.sent_at);
                     session
-                        .append(mailbox, Some("(\\Seen)"), Some(&sent), &copy.raw)
+                        .append(&mailbox, Some("(\\Seen)"), Some(&sent), &copy.raw)
                         .await?;
                     added = true;
                 }
@@ -1522,6 +1527,31 @@ impl Engine {
         .await;
         let _ = session.logout().await;
         filed
+    }
+
+    /// The server's Sent folder, made if it has none; stored either way, as
+    /// it wasn't yet.
+    async fn make_sent_folder(
+        &self,
+        session: &mut imap::Session,
+        account: &Account,
+    ) -> Result<String> {
+        let state: imap::SyncState = from_json(&account.sync_state);
+        let mut listed = imap::list_folders(session, &state).await?;
+        let found = listed
+            .iter()
+            .find(|f| f.role == Some(FolderRole::Sent))
+            .map(|f| f.remote_id.clone());
+        let mailbox = match found {
+            Some(mailbox) => mailbox,
+            None => {
+                let made = imap::create_folder(session, None, "Sent").await?;
+                listed = imap::list_folders(session, &state).await?;
+                made
+            }
+        };
+        self.store().replace_folders(account.id, &listed)?;
+        Ok(mailbox)
     }
 
     /// Whether an email with this Message-ID (bare or in brackets) is stored

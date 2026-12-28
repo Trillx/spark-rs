@@ -33,7 +33,7 @@ use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{Notify, oneshot};
 
-use crate::mailbox::{SyncStatus, SyncView, certificate_of};
+use crate::mailbox::{Mailbox, SyncStatus, SyncView, certificate_of};
 use crate::notify;
 use crate::prefs::PrefsState;
 use crate::secrets::MailSecrets;
@@ -252,6 +252,11 @@ impl Live {
                     notify::snooze_returned(&app, &engine, &returned);
                 }
                 notify::reminders_due(&app, &reminders.due);
+                // Not left to the next sweep, which can be minutes off.
+                let live = &app.state::<Mailbox>().live;
+                for account in reminders.check {
+                    live.check_inbox(account);
+                }
             }
         });
     }
@@ -309,6 +314,14 @@ impl Live {
                 .asks
                 .list_folders
                 .store(true, Ordering::Relaxed);
+            worker.shared.wake.notify_one();
+        }
+    }
+
+    /// Checks the account's inbox for new mail now.
+    fn check_inbox(&self, account_id: i64) {
+        if let Some(worker) = self.workers.lock().unwrap().get(&account_id) {
+            worker.shared.asks.inbox.store(true, Ordering::Relaxed);
             worker.shared.wake.notify_one();
         }
     }
