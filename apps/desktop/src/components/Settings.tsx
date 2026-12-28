@@ -11,6 +11,7 @@ import {
   ImagePlus,
   Italic,
   Link,
+  ListFilter,
   RemoveFormatting,
   Signature as SignatureIcon,
   Underline,
@@ -147,6 +148,7 @@ import ModelPicker from "./ModelPicker";
 import SignatureFrame, { type SignatureFrameHandle } from "./SignatureFrame";
 import TemplatesPage, { type TemplateDraft } from "./TemplatesPage";
 import InboxAutomationPage from "./InboxAutomationPage";
+import RulesPage from "./RulesPage";
 import LabelsPage from "./LabelsPage";
 import { tipAttrs } from "../lib/tooltip";
 import { HINTS, type HintText } from "../lib/settingsHints";
@@ -159,6 +161,7 @@ export type SettingsPage =
   | "templates"
   | "ai"
   | "automation"
+  | "rules"
   | "labels"
   | "agents"
   | "home"
@@ -178,6 +181,7 @@ const NAV: { key: SettingsPage; label: string; Icon: LucideIcon }[][] = [
     { key: "templates", label: "Templates", Icon: LayoutTemplate },
     { key: "ai", label: "AI", Icon: Sparkles },
     { key: "automation", label: "Inbox Automation", Icon: WandSparkles },
+    { key: "rules", label: "Rules", Icon: ListFilter },
     { key: "labels", label: "Labels", Icon: Tag },
     { key: "agents", label: "Agents", Icon: Bot },
   ],
@@ -336,6 +340,7 @@ export default function Settings({
               {page === "templates" && <TemplatesPage start={newTemplate} onStarted={onNewTemplateTaken} />}
               {page === "ai" && <AiPage />}
               {page === "automation" && <InboxAutomationPage onOpenAi={() => onPage("ai")} />}
+              {page === "rules" && <RulesPage />}
               {page === "labels" && <LabelsPage onOpenAi={() => onPage("ai")} />}
               {page === "agents" && <AgentsPage onAddAccount={() => onPage("accounts")} />}
               {page === "about" && <About updates={updates} />}

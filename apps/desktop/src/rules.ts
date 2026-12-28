@@ -1,4 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import type { AccountId } from "./types";
 
 // Mirrors src-tauri/src/rules.rs and the store's rules.rs: the user's own
@@ -101,62 +102,70 @@ export interface RuleSuggestion {
   note?: string;
 }
 
-const DESKTOP_ONLY = "Rules work in the desktop app, once you've added an account.";
+/** In a plain browser the rules are made up and sort the demo mailbox, in memory. */
+const demo = () => import("./lib/demoRules");
 
 /** In the order they run. */
 export function listRules(): Promise<Rule[]> {
   if (isTauri()) return invoke("list_rules");
-  return Promise.resolve([]);
+  return demo().then((d) => d.listRules());
 }
 
 /** Creates a rule (`id` null, at the end) or changes one. It sorts mail that arrives from now on. */
 export function saveRule(id: number | null, rule: RuleDraft): Promise<Rule> {
   if (isTauri()) return invoke("save_rule", { id, rule });
-  return Promise.reject(DESKTOP_ONLY);
+  return demo().then((d) => d.saveRule(id, rule));
 }
 
 export function deleteRule(id: number): Promise<void> {
   if (isTauri()) return invoke("delete_rule", { id });
-  return Promise.reject(DESKTOP_ONLY);
+  return demo().then((d) => d.deleteRule(id));
 }
 
 export function setRuleEnabled(id: number, enabled: boolean): Promise<void> {
   if (isTauri()) return invoke("set_rule_enabled", { id, enabled });
-  return Promise.reject(DESKTOP_ONLY);
+  return demo().then((d) => d.setRuleEnabled(id, enabled));
 }
 
 /** Every rule's id, in the order they should run. */
 export function reorderRules(ids: number[]): Promise<void> {
   if (isTauri()) return invoke("reorder_rules", { ids });
-  return Promise.reject(DESKTOP_ONLY);
+  return demo().then((d) => d.reorderRules(ids));
 }
 
 /** What an unsaved rule would match in the Inbox now. Changes nothing. */
 export function previewRule(rule: RuleDraft): Promise<RulePreview> {
   if (isTauri()) return invoke("preview_rule", { rule });
-  return Promise.reject(DESKTOP_ONLY);
+  return demo().then((d) => d.previewRule(rule));
 }
 
 /** Runs a saved rule on mail that's here already. Resolves to the runs, for `undoRuleRuns`. */
 export function applyRule(id: number, messages: number[]): Promise<number[]> {
   if (isTauri()) return invoke("apply_rule", { id, messages });
-  return Promise.reject(DESKTOP_ONLY);
+  return demo().then((d) => d.applyRule(id, messages));
 }
 
 /** Puts mail back as it was before these runs. */
 export function undoRuleRuns(runs: number[]): Promise<void> {
   if (isTauri()) return invoke("undo_rule_runs", { runs });
-  return Promise.reject(DESKTOP_ONLY);
+  return demo().then((d) => d.undoRuleRuns(runs));
 }
 
 /** The log, newest first: every rule's, or one's. */
 export function listRuleRuns(rule: number | null, limit: number): Promise<RuleRun[]> {
   if (isTauri()) return invoke("list_rule_runs", { rule, limit });
-  return Promise.resolve([]);
+  return demo().then((d) => d.listRuleRuns(rule, limit));
 }
 
 /** Asks AI for a rule in the user's own words. Saves nothing. */
 export function suggestRule(text: string): Promise<RuleSuggestion> {
   if (isTauri()) return invoke("suggest_rule", { text });
-  return Promise.reject(DESKTOP_ONLY);
+  return demo().then((d) => d.suggestRule(text));
+}
+
+/** The rules changed, or one ran on new mail: reload `listRules` and `listRuleRuns`. Returns the unsubscribe. */
+export function onRulesChanged(handler: () => void): () => void {
+  if (!isTauri()) return () => {};
+  const off = listen<null>("rules-changed", () => handler());
+  return () => void off.then((unlisten) => unlisten());
 }
