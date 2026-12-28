@@ -34,10 +34,11 @@ export default function UndoToast({ toast, left, onUndo }: { toast: ToastData; l
     <div
       role="status"
       style={{ left }}
-      className="fixed bottom-4 z-[3000] flex h-11 items-center gap-2.5 rounded-lg border border-hairline bg-popover pl-3.5 pr-3 text-[13px] text-base-content shadow-popup"
+      className="fixed bottom-4 z-[3000] flex min-h-11 items-center gap-2.5 rounded-lg border border-hairline bg-popover py-2 pl-3.5 pr-3 text-[13px] text-base-content shadow-popup"
     >
       {icon && <icon.Icon size={16} className={`shrink-0 ${icon.className}`} />}
-      <span className="max-w-[420px] truncate">{toast.text}</span>
+      {/* Wraps instead of cutting off: the end of a long one is often the reason something failed. */}
+      <span className="line-clamp-3 max-w-[420px] wrap-anywhere">{toast.text}</span>
       {toast.undo && (
         <>
           <span className="mx-0.5 h-5 w-px bg-hairline" />

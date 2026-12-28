@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Attach } from "../assistant.ts";
-import { addFiles, pastedName, readable } from "./attach.ts";
+import { addFiles, copiedPictures, pastedName, readable } from "./attach.ts";
 
 const local = (name: string, size = 10): Attach => ({ kind: "file", path: `/home/me/${name}`, name, size });
 const ofEmail = (email: number, index: number): Attach => ({ kind: "email", email, index, name: "terms.pdf", size: 10 });
@@ -41,4 +41,10 @@ test("a copied picture gets a name, and a copied file keeps its own", () => {
   assert.equal(pastedName("", "image/jpeg"), "Pasted picture.jpg");
   assert.equal(pastedName("quote.pdf", "application/pdf"), "quote.pdf");
   assert.equal(pastedName("", ""), "Pasted file");
+});
+
+test("pictures come off the clipboard, and nothing else does", async () => {
+  const item = (...types: string[]) => ({ types, getType: async (type: string) => new Blob(["ABC"], { type }) });
+  const files = await copiedPictures([item("text/html", "image/png"), item("text/plain")]);
+  assert.deepEqual(files.map((f) => [f.type, f.size, pastedName(f.name, f.type)]), [["image/png", 3, "Pasted picture.png"]]);
 });
