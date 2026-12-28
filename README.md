@@ -590,6 +590,32 @@ past chats** brings back an earlier chat, which you can continue or delete.
 Chats are saved on your computer, with the files you attached and the pictures
 and PDFs the assistant opened in them; the 50 most recent are kept.
 
+### Labels
+
+You can make labels of your own, each with a name and a color, and put as many
+on an email as you like, beside its Auto-Label. A label never moves an email.
+When you take one off, nothing puts it back but you.
+
+Where your labels go depends on the account:
+
+- **Gmail** gets them as Gmail labels, and **Microsoft 365** as Outlook
+  categories. A label you put on or take off here shows in Gmail or Outlook,
+  and one you put on or take off there, or on another computer, shows here
+  after the next sync. Gmail's label changes on archived email show once
+  Archive or the label's own folder syncs.
+- **Other IMAP servers** have nothing like them, so there your labels stay in
+  spark-rs, on this computer.
+
+Labels aren't created from Gmail's or Outlook's: make one here with the same
+name, in capitals or not, and the email that has it there gets it here. Colors
+stay on this computer. Renaming a label renames it on the email you have here,
+and deleting it takes it off that email. Email spark-rs hasn't downloaded keeps
+the old one in Gmail or Outlook, and Gmail keeps the old label in its list.
+
+Names go up to 50 characters. They can't have `/ , ; " \ * %` in them or be a
+name Gmail, Outlook or spark-rs uses itself, such as Inbox, Important or To
+respond.
+
 ### Auto-Labels and Auto-Drafts
 
 Settings → Inbox Automation turns these on for each account. Both are off

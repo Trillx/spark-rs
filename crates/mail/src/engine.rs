@@ -16,8 +16,8 @@ use futures_util::TryStreamExt;
 use lettre::message::Mailbox;
 use serde::{Deserialize, Serialize};
 use spark_store::{
-    Account, AccountKind, Folder, FolderRole, Location, NewAccount, NewReminder, Pending, Place,
-    Query, Store, now_ms,
+    Account, AccountKind, Folder, FolderRole, LabelNews, Location, NewAccount, NewReminder,
+    Pending, Place, Query, Store, now_ms,
 };
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 
@@ -162,6 +162,11 @@ pub struct Report {
     /// elsewhere: read, flagged, moved or deleted
     /// (`graph::Graph::reconcile_inbox`).
     pub reconciled: usize,
+    /// Emails that had the user's labels put on or taken off elsewhere.
+    pub labels: usize,
+    /// Ids of those of them that got one, and hadn't it all along when the
+    /// label was first read (`LabelNews::put_on`).
+    pub labeled: Vec<i64>,
 }
 
 /// A round that failed part way (`Engine::run_round`): why, and what it
@@ -185,6 +190,7 @@ impl Report {
             + self.accepted
             + self.repaired
             + self.reconciled
+            + self.labels
             > 0
     }
 
@@ -193,6 +199,12 @@ impl Report {
         self.folders_changed |= pushed.folders_changed;
         self.folder_errors
             .extend(pushed.errors.into_iter().map(|e| format!("Drafts: {e}")));
+    }
+
+    /// What the syncs changed of the user's labels.
+    fn relabeled(&mut self, news: LabelNews) {
+        self.labels = news.changed;
+        self.labeled = news.put_on;
     }
 
     fn synced(&mut self, new: Vec<i64>, gone: usize, first: bool) {
@@ -794,7 +806,12 @@ impl Engine {
         let turn = self.turn(account_id);
         let _turn = turn.lock().await;
         let mut report = Report::default();
-        match self.round(account_id, round, &mut report).await {
+        let ended = self.round(account_id, round, &mut report).await;
+        // A failure here leaves them to the next round.
+        if let Ok(news) = self.store().take_label_news(account_id) {
+            report.relabeled(news);
+        }
+        match ended {
             Ok(()) => Ok(report),
             Err(error) => Err(CutShort {
                 error,
@@ -1150,7 +1167,10 @@ impl Engine {
             }
         };
         pace.next = Some(Instant::now() + wait);
-        Ok(stepped?.0)
+        drop(paces);
+        let (mut report, _) = stepped?;
+        report.relabeled(self.store().take_label_news(account_id)?);
+        Ok(report)
     }
 
     /// `backfill`'s step: what it did, and if a pass over older mail ended,
@@ -6484,6 +6504,61 @@ mod tests {
             })
             .unwrap();
         (signed_in(store, base, account.id), account.id)
+    }
+
+    #[tokio::test]
+    async fn a_round_tells_of_labels_put_on_and_off_in_outlook() {
+        use serde_json::json;
+        let (base, _) = graph::tests::stand_in(|path| {
+            Some(match path {
+                "/on" => json!({
+                    "value": [{ "id": "m1", "isRead": false, "categories": ["Clients"] }],
+                    "@odata.deltaLink": "/off",
+                }),
+                "/off" => json!({
+                    "value": [{ "id": "m1", "isRead": false, "categories": [] }],
+                    "@odata.deltaLink": "/quiet",
+                }),
+                "/quiet" => json!({ "value": [], "@odata.deltaLink": "/quiet" }),
+                _ => return None,
+            })
+        })
+        .await;
+        let (engine, account_id) = microsoft_engine(base);
+        let id = {
+            let mut store = engine.store();
+            let draft = spark_store::LabelDraft {
+                name: "Clients".into(),
+                color: "#3366ff".into(),
+                description: String::new(),
+                ai: false,
+            };
+            store.save_label(None, &draft, 1).unwrap();
+            let state = graph::SyncState {
+                delta_link: Some("/on".into()),
+                reply_to_selected: true,
+                categories_selected: true,
+                labels_read: vec!["Clients".into()],
+                ..Default::default()
+            };
+            store.set_sync_state(account_id, &to_json(&state)).unwrap();
+            let m = Incoming {
+                account_id,
+                remote_id: Some("m1".into()),
+                unread: true,
+                ..Default::default()
+            };
+            let (Added::New(id) | Added::Known(id)) = store.add_incoming(&m, false).unwrap();
+            id
+        };
+        let report = engine.run(account_id, true).await.unwrap();
+        assert!(report.changed());
+        assert_eq!((report.labels, &report.labeled[..]), (1, &[id][..]));
+        let report = engine.run(account_id, true).await.unwrap();
+        assert!(report.changed());
+        assert_eq!((report.labels, report.labeled.len()), (1, 0));
+        let report = engine.run(account_id, true).await.unwrap();
+        assert!(!report.changed());
     }
 
     #[tokio::test]

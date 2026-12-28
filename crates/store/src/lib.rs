@@ -46,7 +46,7 @@ pub use drafts::{
 pub use gatekeeper::{
     Change, Decision, GatekeeperMode, Screen, SenderStatus, domain_of, is_public_domain,
 };
-pub use labels::{Label, LabelDraft};
+pub use labels::{Label, LabelDraft, LabelNews, Relabeled, SavedLabel};
 pub use priority::PriorityUndo;
 pub use reminders::{NewReminder, Reminder, ReminderChange, RemovedReminder, Woken};
 pub use rules::{
@@ -206,6 +206,10 @@ pub struct Incoming {
     /// The one-time code it carries for signing in, as the user would type
     /// it (`spark_mail::sign_in_code`).
     pub sign_in_code: Option<String>,
+    /// The labels the server has on it, by name (Outlook's categories);
+    /// `None` when the fetch didn't ask. Those that are the user's own go on
+    /// and off as it says (`labels::observe`).
+    pub labels: Option<Vec<String>>,
     /// How much of the message the fetch brought: only a whole one fills in
     /// the body of one stored without it.
     pub body: Body,
@@ -1029,6 +1033,7 @@ impl Store {
         conn.execute_batch(contacts::WATCH_CONTACTS)?;
         conn.execute_batch(&changes::WATCH_MESSAGES)?;
         conn.execute_batch(drafts::WATCH_SENDS)?;
+        conn.execute_batch(labels::LABEL_NEWS)?;
         Ok(Self {
             conn,
             people: RefCell::default(),
@@ -1230,6 +1235,21 @@ impl Store {
                     "UPDATE reminders SET message_row = ?1 WHERE message_row = ?2",
                     params![twin, id],
                 )?;
+                // The other's own labels, changes queued for them, and whether
+                // rules looked at it, stand.
+                for table in [
+                    "message_labels",
+                    "label_pushes",
+                    "rules_checked",
+                    "rule_runs",
+                ] {
+                    tx.execute(
+                        &format!(
+                            "UPDATE OR IGNORE {table} SET message_id = ?1 WHERE message_id = ?2"
+                        ),
+                        params![twin, id],
+                    )?;
+                }
                 tx.execute("DELETE FROM messages WHERE id = ?1", [id])?;
             }
             (None, None) => {
@@ -2474,6 +2494,22 @@ fn set_sync_state_in(conn: &Connection, id: i64, sync_state: &str) -> Result<()>
 
 /// `Store::add_incoming`, in the caller's transaction.
 fn add_incoming_in(conn: &Connection, m: &Incoming, screen_new_senders: bool) -> Result<Added> {
+    let added = add_to_inbox(conn, m, screen_new_senders)?;
+    observe_labels_in(conn, &added, m)?;
+    Ok(added)
+}
+
+/// What the server says of the labels on `m`, just stored as `added`.
+fn observe_labels_in(conn: &Connection, added: &Added, m: &Incoming) -> Result<()> {
+    if let Some(on_server) = &m.labels {
+        let (Added::New(id) | Added::Known(id)) = added;
+        labels::observe(conn, *id, on_server, matches!(added, Added::New(_)))?;
+    }
+    Ok(())
+}
+
+/// `add_incoming_in`, but for the message's labels.
+fn add_to_inbox(conn: &Connection, m: &Incoming, screen_new_senders: bool) -> Result<Added> {
     if let Some(id) = find_stored(conn, m)? {
         refresh_reply_to(conn, id, m)?;
         refresh_unsubscribe(conn, id, m)?;
@@ -2580,7 +2616,13 @@ fn add_folder_message_in(conn: &Connection, folder_id: i64, m: &Incoming) -> Res
     let role: Option<String> = conn
         .prepare_cached("SELECT role FROM folders WHERE id = ?1")?
         .query_row([folder_id], |r| r.get(0))?;
-    let (state, place) = FolderRole::placement(role.as_deref().and_then(FolderRole::parse));
+    // On Gmail one of the user's labels is a mailbox too. Mail in it isn't
+    // filed there: out of the inbox, it's archived with the label on.
+    let label = labels::label_of_folder(conn, folder_id)?;
+    let (state, place) = match label {
+        Some(_) => (MessageState::Done, Place::Archive),
+        None => FolderRole::placement(role.as_deref().and_then(FolderRole::parse)),
+    };
     let home = (place == Place::Folder).then_some(folder_id);
     let added = if let Some(id) = find_stored(conn, m)? {
         refresh_reply_to(conn, id, m)?;
@@ -2588,14 +2630,27 @@ fn add_folder_message_in(conn: &Connection, folder_id: i64, m: &Incoming) -> Res
         if m.body == Body::Whole {
             fill_in_body_in(conn, id, m)?;
         }
-        let (dirty, remote_place, mailbox): (bool, String, Option<String>) = conn
+        type At = (bool, String, Option<String>, Option<i64>);
+        let (dirty, remote_place, mailbox, remote_folder): At = conn
             .prepare_cached(
-                "SELECT changed_at != 0, remote_place, mailbox FROM messages WHERE id = ?1",
+                "SELECT changed_at != 0, remote_place, mailbox, remote_folder_id
+                 FROM messages WHERE id = ?1",
             )?
-            .query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            .query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        // Mail known from a label's mailbox alone goes to the folder it's
+        // in, and a label's mailbox takes none from the folder it's in.
+        let here = m.uid.is_none() || mailbox.is_none() || mailbox == m.mailbox;
         let claim = !dirty
             && remote_place != "inbox"
-            && (m.uid.is_none() || mailbox.is_none() || mailbox == m.mailbox);
+            && match label {
+                Some(_) => here && (remote_place != "folder" || remote_folder == Some(folder_id)),
+                None => {
+                    here || match &mailbox {
+                        Some(mailbox) => labels::in_label(conn, m.account_id, mailbox)?,
+                        None => false,
+                    }
+                }
+            };
         if claim {
             if let (Some(mailbox), Some(uid)) = (&m.mailbox, m.uid) {
                 // A stale row holding this location would break the unique index.
@@ -2644,6 +2699,7 @@ fn add_folder_message_in(conn: &Connection, folder_id: i64, m: &Incoming) -> Res
         Added::New(id) | Added::Known(id) => id,
     };
     add_member(conn, folder_id, id, m.uid)?;
+    observe_labels_in(conn, &added, m)?;
     if role.as_deref() == Some(FolderRole::Sent.as_str()) {
         gatekeeper::sent(conn, id)?;
     }

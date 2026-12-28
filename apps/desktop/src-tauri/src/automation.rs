@@ -252,7 +252,7 @@ async fn sort_round(app: &AppHandle) -> Duration {
         let told = |changed: &[i64], needs_reply: bool| {
             if !changed.is_empty() {
                 // Rules may wait for the label.
-                crate::rules::labeled(app, changed);
+                crate::rules::labeled(app, &engine, changed);
                 let _ = app.emit("mailbox-changed", ());
                 mailbox.live.nudge(batch.account);
             }
@@ -894,7 +894,7 @@ pub fn replied(app: &AppHandle, reply_to: i64) {
     if let Ok(ids) = changed
         && !ids.is_empty()
     {
-        crate::rules::labeled(app, &ids);
+        crate::rules::labeled(app, engine, &ids);
         let _ = app.emit("mailbox-changed", ());
     }
 }
@@ -1087,7 +1087,7 @@ pub fn set_auto_label(
         .map_err(text)?
     {
         if label.is_some() {
-            crate::rules::labeled(&app, &[id]);
+            crate::rules::labeled(&app, engine, &[id]);
         }
         let _ = app.emit("mailbox-changed", ());
         mailbox.live.nudge(account);

@@ -198,6 +198,10 @@ pub struct FolderView {
     /// It has messages older than the ones synced, which `load_older`
     /// reaches back for.
     pub has_older: bool,
+    /// The user's label it is on Gmail, where a label is a mailbox too: the
+    /// label lists its mail, so it needn't be listed as a folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<i64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -452,8 +456,10 @@ fn from_store(m: spark_store::Message) -> Message {
     }
 }
 
-fn folder_view(f: Folder) -> FolderView {
+/// `labels`: which folders are the user's labels (`Store::label_folders`).
+fn folder_view(f: Folder, labels: &HashMap<i64, i64>) -> FolderView {
     FolderView {
+        label: labels.get(&f.id).copied(),
         has_older: folder_has_older(&f),
         id: f.id,
         account: f.account_id,
@@ -631,8 +637,13 @@ pub fn list_folders(mailbox: State<'_, Mailbox>) -> Result<Vec<FolderView>, Stri
     if !mailbox.live() {
         return Ok(demo::folders());
     }
-    let folders = mailbox.live.engine.store().folders().map_err(text)?;
-    Ok(folders.into_iter().map(folder_view).collect())
+    let store = mailbox.live.engine.store();
+    let labels = store.label_folders().map_err(text)?;
+    let folders = store.folders().map_err(text)?;
+    Ok(folders
+        .into_iter()
+        .map(|f| folder_view(f, &labels))
+        .collect())
 }
 
 /// The folders to keep in sync: those on the sidebar or open. New ones
@@ -692,9 +703,11 @@ pub async fn create_folder(
         .await
         .map_err(text)?;
     let _ = app.emit("folders-changed", ());
-    let folder = mailbox.live.engine.store().folder(id).map_err(text)?;
+    let store = mailbox.live.engine.store();
+    let labels = store.label_folders().map_err(text)?;
+    let folder = store.folder(id).map_err(text)?;
     folder
-        .map(folder_view)
+        .map(|f| folder_view(f, &labels))
         .ok_or_else(|| "The new folder is gone.".to_owned())
 }
 

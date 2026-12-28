@@ -171,6 +171,30 @@ pub struct SyncState {
     /// left it, so a sync needn't list it from the floor up again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seen: Option<Seen>,
+    /// The user's labels, as syncs ask Gmail for them.
+    #[serde(default, skip_serializing_if = "LabelState::is_unused")]
+    pub labels: LabelState,
+}
+
+/// How far syncs have read the user's labels off a Gmail mailbox.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LabelState {
+    /// The labels, by name, that all the mail tracked was read for. For a
+    /// new one it's read whole once, and after that only for changes: those
+    /// are the user's doing elsewhere (`Batch::observe_labels`).
+    #[serde(default)]
+    pub read: Vec<String>,
+    /// Whether the server can be asked: it's Gmail, and what it answered
+    /// could be read. `None` until that's known.
+    #[serde(default)]
+    pub can: Option<bool>,
+}
+
+impl LabelState {
+    fn is_unused(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// What a sync found of the inbox (`SyncState::seen`): its UIDNEXT and how
@@ -243,6 +267,9 @@ pub struct FolderState {
     /// Until then, the UIDs whose Reply-To is still to fetch (as for the inbox).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reply_to_pending: Vec<u32>,
+    /// The user's labels (as for the inbox).
+    #[serde(default, skip_serializing_if = "LabelState::is_unused")]
+    pub labels: LabelState,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -447,6 +474,16 @@ async fn list_all(session: &mut Session) -> Result<Vec<Listed>> {
         .collect())
 }
 
+/// The server's mailboxes by the names the user knows them by, in lower
+/// case, with their own names.
+pub(crate) async fn mailboxes(session: &mut Session) -> Result<HashMap<String, String>> {
+    Ok(list_all(session)
+        .await?
+        .into_iter()
+        .map(|l| (utf7::decode(&l.name).to_lowercase(), l.name))
+        .collect())
+}
+
 /// A mailbox name without the INBOX it's in, on servers that keep every
 /// folder there: "INBOX.Trash" is "Trash". Others are left as they are.
 fn unnested<'a>(name: &'a str, delimiter: Option<&str>) -> &'a str {
@@ -648,17 +685,54 @@ pub async fn sync_folder(
     let known = lock(store).folder_uids(folder.id)?;
     let mut window: Vec<u32> = Vec::new();
     let mut whole = true;
+    let labels = labels_to_read(session, store, folder.account_id, &mut state.labels).await?;
+    let first_read = state.labels.unread(&labels);
+    let mut labeled: HashMap<u32, Vec<String>> = HashMap::new();
     if mailbox.exists > 0 {
         let first = mailbox.exists.saturating_sub(limit) + 1;
-        let fetched = fetch(session, format!("{first}:*"), "(UID FLAGS)").await?;
+        let mut unreadable = false;
+        let fetched = fetch(session, format!("{first}:*"), flags_query(labels.is_some()))
+            .await?
+            .inspect_err(|e| unreadable |= cannot_read(e));
         let completion = flags_in_chunks(fetched, |chunk| {
-            window.extend(chunk.iter().map(|(uid, ..)| *uid));
+            window.extend(chunk.iter().map(|at| at.uid));
             store_flags(store, folder.account_id, &folder.remote_id, chunk, |uid| {
                 known.contains_key(&uid)
-            })
+            })?;
+            if labels.is_none() {
+                return Ok(());
+            }
+            // Gmail leaves the label of the mailbox itself out. By its whole
+            // name: one nested in another ("Work/Clients") is another label.
+            let labels = |at: &Observed| {
+                let mut labels = at.labels.clone()?;
+                labels.push(utf7::decode(&folder.remote_id));
+                Some(labels)
+            };
+            lock(store).batch(|b| {
+                for (at, id) in chunk
+                    .iter()
+                    .filter_map(|at| Some((at, known.get(&at.uid)?)))
+                {
+                    if let Some(labels) = labels(at) {
+                        b.observe_labels(*id, &labels, first_read)?;
+                    }
+                }
+                Ok(())
+            })?;
+            labeled.extend(
+                chunk
+                    .iter()
+                    .filter(|at| !known.contains_key(&at.uid))
+                    .filter_map(|at| Some((at.uid, labels(at)?))),
+            );
+            Ok(())
         })
-        .await?;
-        if let Completion::Partial(said) = completion {
+        .await;
+        if completion.is_err() && unreadable {
+            state.labels.unreadable(&folder.remote_id);
+        }
+        if let Completion::Partial(said) = completion? {
             skipped(&folder.remote_id, "part of the list", &said);
             whole = false;
         }
@@ -741,17 +815,40 @@ pub async fn sync_folder(
                 }
             }
         }
-        members.extend(add_to_folder(store, folder.id, &elsewhere)?);
+        let joined = add_to_folder(store, folder.id, &elsewhere)?;
+        lock(store).batch(|b| {
+            for (id, uid) in &joined {
+                if let Some(labels) = uid.and_then(|uid| labeled.remove(&uid)) {
+                    b.observe_labels(*id, &labels, first_read)?;
+                }
+            }
+            Ok(())
+        })?;
+        members.extend(joined);
         report.changed += elsewhere.len();
         let (mut fetched, _) = fetch_messages(session, &unknown, &folder.remote_id).await?;
         for m in &mut fetched {
             m.account_id = folder.account_id;
+            m.labels = m.uid.and_then(|uid| labeled.remove(&uid));
         }
         members.extend(add_to_folder(store, folder.id, &fetched)?);
         report.changed += fetched.len();
     }
     if whole {
-        report.changed += lock(store).set_folder_members(folder.id, &members)?;
+        state.labels.read = labels.clone().unwrap_or_default();
+        let mut store = lock(store);
+        report.changed += store.set_folder_members(folder.id, &members)?;
+        if labels.is_some() && state.complete {
+            // All the mail in it is listed, so what left it isn't just too
+            // old to be: in a label's mailbox, the label came off.
+            let members: HashSet<i64> = members.iter().map(|(id, _)| *id).collect();
+            let left: Vec<i64> = known
+                .values()
+                .copied()
+                .filter(|id| !members.contains(id))
+                .collect();
+            store.left_label_mailbox(folder.id, &left)?;
+        }
     }
     Ok(report)
 }
@@ -845,7 +942,7 @@ async fn still_there(session: &mut Session, uid: u32) -> Result<bool> {
 }
 
 /// Whether the server has `mailbox`.
-pub(crate) async fn exists(session: &mut Session, mailbox: &str) -> Result<bool> {
+async fn exists(session: &mut Session, mailbox: &str) -> Result<bool> {
     let names: Vec<_> = session
         .list(Some(""), Some(mailbox))
         .await?
@@ -1025,26 +1122,47 @@ pub async fn sync_inbox(
     // Flags of everything else we track in the inbox: with CONDSTORE, of
     // what changed since the last sync.
     let tracked = |uid: u32| uid >= floor && known.contains(&uid);
-    if known.iter().any(|uid| tracked(*uid)) {
+    // On Gmail the user's labels come with the flags, those of the mail just
+    // stored too.
+    let labels = labels_to_read(session, store, account_id, &mut state.labels).await?;
+    if known.iter().any(|uid| tracked(*uid)) || (labels.is_some() && !new.is_empty()) {
+        let first_read = state.labels.unread(&labels);
         let since = match (state.modseq, mailbox.highest_modseq) {
+            // The mail has yet to be read for a label made since.
+            _ if first_read => None,
             // Lower than before (a server that rebuilt its index): all of them.
             (Some(since), Some(now)) if now >= since => Some(since),
             _ => None,
         };
-        let query = match since {
-            Some(since) => format!("(UID FLAGS) (CHANGEDSINCE {since})"),
-            None => "(UID FLAGS)".into(),
-        };
-        let fetched = uid_fetch(session, format!("{floor}:*"), query).await?;
+        let mut query = flags_query(labels.is_some()).to_owned();
+        if let Some(since) = since {
+            query.push_str(&format!(" (CHANGEDSINCE {since})"));
+        }
+        let mut unreadable = false;
+        let fetched = uid_fetch(session, format!("{floor}:*"), query)
+            .await?
+            .inspect_err(|e| unreadable |= cannot_read(e));
         let completion = flags_in_chunks(fetched, |chunk| {
-            store_flags(store, account_id, INBOX, chunk, tracked)
+            store_flags(store, account_id, INBOX, chunk, tracked)?;
+            if labels.is_some() {
+                store_labels(store, account_id, INBOX, chunk, first_read, |uid| {
+                    uid >= floor
+                })?;
+            }
+            Ok(())
         })
-        .await?;
-        // The flags that came are good. The next sync asks for the rest
-        // again: from the same modseq, or all of them.
-        if let Completion::Partial(said) = completion {
-            skipped(INBOX, "some flags", &said);
-            modseq = since;
+        .await;
+        if completion.is_err() && unreadable {
+            state.labels.unreadable(INBOX);
+        }
+        match completion? {
+            Completion::Whole => state.labels.read = labels.unwrap_or_default(),
+            // The flags that came are good. The next sync asks for the rest
+            // again: from the same modseq, or all of them.
+            Completion::Partial(said) => {
+                skipped(INBOX, "some flags", &said);
+                modseq = since;
+            }
         }
     }
     state.modseq = modseq;
@@ -1179,7 +1297,8 @@ pub async fn older_inbox(
             .copied()
             .filter(|uid| !known.contains(uid))
             .collect();
-        let heads = fetch_heads(session, &new, INBOX, &mut state.heads).await?;
+        let mut heads = fetch_heads(session, &new, INBOX, &mut state.heads).await?;
+        fetch_labels(session, store, account_id, &mut heads, &mut state.labels).await?;
         stored += store_new(store, account_id, heads, false)?.0.len();
         // Mail a search stored brings its flags from then: the next sync
         // asks for every flag, not just the changes.
@@ -1368,7 +1487,109 @@ async fn lowest_uid(session: &mut Session, exists: u32) -> Result<Option<u32>> {
     Ok(first.iter().filter_map(|f| f.uid).min())
 }
 
-/// Reads a fetch's UIDs and flags (unread, flagged) `OBSERVE_BATCH`
+/// What a sync asks of mail it lists: with `labels`, Gmail's too.
+fn flags_query(labels: bool) -> &'static str {
+    if labels {
+        "(UID FLAGS X-GM-LABELS)"
+    } else {
+        "(UID FLAGS)"
+    }
+}
+
+/// What the server says of a message it listed.
+#[derive(Debug)]
+struct Observed {
+    uid: u32,
+    unread: bool,
+    flagged: bool,
+    /// Its Gmail labels, if they were asked for.
+    labels: Option<Vec<String>>,
+}
+
+/// The names of the user's labels, if a sync of account `account_id` is to
+/// read its mail's: it has some, and the server is Gmail and could be read
+/// before (`state`).
+async fn labels_to_read(
+    session: &mut Session,
+    store: &Mutex<Store>,
+    account_id: i64,
+    state: &mut LabelState,
+) -> Result<Option<Vec<String>>> {
+    let names = lock(store).label_names(account_id)?;
+    if names.is_empty() {
+        *state = LabelState::default();
+        return Ok(None);
+    }
+    // One made again after it was deleted is new.
+    state.read.retain(|name| names.contains(name));
+    let can = match state.can {
+        Some(can) => can,
+        None => session.capabilities().await?.has_str("X-GM-EXT-1"),
+    };
+    state.can = Some(can);
+    Ok(can.then_some(names))
+}
+
+impl LabelState {
+    /// Whether some of `labels` weren't read for all the mail yet.
+    fn unread(&self, labels: &Option<Vec<String>>) -> bool {
+        labels
+            .iter()
+            .flatten()
+            .any(|name| !self.read.contains(name))
+    }
+
+    /// An answer with labels couldn't be read, which loses the connection:
+    /// they're not asked for in `mailbox` again.
+    fn unreadable(&mut self, mailbox: &str) {
+        if self.can == Some(true) {
+            eprintln!(
+                "spark-rs: {mailbox}: the server's answer couldn't be read; syncs leave its labels out"
+            );
+            self.can = Some(false);
+        }
+    }
+}
+
+/// Adds the Gmail labels of `messages`, just fetched from the selected
+/// mailbox and not stored yet: one fetch for all of them, and none if the
+/// user has no labels. A list the server cuts short leaves the rest as
+/// not asked.
+async fn fetch_labels(
+    session: &mut Session,
+    store: &Mutex<Store>,
+    account_id: i64,
+    messages: &mut [Incoming],
+    state: &mut LabelState,
+) -> Result<()> {
+    let uids: Vec<u32> = messages.iter().filter_map(|m| m.uid).collect();
+    if uids.is_empty()
+        || labels_to_read(session, store, account_id, state)
+            .await?
+            .is_none()
+    {
+        return Ok(());
+    }
+    let mut unreadable = false;
+    let fetched = uid_fetch(session, uid_set(&uids), "(UID X-GM-LABELS)")
+        .await?
+        .inspect_err(|e| unreadable |= cannot_read(e));
+    let fetched = read_fetch(fetched).await;
+    if fetched.is_err() && unreadable {
+        state.unreadable("mail reached back for");
+    }
+    let mut labels: HashMap<u32, Vec<String>> = fetched?
+        .0
+        .into_iter()
+        .filter_map(|f| Some((f.uid?, f.labels?)))
+        .collect();
+    for m in messages {
+        m.labels = m.uid.and_then(|uid| labels.remove(&uid));
+    }
+    Ok(())
+}
+
+/// Reads a fetch's UIDs, flags and labels `OBSERVE_BATCH`
 /// messages at a time, handing each chunk to `each` as it arrives, so the
 /// responses held stay bounded however many come back. If `each` fails,
 /// the rest is read (to leave the session ready for its next command)
@@ -1376,7 +1597,7 @@ async fn lowest_uid(session: &mut Session, exists: u32) -> Result<Option<u32>> {
 /// flags that came were handed on, and are good.
 async fn flags_in_chunks(
     fetched: impl futures_util::Stream<Item = async_imap::error::Result<Fetched>>,
-    mut each: impl FnMut(&[(u32, bool, bool)]) -> Result<()>,
+    mut each: impl FnMut(&[Observed]) -> Result<()>,
 ) -> Result<Completion> {
     let mut fetched = std::pin::pin!(fetched);
     let mut chunk = Vec::with_capacity(OBSERVE_BATCH);
@@ -1390,7 +1611,12 @@ async fn flags_in_chunks(
             continue;
         };
         let (unread, flagged) = read_flags(&fetch);
-        chunk.push((uid, unread, flagged));
+        chunk.push(Observed {
+            uid,
+            unread,
+            flagged,
+            labels: fetch.labels,
+        });
         if chunk.len() == OBSERVE_BATCH {
             handed = each(&chunk);
             chunk.clear();
@@ -1409,12 +1635,32 @@ fn store_flags(
     store: &Mutex<Store>,
     account_id: i64,
     mailbox: &str,
-    flags: &[(u32, bool, bool)],
+    flags: &[Observed],
     wanted: impl Fn(u32) -> bool,
 ) -> Result<()> {
     Ok(lock(store).batch(|b| {
-        for &(uid, unread, flagged) in flags.iter().filter(|(uid, ..)| wanted(*uid)) {
-            b.observe_flags(account_id, mailbox, uid, unread, flagged)?;
+        for at in flags.iter().filter(|at| wanted(at.uid)) {
+            b.observe_flags(account_id, mailbox, at.uid, at.unread, at.flagged)?;
+        }
+        Ok(())
+    })?)
+}
+
+/// `store_flags` for the labels: those that are the user's own go on and
+/// off the mail as the server has them.
+fn store_labels(
+    store: &Mutex<Store>,
+    account_id: i64,
+    mailbox: &str,
+    observed: &[Observed],
+    first_read: bool,
+    wanted: impl Fn(u32) -> bool,
+) -> Result<()> {
+    Ok(lock(store).batch(|b| {
+        for at in observed.iter().filter(|at| wanted(at.uid)) {
+            if let Some(labels) = &at.labels {
+                b.observe_labels_at(account_id, mailbox, at.uid, labels, first_read)?;
+            }
         }
         Ok(())
     })?)
@@ -1512,6 +1758,7 @@ pub async fn search_server(
         return Ok(0);
     };
     let mut stored = 0;
+    let mut labels = state.labels.clone();
     // Mail filled in so far, which needn't be again.
     let mut filled = HashSet::new();
 
@@ -1528,7 +1775,8 @@ pub async fn search_server(
         let found = uid_search(session, &keys).await?;
         let hits = newest(found.clone(), |uid| uid < floor && !known.contains(&uid));
         for batch in hits.chunks(FETCH_BATCH) {
-            let (fetched, _) = fetch_messages(session, batch, INBOX).await?;
+            let (mut fetched, _) = fetch_messages(session, batch, INBOX).await?;
+            fetch_labels(session, store, account.id, &mut fetched, &mut labels).await?;
             // Some the background download may have stored meanwhile.
             let (new, bodies) = store_new(store, account.id, fetched, false)?;
             stored += new.len() + bodies.len();
@@ -1665,6 +1913,7 @@ pub async fn search_server(
 
     for batch in unknown.chunks(FETCH_BATCH) {
         let (mut fetched, _) = fetch_messages(session, batch, &folder.remote_id).await?;
+        fetch_labels(session, store, account.id, &mut fetched, &mut labels).await?;
         for m in &mut fetched {
             m.account_id = account.id;
         }
@@ -2216,7 +2465,21 @@ pub async fn push(
         let destination = folder(state, p.place)
             .or_else(|| p.folder.as_ref().map(|(_, home)| home.clone()))
             .unwrap_or_else(|| mailbox.clone());
-        let how = transfer(server, state, &mailbox);
+        // Archived mail known from a Gmail label's mailbox is as archived
+        // there as in All Mail: it stays, with the label on.
+        let in_label = server.gmail && lock(store).is_label_mailbox(p.id, &mailbox)?;
+        let destination =
+            if in_label && (p.place, p.remote_place) == (Place::Archive, Place::Archive) {
+                mailbox.clone()
+            } else {
+                destination
+            };
+        let how = if in_label {
+            // Moved out of it, the label would come off.
+            Transfer::Copy
+        } else {
+            transfer(server, state, &mailbox)
+        };
         if destination != mailbox && how == Transfer::Unsupported {
             return Err(Error::Server(
                 "This mail server needs MOVE or UIDPLUS to move mail safely.".into(),
@@ -2748,7 +3011,7 @@ async fn out_of_blocked(
 }
 
 /// Whether a stored UID belongs to the mailbox generation selected now.
-fn uid_is_current(
+pub(crate) fn uid_is_current(
     store: &Mutex<Store>,
     state: &SyncState,
     p: &Pending,
@@ -2906,6 +3169,8 @@ struct Fetched {
     structure: Option<Structure>,
     /// INTERNALDATE, in milliseconds.
     arrived: Option<i64>,
+    /// Its Gmail labels, as the user knows them.
+    labels: Option<Vec<String>>,
 }
 
 impl Fetched {
@@ -2955,6 +3220,9 @@ impl Fetched {
                     fetched.structure = Some(Structure::of(structure));
                 }
                 AttributeValue::InternalDate(date) => fetched.arrived = internal_date(date),
+                AttributeValue::GmailLabels(labels) => {
+                    fetched.labels = Some(labels.iter().map(|l| utf7::decode(l)).collect());
+                }
                 _ => {}
             }
         }

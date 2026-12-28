@@ -89,6 +89,7 @@ pub fn folders() -> Vec<FolderView> {
             selectable: true,
             synced: true,
             has_older: false,
+            label: None,
         })
         .collect()
 }

@@ -135,6 +135,8 @@ struct Shared {
     broken: HashMap<u32, &'static str>,
     /// Messages (by id) whose body comes as NIL, in a FETCH that ends OK.
     bodiless: HashSet<u32>,
+    /// It's Gmail, with these labels on messages (by id), as sent.
+    gmail: Option<HashMap<u32, Vec<&'static str>>>,
     tally: Tally,
 }
 
@@ -165,6 +167,7 @@ impl StandIn {
             refuse: None,
             broken: HashMap::new(),
             bodiless: HashSet::new(),
+            gmail: None,
             tally: Tally::default(),
         }));
         let shared = state.clone();
@@ -210,6 +213,22 @@ impl StandIn {
     /// Answers message `id`'s body as NIL from now on, and the fetch OK.
     fn without_body(&self, id: u32) {
         self.state.lock().unwrap().bodiless.insert(id);
+    }
+
+    /// Gives message `id` in `mailbox` these Gmail labels, as another app
+    /// would.
+    fn label(&self, mailbox: &str, id: u32, labels: &[&'static str]) {
+        self.state
+            .lock()
+            .unwrap()
+            .gmail
+            .get_or_insert_default()
+            .insert(id, labels.to_vec());
+        self.with(mailbox, |b| {
+            let uid = b.uid_of(id);
+            b.modseq += 1;
+            b.by_uid.get_mut(&uid).unwrap().modseq = b.modseq;
+        });
     }
 
     fn heal(&self) {
@@ -258,7 +277,12 @@ fn respond(
     }
     if upper == "CAPABILITY" {
         let condstore = if state.condstore { " CONDSTORE" } else { "" };
-        return (format!("* CAPABILITY IMAP4rev1{condstore}\r\n"), 0, "OK");
+        let gmail = state.gmail.as_ref().map_or("", |_| " X-GM-EXT-1");
+        return (
+            format!("* CAPABILITY IMAP4rev1{condstore}{gmail}\r\n"),
+            0,
+            "OK",
+        );
     }
     if let Some(name) = ["SELECT ", "EXAMINE "]
         .iter()
@@ -346,6 +370,13 @@ fn respond(
                 .filter_map(|(on, flag)| on.then_some(flag))
                 .collect();
             parts.push(format!("FLAGS ({})", flags.join(" ")));
+        }
+        if items.contains("X-GM-LABELS") {
+            let Some(labels) = &state.gmail else {
+                return (String::new(), 0, "BAD");
+            };
+            let labels = labels.get(&m.id).map(|l| l.join(" ")).unwrap_or_default();
+            parts.push(format!("X-GM-LABELS ({labels})"));
         }
         if changed_since.is_some() {
             parts.push(format!("MODSEQ ({})", m.modseq));
@@ -1647,4 +1678,316 @@ async fn a_broken_message_still_fails_the_uid_fetches() {
     assert!(refused.is_err(), "{refused:?}");
     assert_eq!(cached.state, before);
     assert_eq!(cached.in_inbox(), inbox);
+}
+
+// ---- the user's labels on Gmail ----
+
+/// A Gmail account whose inbox has messages 1 to 5, synced once, with the
+/// user's labels `names`; and the labels' ids.
+async fn gmail(
+    names: &[&str],
+    mailboxes: &[(&str, Remote)],
+) -> (StandIn, Mutex<Store>, i64, SyncState, Session, Vec<i64>) {
+    let mut remotes = HashMap::from([(INBOX.to_owned(), Remote::new(5, 1))]);
+    for (name, remote) in mailboxes {
+        let remote = Remote {
+            by_uid: remote.by_uid.clone(),
+            ..*remote
+        };
+        remotes.insert((*name).to_owned(), remote);
+    }
+    let stand_in = StandIn::start(remotes, true).await;
+    stand_in.state.lock().unwrap().gmail = Some(HashMap::new());
+    let mut store = Store::open_in_memory().unwrap();
+    let account_id = store
+        .add_account(&NewAccount {
+            kind: AccountKind::Gmail,
+            email: "me@x.test",
+            name: "Me",
+            label: "Test",
+            config: "{}",
+        })
+        .unwrap()
+        .id;
+    let labels = names.iter().map(|name| make(&mut store, name)).collect();
+    let store = Mutex::new(store);
+    let mut session = login(&stand_in.server, "me", "pw").await.unwrap();
+    let mut state = SyncState::default();
+    sync_inbox(&mut session, &store, account_id, &mut state)
+        .await
+        .unwrap();
+    lock(&store).take_label_news(account_id).unwrap();
+    (stand_in, store, account_id, state, session, labels)
+}
+
+fn make(store: &mut Store, name: &str) -> i64 {
+    let draft = spark_store::LabelDraft {
+        name: name.into(),
+        color: "#3366ff".into(),
+        description: String::new(),
+        ai: false,
+    };
+    store.save_label(None, &draft, 1).unwrap().label.id
+}
+
+#[tokio::test]
+async fn gmails_labels_come_with_the_flags() {
+    let (stand_in, store, account, mut state, mut session, labels) =
+        gmail(&["Clients", "Müller"], &[]).await;
+    let first = stand_in.take_tally();
+    // Asked for with what the sync asks anyway, not message by message.
+    let asked: Vec<&String> = first
+        .commands
+        .iter()
+        .filter(|c| c.contains("X-GM-LABELS"))
+        .collect();
+    assert_eq!(asked, ["UID FETCH 1:* (UID FLAGS X-GM-LABELS)"]);
+
+    stand_in.label(
+        INBOX,
+        2,
+        &["\"\\\\Important\"", "clients", "\"M&APw-ller\"", "Holiday"],
+    );
+    let modseq = state.modseq.unwrap();
+    sync_inbox(&mut session, &store, account, &mut state)
+        .await
+        .unwrap();
+    assert_eq!(message(&store, 2).labels, labels);
+    let id = message(&store, 2).id;
+    assert_eq!(
+        lock(&store).take_label_news(account).unwrap().put_on,
+        [id],
+        "news for rules"
+    );
+    assert_eq!(lock(&store).labels().unwrap().len(), 2, "none made here");
+    let tally = stand_in.take_tally();
+    assert!(
+        tally.asked(&format!(
+            "UID FETCH 1:* (UID FLAGS X-GM-LABELS) (CHANGEDSINCE {modseq})"
+        )),
+        "{tally:?}"
+    );
+
+    // Taken off in Gmail: as if the user took it off here.
+    stand_in.label(INBOX, 2, &["\"M&APw-ller\""]);
+    sync_inbox(&mut session, &store, account, &mut state)
+        .await
+        .unwrap();
+    assert_eq!(message(&store, 2).labels, labels[1..]);
+    assert!(!lock(&store).add_label_automatically(id, labels[0]).unwrap());
+}
+
+#[tokio::test]
+async fn new_gmail_mail_has_its_labels_after_the_sync_that_brings_it() {
+    let (stand_in, store, account, mut state, mut session, labels) = gmail(&["Clients"], &[]).await;
+    stand_in.with(INBOX, |b| b.arrive(6));
+    stand_in.label(INBOX, 6, &["Clients"]);
+    let report = sync_inbox(&mut session, &store, account, &mut state)
+        .await
+        .unwrap();
+    assert_eq!(report.new.len(), 1);
+    assert_eq!(message(&store, 6).labels, labels);
+}
+
+#[tokio::test]
+async fn a_label_made_later_is_read_off_all_the_inbox_once() {
+    let (stand_in, store, account, mut state, mut session, _) = gmail(&[], &[]).await;
+    let tally = stand_in.take_tally();
+    assert!(!tally.asked("X-GM-LABELS"), "no labels to read: {tally:?}");
+    stand_in.label(INBOX, 3, &["Clients"]);
+    sync_inbox(&mut session, &store, account, &mut state)
+        .await
+        .unwrap();
+    let clients = make(&mut lock(&store), "Clients");
+    assert!(message(&store, 3).labels.is_empty());
+    stand_in.take_tally();
+    for _ in 0..2 {
+        sync_inbox(&mut session, &store, account, &mut state)
+            .await
+            .unwrap();
+    }
+    assert_eq!(message(&store, 3).labels, [clients]);
+    let fetches: Vec<String> = stand_in
+        .take_tally()
+        .commands
+        .into_iter()
+        .filter(|c| c.contains("X-GM-LABELS"))
+        .collect();
+    assert_eq!(fetches.len(), 2);
+    assert_eq!(fetches[0], "UID FETCH 1:* (UID FLAGS X-GM-LABELS)");
+    assert!(fetches[1].contains("CHANGEDSINCE"), "{fetches:?}");
+    let news = lock(&store).take_label_news(account).unwrap();
+    assert_eq!(
+        (news.changed, news.put_on.len()),
+        (1, 0),
+        "it had it before"
+    );
+
+    // And a quiet sync writes nothing.
+    let quiet = state.clone();
+    let (_, mark) = lock(&store).messages_marked().unwrap();
+    sync_inbox(&mut session, &store, account, &mut state)
+        .await
+        .unwrap();
+    assert_eq!(state, quiet);
+    let changes = lock(&store).message_changes(&mark.unwrap()).unwrap();
+    assert!(changes.unwrap().messages.is_empty());
+}
+
+#[tokio::test]
+async fn a_label_change_gmail_hasnt_heard_of_stands() {
+    let (stand_in, store, account, mut state, mut session, labels) = gmail(&["Clients"], &[]).await;
+    let (on, off) = (message(&store, 1).id, message(&store, 2).id);
+    stand_in.label(INBOX, 1, &[]);
+    stand_in.label(INBOX, 2, &["Clients"]);
+    {
+        let mut store = lock(&store);
+        store.set_label(&[on, off], labels[0], true).unwrap();
+        store.set_label(&[off], labels[0], false).unwrap();
+    }
+    sync_inbox(&mut session, &store, account, &mut state)
+        .await
+        .unwrap();
+    assert_eq!(message(&store, 1).labels, labels);
+    assert!(message(&store, 2).labels.is_empty());
+}
+
+#[tokio::test]
+async fn older_gmail_mail_comes_with_its_labels() {
+    let (stand_in, store, account, mut state, mut session, labels) = gmail(&["Clients"], &[]).await;
+    stand_in.with(INBOX, |b| *b = Remote::new(400, 1));
+    state = SyncState {
+        floor: Some(300),
+        labels: state.labels,
+        uid_validity: Some(1),
+        ..Default::default()
+    };
+    stand_in.label(INBOX, 299, &["Clients"]);
+    stand_in.take_tally();
+    older_inbox(&mut session, &store, account, &mut state)
+        .await
+        .unwrap();
+    assert_eq!(message(&store, 299).labels, labels);
+    let asked = stand_in
+        .take_tally()
+        .commands
+        .iter()
+        .filter(|c| c.contains("X-GM-LABELS"))
+        .count();
+    assert_eq!(asked, 1, "one fetch for the lot");
+}
+
+#[tokio::test]
+async fn a_labels_mailbox_says_which_mail_has_it() {
+    let mut clients = Remote::new(2, 1);
+    clients.by_uid.insert(
+        9,
+        Stored {
+            id: 77,
+            seen: true,
+            flagged: false,
+            modseq: 1,
+        },
+    );
+    clients.next_uid = 10;
+    let (stand_in, store, account, mut state, mut session, labels) =
+        gmail(&["Clients"], &[("Clients", clients)]).await;
+    lock(&store)
+        .replace_folders(
+            account,
+            &[RemoteFolder {
+                remote_id: "Clients".into(),
+                parent: None,
+                name: "Clients".into(),
+                role: None,
+                selectable: true,
+            }],
+        )
+        .unwrap();
+    let folder = lock(&store).folders().unwrap().remove(0);
+    let mut folder_state = FolderState::default();
+    sync_folder(&mut session, &store, &folder, &mut folder_state)
+        .await
+        .unwrap();
+    // Gmail doesn't name the label of the mailbox it's in.
+    for id in [1, 2, 77] {
+        assert_eq!(message(&store, id).labels, labels, "{id}");
+    }
+    // It moved nothing: inbox mail stays, and the rest is archived.
+    assert_eq!(message(&store, 1).state, spark_store::MessageState::Inbox);
+    assert_eq!(message(&store, 77).state, spark_store::MessageState::Done);
+    assert!(
+        lock(&store)
+            .pending(account, i64::MAX, 0)
+            .unwrap()
+            .is_empty()
+    );
+
+    // Taken off the archived one in Gmail: it left the mailbox.
+    stand_in.with("Clients", |b| b.expunge(77));
+    sync_folder(&mut session, &store, &folder, &mut folder_state)
+        .await
+        .unwrap();
+    assert!(message(&store, 77).labels.is_empty());
+    assert_eq!(message(&store, 1).labels, labels);
+
+    // The inbox says the same of the mail in it.
+    stand_in.label(INBOX, 1, &["Clients"]);
+    stand_in.label(INBOX, 2, &["Clients"]);
+    sync_inbox(&mut session, &store, account, &mut state)
+        .await
+        .unwrap();
+    assert_eq!(message(&store, 1).labels, labels);
+}
+
+#[tokio::test]
+async fn labels_that_cant_be_read_arent_asked_for_again() {
+    let (stand_in, store, account, mut state, mut session, _) = gmail(&["Clients"], &[]).await;
+    // No label is a list.
+    stand_in.label(INBOX, 1, &["(Clients)"]);
+    let failed = sync_inbox(&mut session, &store, account, &mut state).await;
+    assert!(failed.is_err());
+    assert_eq!(state.labels.can, Some(false));
+    let mut session = login(&stand_in.server, "me", "pw").await.unwrap();
+    stand_in.take_tally();
+    stand_in.with(INBOX, |b| b.set_flags(1, false, true));
+    sync_inbox(&mut session, &store, account, &mut state)
+        .await
+        .unwrap();
+    assert!(message(&store, 1).pinned);
+    assert!(!stand_in.take_tally().asked("X-GM-LABELS"));
+}
+
+#[tokio::test]
+async fn other_imap_servers_arent_asked_for_labels() {
+    let mut cached = Cached::synced(true).await;
+    make(&mut lock(&cached.store), "Clients");
+    cached.sync().await.unwrap();
+    let tally = cached.stand_in.take_tally();
+    assert!(!tally.asked("X-GM") && !tally.asked("CAPABILITY"));
+    assert!(tally.asked("(UID FLAGS) (CHANGEDSINCE"));
+}
+
+#[tokio::test]
+async fn a_nested_gmail_label_isnt_the_users_of_its_last_name() {
+    let (_stand_in, store, account, _, mut session, _) =
+        gmail(&["Clients"], &[("Work/Clients", Remote::new(2, 1))]).await;
+    lock(&store)
+        .replace_folders(
+            account,
+            &[RemoteFolder {
+                remote_id: "Work/Clients".into(),
+                parent: None,
+                name: "Clients".into(),
+                role: None,
+                selectable: true,
+            }],
+        )
+        .unwrap();
+    let folder = lock(&store).folders().unwrap().remove(0);
+    sync_folder(&mut session, &store, &folder, &mut FolderState::default())
+        .await
+        .unwrap();
+    assert_eq!(listed_in(&store, &folder), 2);
+    assert!(message(&store, 1).labels.is_empty());
 }

@@ -11,6 +11,7 @@ mod chime;
 mod demo;
 mod files;
 mod gifs;
+mod labels;
 mod live;
 mod mailbox;
 mod mailto;
@@ -229,6 +230,10 @@ fn main() {
             rules::apply_rule,
             rules::undo_rule_runs,
             rules::list_rule_runs,
+            labels::list_labels,
+            labels::save_label,
+            labels::delete_label,
+            labels::label_messages,
             prefs::get_prefs,
             prefs::save_prefs,
             notify::test_notification,

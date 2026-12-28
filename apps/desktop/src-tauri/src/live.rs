@@ -656,7 +656,7 @@ async fn work(
             // What the user asks for meanwhile goes first: the step stops,
             // and may have kept some of what it did.
             tokio::select! {
-                () = backfill(&engine, account_id, &mut untold) => {}
+                () = backfill(&app, &engine, account_id, &mut untold) => {}
                 () = wake.notified() => {
                     untold.held = true;
                     wake.notify_one();
@@ -930,9 +930,12 @@ fn idle(asks: &Asks) -> bool {
 /// (`Engine::backfill`). What it changed the UI hears in a while
 /// (`untold`). A failure is only noted: the engine waits longer before the
 /// next step.
-async fn backfill(engine: &Engine, account_id: i64, untold: &mut Untold) {
+async fn backfill(app: &AppHandle, engine: &Engine, account_id: i64, untold: &mut Untold) {
     match engine.backfill(account_id).await {
-        Ok(report) => untold.held |= report.changed(),
+        Ok(report) => {
+            untold.held |= report.changed();
+            crate::labels::went_on(app, engine, &report.labeled);
+        }
         Err(e) => eprintln!("spark-rs: downloading older mail for account {account_id}: {e}"),
     }
 }
@@ -980,6 +983,7 @@ fn tell(app: &AppHandle, engine: &Engine, account_id: i64, report: &Report, unto
     if !report.arrived.is_empty() {
         crate::automation::wake(app);
     }
+    crate::labels::went_on(app, engine, &report.labeled);
 }
 
 fn has_older(engine: &Engine, account_id: i64) -> bool {

@@ -456,7 +456,7 @@ fn a_label_that_comes_late_doesnt_move_mail_a_rule_or_the_user_moved() {
     };
     store.update(dealt_with, &done, NOW).unwrap();
     for id in [ruled, dealt_with] {
-        assert!(add_label(&store.conn, id, po).unwrap());
+        assert!(labels::add_automatically(&store.conn, id, po).unwrap());
     }
     run(&mut store, &[ruled, dealt_with]);
     // Where the first rule put it, with what else the second does.
@@ -702,7 +702,7 @@ fn undo_puts_back_what_the_run_changed() {
         &mut store,
         &draft("Labeled", vec![has_po], vec![RuleAction::Done]),
     );
-    add_label(&store.conn, id, po).unwrap();
+    labels::add_automatically(&store.conn, id, po).unwrap();
     assert!(store.rule_candidates().unwrap().is_empty());
     assert_eq!(run(&mut store, &[id]), Sorted::default());
 }
@@ -745,7 +745,7 @@ fn undo_leaves_what_the_user_did_since() {
         (Some(bills), false, false)
     );
     // Still taken off, so nothing puts it back.
-    assert!(!add_label(&store.conn, id, po).unwrap());
+    assert!(!labels::add_automatically(&store.conn, id, po).unwrap());
 }
 
 #[test]

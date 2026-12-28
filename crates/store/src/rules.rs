@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AutoLabel, Error, Message, MessageState, Patch, Result, Store, attachments_from_json,
-    category_str, from_json, json, message_in, refused, set_muted_in,
+    category_str, from_json, json, labels, message_in, refused, set_muted_in,
 };
 
 /// Version 33. Safe to run again over itself.
@@ -830,7 +830,7 @@ impl Store {
                 }
             }
             for label in undo.labels {
-                remove_label(&tx, id, label)?;
+                labels::take_back(&tx, id, label)?;
             }
             sorted.runs.push(*run);
             sorted.accounts.insert(m.account_id);
@@ -984,7 +984,7 @@ fn perform(
             }
             RuleAction::Label { label } => {
                 if let Some(name) = label_name(conn, *label)?
-                    && add_label(conn, id, *label)?
+                    && labels::add_automatically(conn, id, *label)?
                 {
                     undo.labels.push(*label);
                     did.push(format!("Labeled {name}"));
@@ -1043,49 +1043,6 @@ fn perform(
     if !sorted.changed.contains(&id) {
         sorted.changed.push(id);
     }
-    Ok(())
-}
-
-/// Puts one of the user's labels on an email, and queues that for the
-/// server, unless it's on or the user took it off. Returns whether it went
-/// on. What puts labels on by hand is `labels`' to do; rules only need this.
-fn add_label(conn: &Connection, id: i64, label: i64) -> Result<bool> {
-    let added = conn
-        .prepare_cached(
-            "INSERT OR IGNORE INTO message_labels (message_id, label_id) VALUES (?1, ?2)",
-        )?
-        .execute(params![id, label])?
-        > 0;
-    if added {
-        push_label(conn, id, label, true)?;
-    }
-    Ok(added)
-}
-
-/// Undoes `add_label`, unless the user took it off since. A rule (or AI)
-/// may put it on again: the user undid the rule, they didn't take it off.
-fn remove_label(conn: &Connection, id: i64, label: i64) -> Result<()> {
-    let removed = conn.execute(
-        "DELETE FROM message_labels WHERE message_id = ?1 AND label_id = ?2 AND taken_off = 0",
-        params![id, label],
-    )? > 0;
-    if removed {
-        push_label(conn, id, label, false)?;
-    }
-    Ok(())
-}
-
-/// Queues putting a label on an email's server copy, or taking it off, in
-/// the accounts that keep labels there.
-fn push_label(conn: &Connection, id: i64, label: i64, adding: bool) -> Result<()> {
-    conn.prepare_cached(
-        "INSERT INTO label_pushes (message_id, name, adding)
-         SELECT m.id, l.name, ?3 FROM messages m
-         JOIN accounts a ON a.id = m.account_id JOIN labels l ON l.id = ?2
-         WHERE m.id = ?1 AND a.kind != 'imap'
-         ON CONFLICT (message_id, name) DO UPDATE SET adding = excluded.adding",
-    )?
-    .execute(params![id, label, adding])?;
     Ok(())
 }
 

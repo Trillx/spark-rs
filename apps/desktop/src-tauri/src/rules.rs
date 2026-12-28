@@ -172,12 +172,10 @@ pub fn announce(app: &AppHandle, engine: &Engine, account: i64, arrived: &[i64],
 /// A label went on these emails, an Auto-Label or one of the user's: runs
 /// the rules that waited for it, and tells the UI, the servers and the user
 /// what came of it. Call it without holding the store.
-pub fn labeled(app: &AppHandle, ids: &[i64]) {
-    let mailbox = app.state::<Mailbox>();
-    if ids.is_empty() || !mailbox.live() {
+pub fn labeled(app: &AppHandle, engine: &Engine, ids: &[i64]) {
+    if ids.is_empty() {
         return;
     }
-    let engine = &mailbox.live.engine;
     let sorted = run(app, engine, ids);
     tell(app, engine, &sorted);
 }

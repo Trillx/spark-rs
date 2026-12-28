@@ -78,8 +78,11 @@ const REPAIR_REQUEST_TIME: Duration = Duration::from_secs(25);
 /// the user's too (`Graph::older_inbox`, `Graph::reconcile_inbox`).
 const BACKGROUND_REQUEST_TIME: Duration = Duration::from_secs(25);
 /// What the inbox reconcile lists of each message: enough to bring its
-/// flags up to date, and to tell what's left (`Graph::reconcile_inbox`).
-const RECONCILE_SELECT: &str = "id,receivedDateTime,isRead,flag";
+/// flags and labels up to date, and to tell what's left
+/// (`Graph::reconcile_inbox`).
+const RECONCILE_SELECT: &str = "id,receivedDateTime,isRead,flag,categories";
+/// Most pages of mail with a category a lookup lists (`Graph::read_labels`).
+const LABEL_PAGES: usize = 10;
 /// Most messages new to the store a reconcile step stores, one request each:
 /// mail moved into the inbox elsewhere. The rest wait for the next pass.
 const RECONCILE_NEW: usize = 20;
@@ -107,12 +110,12 @@ const FOLDER_SELECT: &str = "id,displayName,childFolderCount";
 
 const SELECT: &str = "subject,from,replyTo,toRecipients,ccRecipients,bccRecipients,receivedDateTime,\
      isRead,flag,bodyPreview,body,hasAttachments,internetMessageId,conversationId,\
-     inferenceClassification";
+     inferenceClassification,categories";
 /// `SELECT` without the body: what reaching back lists of older mail, which
 /// is stored without it (`older_inbox`).
 const HEAD_SELECT: &str = "subject,from,replyTo,toRecipients,ccRecipients,bccRecipients,\
      receivedDateTime,isRead,flag,bodyPreview,hasAttachments,internetMessageId,conversationId,\
-     inferenceClassification";
+     inferenceClassification,categories";
 /// What mail stored without its body lists as its attachment until it's
 /// downloaded, when Graph says it has some (`hasAttachments`).
 pub const UNLISTED_ATTACHMENT: &str = "Attachment";
@@ -170,6 +173,14 @@ pub struct SyncState {
     /// (`Reconcile::before`), when that second held more mail than a page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reconcile_next: Option<String>,
+    /// The delta query selects categories. Cursors from before that are
+    /// replaced once the user has labels to read from them.
+    #[serde(default)]
+    pub categories_selected: bool,
+    /// The user's labels, by name, that the mail having them in Outlook
+    /// already was looked up for (`Graph::read_labels`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels_read: Vec<String>,
 }
 
 /// Where a pass over the stored inbox mail older than the delta query's
@@ -270,8 +281,9 @@ struct Listed {
     #[serde(default)]
     parent_folder_id: Option<String>,
     reply_to: Option<Vec<GraphRecipient>>,
+    categories: Option<Vec<String>>,
 }
-const LISTED: &str = "id,receivedDateTime,isRead,flag,replyTo";
+const LISTED: &str = "id,receivedDateTime,isRead,flag,replyTo,categories";
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct SyncReport {
@@ -338,6 +350,7 @@ pub struct GraphMessage {
     pub internet_message_id: Option<String>,
     pub conversation_id: Option<String>,
     pub inference_classification: Option<String>,
+    pub categories: Option<Vec<String>>,
     /// Its version: every change to it changes this.
     pub change_key: Option<String>,
 }
@@ -445,6 +458,8 @@ enum Delta {
     Changed {
         incoming: Box<Incoming>,
         flags: bool,
+        /// Its categories, if it came with them.
+        labels: Option<Vec<String>>,
     },
 }
 
@@ -687,18 +702,131 @@ impl Graph {
         Ok(())
     }
 
-    /// Brings the inbox into the store through a delta query.
+    /// Brings the inbox into the store through a delta query, and the
+    /// user's labels with it: Outlook's categories.
     pub async fn sync_inbox(
         &self,
         store: &Mutex<Store>,
         account_id: i64,
         state: &mut SyncState,
     ) -> Result<SyncReport> {
-        let replacing_legacy_cursor = !state.reply_to_selected && state.delta_link.is_some();
+        let mut report = self.follow_inbox(store, account_id, state, false).await?;
+        let labels = lock(store).label_names(account_id)?;
+        // One made again after it was deleted is new.
+        state.labels_read.retain(|name| labels.contains(name));
+        if labels.is_empty() {
+            return Ok(report);
+        }
+        if !state.categories_selected {
+            match self.select_categories(store, account_id, state).await {
+                Ok(more) => {
+                    report.new.extend(more.new);
+                    report.gone += more.gone;
+                    report.headers += more.headers;
+                }
+                // What came stands, and the cursor it came by: the next
+                // sync tries again.
+                Err(e) => eprintln!("spark-rs: Outlook's categories have yet to be read: {e}"),
+            }
+        }
+        for name in labels {
+            if state.labels_read.contains(&name) {
+                continue;
+            }
+            match self.read_label(store, account_id, &name).await {
+                Ok(()) => {}
+                // It won't list them next time either. Changes of them come
+                // with the delta query all the same.
+                Err(Error::Server(e)) => {
+                    eprintln!("spark-rs: Outlook can't list the mail labeled {name}: {e}");
+                }
+                Err(e) => {
+                    eprintln!("spark-rs: the mail labeled {name} has yet to be read: {e}");
+                    break;
+                }
+            }
+            state.labels_read.push(name);
+        }
+        Ok(report)
+    }
+
+    /// Replaces the delta cursor, made before categories were selected (it
+    /// keeps to what it selected then), with one that has them. That lists
+    /// the window's mail again, so an old window starts over where a new
+    /// account's would: what's older is for `reconcile_inbox` to follow, as
+    /// mail reached back for is. If it fails, `state` is as it was.
+    async fn select_categories(
+        &self,
+        store: &Mutex<Store>,
+        account_id: i64,
+        state: &mut SyncState,
+    ) -> Result<SyncReport> {
+        let start = first_sync_since(spark_store::now_ms());
+        let since = state.since.unwrap_or(start);
+        let mut fresh = SyncState {
+            delta_link: None,
+            since: Some(since.max(start)),
+            older_than: state.older_than.or((since < start).then_some(since)),
+            ..state.clone()
+        };
+        let report = self
+            .follow_inbox(store, account_id, &mut fresh, true)
+            .await?;
+        *state = fresh;
+        Ok(report)
+    }
+
+    /// Puts the user's label `name`, new to the syncs, on the stored mail
+    /// that has it in Outlook already, whatever folder it's in: from here
+    /// on, syncs bring only what changes.
+    async fn read_label(&self, store: &Mutex<Store>, account_id: i64, name: &str) -> Result<()> {
+        #[derive(Deserialize)]
+        struct Labeled {
+            id: String,
+            #[serde(default)]
+            categories: Vec<String>,
+        }
+        let mut next = Some(format!(
+            "/me/messages?$filter={}&$select=id,categories&$top={MAX_PAGE}",
+            path(&format!(
+                "categories/any(c:c eq '{}')",
+                name.replace('\'', "''")
+            ))
+        ));
+        for _ in 0..LABEL_PAGES {
+            let Some(url) = next.take() else { break };
+            let request = self
+                .request(Method::GET, &url)
+                .timeout(BACKGROUND_REQUEST_TIME);
+            let page: Page<Labeled> = self.json(request).await?;
+            lock(store).batch(|b| {
+                for m in &page.value {
+                    b.observe_labels_of(account_id, &m.id, &m.categories, true)?;
+                }
+                Ok(())
+            })?;
+            next = page.next_link;
+        }
+        Ok(())
+    }
+
+    /// `sync_inbox`'s delta query, from where the last one ended or, with
+    /// no cursor, over its whole window: the account's first, unless it's
+    /// `replacing` a cursor, which tells of what left the inbox since too.
+    async fn follow_inbox(
+        &self,
+        store: &Mutex<Store>,
+        account_id: i64,
+        state: &mut SyncState,
+        replacing: bool,
+    ) -> Result<SyncReport> {
+        let replacing_legacy_cursor =
+            replacing || (!state.reply_to_selected && state.delta_link.is_some());
         if !state.reply_to_selected {
             state.delta_link = None;
         }
-        let first = state.delta_link.is_none();
+        let fresh = state.delta_link.is_none();
+        let first = fresh && !replacing;
         let mut report = SyncReport {
             first,
             ..Default::default()
@@ -737,9 +865,9 @@ impl Graph {
                 .header("Prefer", "outlook.body-content-type=\"html\"");
             let page: DeltaPage = match self.json(request).await {
                 // The delta token expired: start over.
-                Err(Error::Gone) if !first => {
+                Err(Error::Gone) if !fresh => {
                     state.delta_link = None;
-                    return Box::pin(self.sync_inbox(store, account_id, state)).await;
+                    return Box::pin(self.follow_inbox(store, account_id, state, false)).await;
                 }
                 other => other?,
             };
@@ -772,6 +900,7 @@ impl Graph {
                             incoming.body = Body::Partial;
                         }
                         Delta::Changed {
+                            labels: incoming.labels.take(),
                             incoming: Box::new(incoming),
                             // A header-only delta must not overwrite the stored flags.
                             flags: m.is_read.is_some(),
@@ -787,6 +916,7 @@ impl Graph {
                     Delta::Changed {
                         incoming,
                         flags: true,
+                        ..
                     } if !known.contains(&m.id) => Some((m, &mut **incoming)),
                     _ => None,
                 })
@@ -798,10 +928,19 @@ impl Graph {
                         Delta::Gone(remote_id) => {
                             report.gone += b.observe_gone_remote(account_id, remote_id)?;
                         }
-                        Delta::Changed { incoming, flags } => {
+                        Delta::Changed {
+                            incoming,
+                            flags,
+                            labels,
+                        } => {
                             report.headers += usize::from(b.observe_reply_to(incoming)?);
                             if *flags && let Added::New(id) = b.add_incoming(incoming, !first)? {
                                 report.new.push(id);
+                            }
+                            // Only a cursor tells what changed since: a
+                            // fresh listing, what there is.
+                            if let (Some(id), Some(labels)) = (&incoming.remote_id, labels) {
+                                b.observe_labels_of(account_id, id, labels, fresh)?;
                             }
                         }
                     }
@@ -819,6 +958,7 @@ impl Graph {
                     })?;
                     state.delta_link = Some(delta);
                     state.reply_to_selected = true;
+                    state.categories_selected |= fresh;
                     return Ok(report);
                 }
                 (None, None) => {
@@ -972,6 +1112,7 @@ impl Graph {
                             .map(|recipients| recipients.iter().filter_map(display).collect()),
                         unread,
                         flagged,
+                        labels: listed.categories.clone(),
                         ..Default::default()
                     };
                     (incoming, None)
@@ -1328,6 +1469,7 @@ impl Graph {
                         .flag
                         .as_ref()
                         .is_some_and(|f| f.flag_status == "flagged"),
+                    labels: listed.categories.clone(),
                     ..Default::default()
                 };
                 changed += usize::from(b.observe_listed(&flags)?);
@@ -2839,6 +2981,7 @@ pub fn to_incoming(account_id: i64, m: &GraphMessage) -> Incoming {
         category,
         unread: !m.is_read.unwrap_or(false),
         flagged: m.flag.as_ref().is_some_and(|f| f.flag_status == "flagged"),
+        labels: m.categories.clone(),
         sign_in_code,
         body: if body_missing {
             Body::Missing
@@ -4271,6 +4414,274 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(asked.len(), 1, "{paths:?}");
         assert!(asked[0].starts_with("/me/messages/n2/"));
+    }
+
+    fn make_label(store: &Mutex<Store>, name: &str) -> i64 {
+        let draft = spark_store::LabelDraft {
+            name: name.into(),
+            color: "#3366ff".into(),
+            description: String::new(),
+            ai: false,
+        };
+        let saved = lock(store).save_label(None, &draft, 1).unwrap();
+        saved.label.id
+    }
+
+    /// Stores inbox message `id` as Graph's, `days` old; returns its id.
+    fn stored_days_ago(store: &Mutex<Store>, account_id: i64, id: &str, days: i64) -> i64 {
+        let m = Incoming {
+            account_id,
+            remote_id: Some(id.into()),
+            from_address: "ana@contoso.com".into(),
+            date: spark_store::now_ms() - days * DAY_MS,
+            ..Default::default()
+        };
+        let (Added::New(id) | Added::Known(id)) = lock(store).add_incoming(&m, false).unwrap();
+        id
+    }
+
+    fn labels_of(store: &Mutex<Store>, id: i64) -> Vec<i64> {
+        lock(store).message(id).unwrap().unwrap().labels
+    }
+
+    #[tokio::test]
+    async fn outlook_categories_come_with_the_delta() {
+        let (base, seen) = serve(|asked, _| {
+            Answer::json(match asked.path.as_str() {
+                "/delta1" => json!({
+                    "value": [
+                        { "id": "s1", "isRead": true, "categories": ["clients", "Red category"] },
+                        // Only its categories changed.
+                        { "id": "s2", "categories": ["Red category"] },
+                        // Something else did.
+                        { "id": "s3", "isRead": true },
+                        { "id": "s4", "isRead": true, "categories": [] },
+                    ],
+                    "@odata.deltaLink": "/delta2",
+                }),
+                _ => return Answer::status(404),
+            })
+        })
+        .await;
+        let graph = Graph::with_base(&base, "token");
+        let (store, account_id) = microsoft_store();
+        let clients = make_label(&store, "Clients");
+        let ids = ["s1", "s2", "s3", "s4"].map(|id| stored_days_ago(&store, account_id, id, 1));
+        {
+            let mut s = lock(&store);
+            s.set_label(&ids[1..], clients, true).unwrap();
+            for push in s.label_pushes(account_id).unwrap() {
+                // The last one's is still to go to Outlook.
+                if push.message_id != ids[3] {
+                    s.label_pushed(&push).unwrap();
+                }
+            }
+        }
+        let mut state = SyncState {
+            delta_link: Some("/delta1".into()),
+            reply_to_selected: true,
+            categories_selected: true,
+            labels_read: vec!["Clients".into()],
+            ..Default::default()
+        };
+        graph
+            .sync_inbox(&store, account_id, &mut state)
+            .await
+            .unwrap();
+        assert_eq!(labels_of(&store, ids[0]), [clients]);
+        assert!(labels_of(&store, ids[1]).is_empty());
+        assert_eq!(labels_of(&store, ids[2]), [clients]);
+        assert_eq!(labels_of(&store, ids[3]), [clients], "still to be pushed");
+        let s = lock(&store);
+        assert!(!s.add_label_automatically(ids[1], clients).unwrap());
+        assert_eq!(s.labels().unwrap().len(), 1, "none made of Outlook's");
+        assert_eq!(s.take_label_news(account_id).unwrap().put_on, [ids[0]]);
+        assert_eq!(seen.take().len(), 1, "nothing asked but the delta");
+    }
+
+    #[tokio::test]
+    async fn a_first_label_has_the_inbox_and_its_category_read_once() {
+        let (base, seen) = serve(|asked, _| {
+            let (route, query) = asked.path.split_once('?').unwrap_or((&asked.path, ""));
+            let full = |id: &str, categories: Value| {
+                json!({
+                    "id": id, "subject": id, "isRead": false, "categories": categories,
+                    "receivedDateTime": iso_date(spark_store::now_ms() - DAY_MS),
+                    "from": { "emailAddress": { "name": "Ana", "address": "ana@contoso.com" } },
+                    "body": { "contentType": "text", "content": "Hi" },
+                })
+            };
+            Answer::json(match route {
+                // The cursor from before: what it has knows no categories.
+                "/old" => json!({
+                    "value": [{ "id": "new", "subject": "new", "isRead": false,
+                        "receivedDateTime": iso_date(spark_store::now_ms()) }],
+                    "@odata.deltaLink": "/old2",
+                }),
+                "/me/mailFolders/inbox/messages/delta" => {
+                    assert!(query.contains("categories"), "{query}");
+                    json!({
+                        "value": [
+                            full("new", json!([])),
+                            full("s1", json!(["Clients & co's"])),
+                        ],
+                        "@odata.deltaLink": "/fresh2",
+                    })
+                }
+                "/fresh2" => json!({ "value": [], "@odata.deltaLink": "/fresh2" }),
+                "/me/messages" => {
+                    let wanted = path("categories/any(c:c eq 'Clients & co''s')");
+                    assert!(query.starts_with(&format!("$filter={wanted}&")), "{query}");
+                    json!({ "value": [
+                        { "id": "s1", "categories": ["Clients & co's"] },
+                        { "id": "old", "categories": ["Clients & co's"] },
+                        { "id": "never-downloaded", "categories": ["Clients & co's"] },
+                    ] })
+                }
+                _ => return Answer::status(404),
+            })
+        })
+        .await;
+        let graph = Graph::with_base(&base, "token");
+        let (store, account_id) = microsoft_store();
+        let [s1, gone, old] = [("s1", 1), ("gone", 2), ("old", 300)]
+            .map(|(id, days)| stored_days_ago(&store, account_id, id, days));
+        let since = whole_second(spark_store::now_ms() - 400 * DAY_MS);
+        let mut state = SyncState {
+            delta_link: Some("/old".into()),
+            reply_to_selected: true,
+            since: Some(since),
+            ..Default::default()
+        };
+        // Without labels, the cursor stays as it is.
+        graph
+            .sync_inbox(&store, account_id, &mut state)
+            .await
+            .unwrap();
+        assert_eq!(state.delta_link.as_deref(), Some("/old2"));
+        assert!(!state.categories_selected);
+        assert_eq!(seen.take().len(), 1);
+
+        state.delta_link = Some("/old".into());
+        let label = make_label(&store, "Clients & co's");
+        let report = graph
+            .sync_inbox(&store, account_id, &mut state)
+            .await
+            .unwrap();
+        assert!(!report.first);
+        assert_eq!(report.gone, 1, "what left the inbox since is told");
+        assert_eq!(state.delta_link.as_deref(), Some("/fresh2"));
+        assert!(state.categories_selected);
+        assert_eq!(state.labels_read, ["Clients & co's"]);
+        // A window more than a year long starts over; the rest is followed
+        // as older mail.
+        assert!(state.since.unwrap() > spark_store::now_ms() - (FIRST_SYNC_DAYS + 1) * DAY_MS);
+        assert_eq!(state.older_than, Some(since));
+        assert!(reconcile_due(&state));
+
+        assert_eq!(labels_of(&store, s1), [label]);
+        assert_eq!(labels_of(&store, old), [label], "from outside the window");
+        assert!(labels_of(&store, gone).is_empty());
+        assert_eq!(
+            lock(&store).message(old).unwrap().unwrap().state,
+            spark_store::MessageState::Inbox
+        );
+        let news = lock(&store).take_label_news(account_id).unwrap();
+        assert_eq!((news.changed, news.put_on.len()), (2, 0));
+
+        // From then on, only what changed.
+        seen.take();
+        graph
+            .sync_inbox(&store, account_id, &mut state)
+            .await
+            .unwrap();
+        let paths: Vec<String> = seen.take().into_iter().map(|a| a.path).collect();
+        assert_eq!(paths, ["/fresh2"]);
+    }
+
+    #[tokio::test]
+    async fn a_cursor_that_cant_be_replaced_yet_goes_on() {
+        let (base, _) = serve(|asked, _| match asked.path.as_str() {
+            "/old" => Answer::json(json!({
+                "value": [{ "id": "new", "subject": "new", "isRead": false }],
+                "@odata.deltaLink": "/old2",
+            })),
+            _ => Answer::status(404),
+        })
+        .await;
+        let graph = Graph::with_base(&base, "token");
+        let (store, account_id) = microsoft_store();
+        make_label(&store, "Clients");
+        let mut state = SyncState {
+            delta_link: Some("/old".into()),
+            reply_to_selected: true,
+            since: Some(1),
+            ..Default::default()
+        };
+        let report = graph
+            .sync_inbox(&store, account_id, &mut state)
+            .await
+            .unwrap();
+        assert_eq!(report.new.len(), 1, "new mail is told of all the same");
+        assert_eq!(state.delta_link.as_deref(), Some("/old2"));
+        assert_eq!((state.since, state.categories_selected), (Some(1), false));
+        assert!(state.labels_read.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_folder_and_older_mail_bring_their_categories() {
+        let (base, _) = serve(|asked, _| {
+            let route = asked.path.split_once('?').map_or("", |(route, _)| route);
+            Answer::json(match route {
+                "/me/mailFolders/f1/messages" => json!({ "value": [
+                    { "id": "s1", "isRead": true, "categories": ["Clients"] },
+                ] }),
+                "/me/mailFolders/inbox/messages" => json!({ "value": [
+                    { "id": "s2", "isRead": true, "categories": ["Clients"],
+                      "receivedDateTime": iso_date(spark_store::now_ms() - 50 * DAY_MS) },
+                ] }),
+                _ => return Answer::status(404),
+            })
+        })
+        .await;
+        let graph = Graph::with_base(&base, "token");
+        let (store, account_id) = microsoft_store();
+        let label = make_label(&store, "Clients");
+        let s1 = stored_days_ago(&store, account_id, "s1", 1);
+        let s2 = stored_days_ago(&store, account_id, "s2", 50);
+        lock(&store)
+            .replace_folders(
+                account_id,
+                &[RemoteFolder {
+                    remote_id: "f1".into(),
+                    parent: None,
+                    name: "Clients".into(),
+                    role: None,
+                    selectable: true,
+                }],
+            )
+            .unwrap();
+        let folder = lock(&store).folders().unwrap().remove(0);
+        graph
+            .sync_folder(&store, &folder, &mut FolderState::default())
+            .await
+            .unwrap();
+        assert_eq!(labels_of(&store, s1), [label]);
+        // In Outlook a folder is no label, whatever its name.
+        assert!(lock(&store).label_folders().unwrap().is_empty());
+
+        let mut state = SyncState {
+            delta_link: Some("/delta".into()),
+            since: Some(spark_store::now_ms() - 30 * DAY_MS),
+            older_than: Some(spark_store::now_ms() - 60 * DAY_MS),
+            ..Default::default()
+        };
+        let done = graph
+            .reconcile_inbox(&store, account_id, &mut state)
+            .await
+            .unwrap();
+        assert_eq!(done.changed, 1);
+        assert_eq!(labels_of(&store, s2), [label]);
     }
 
     /// A stand-in mailbox for searches. "invoice" finds, newest first, `i3`
