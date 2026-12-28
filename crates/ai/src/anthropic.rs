@@ -3,8 +3,8 @@
 use serde_json::{Value, json};
 
 use crate::{
-    AiError, ChatRequest, Completion, ConversationRequest, Part, ProviderConfig, ProviderKind,
-    Reply, Role, StopReason, Turn, Usage, sse,
+    AiError, ChatRequest, Completion, ConversationRequest, FilePart, Part, ProviderConfig,
+    ProviderKind, Reply, Role, StopReason, Turn, Usage, sse,
 };
 
 pub const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
@@ -103,7 +103,7 @@ fn body(config: &ProviderConfig, request: &ChatRequest, fallback: bool) -> Value
 }
 
 /// `official`: the request goes to Anthropic's own API, which takes
-/// `eager_input_streaming`; proxies may reject it.
+/// `eager_input_streaming` and automatic caching; proxies may reject them.
 fn conversation_body(
     config: &ProviderConfig,
     request: &ConversationRequest,
@@ -134,6 +134,11 @@ fn conversation_body(
             })
             .collect();
     }
+    // Files go again with every step of an answer. Cached, they cost a tenth
+    // from the second time on.
+    if official && request.turns.iter().any(|t| t.files().next().is_some()) {
+        body["cache_control"] = json!({ "type": "ephemeral" });
+    }
     body
 }
 
@@ -155,10 +160,11 @@ fn turn(turn: &Turn) -> Value {
                 id,
                 content,
                 is_error,
+                files,
             } => Some(json!({
                 "type": "tool_result",
                 "tool_use_id": id,
-                "content": content,
+                "content": tool_content(content, files),
                 "is_error": is_error,
             })),
             Part::Opaque {
@@ -169,6 +175,22 @@ fn turn(turn: &Turn) -> Value {
         })
         .collect();
     json!({ "role": turn.role, "content": content })
+}
+
+fn tool_content(content: &str, files: &[FilePart]) -> Value {
+    if files.is_empty() {
+        return json!(content);
+    }
+    let text = (!content.is_empty()).then(|| json!({ "type": "text", "text": content }));
+    let files = files.iter().map(|f| {
+        let source = json!({ "type": "base64", "media_type": f.mime, "data": &*f.data });
+        if f.is_pdf() {
+            json!({ "type": "document", "title": f.name, "source": source })
+        } else {
+            json!({ "type": "image", "source": source })
+        }
+    });
+    text.into_iter().chain(files).collect()
 }
 
 #[derive(Debug, Default)]
@@ -483,6 +505,7 @@ mod tests {
                         id: "toolu_1".into(),
                         content: "[]".into(),
                         is_error: false,
+                        files: vec![],
                     }],
                 },
             ],
@@ -529,6 +552,43 @@ mod tests {
         );
         assert!(proxy["tools"][0].get("eager_input_streaming").is_none());
         assert!(proxy.get("fallbacks").is_none());
+    }
+
+    #[test]
+    fn a_tools_files_are_blocks_of_its_result() {
+        let mut request = conversation();
+        let Part::ToolResult { files, .. } = &mut request.turns[2].parts[0] else {
+            panic!("no result");
+        };
+        *files = vec![
+            FilePart {
+                name: "q.pdf".into(),
+                mime: "application/pdf".into(),
+                key: "1".into(),
+                data: "UERG".into(),
+            },
+            FilePart {
+                name: "a.png".into(),
+                mime: "image/png".into(),
+                key: "2".into(),
+                data: "UE5H".into(),
+            },
+        ];
+        let config = config(DEFAULT_BASE_URL, "claude-opus-5-5");
+        let body = conversation_body(&config, &request, true, true);
+        assert_eq!(
+            body["messages"][2]["content"][0]["content"],
+            json!([
+                { "type": "text", "text": "[]" },
+                { "type": "document", "title": "q.pdf", "source": { "type": "base64", "media_type": "application/pdf", "data": "UERG" } },
+                { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "UE5H" } },
+            ])
+        );
+        assert_eq!(body["cache_control"], json!({ "type": "ephemeral" }));
+        let proxy = conversation_body(&config, &request, false, false);
+        assert!(proxy.get("cache_control").is_none());
+        let without = conversation_body(&config, &conversation(), true, true);
+        assert!(without.get("cache_control").is_none());
     }
 
     fn decode_turn(stream: &str) -> (String, Reply) {
@@ -609,6 +669,7 @@ mod tests {
                 id: "toolu_11".into(),
                 content: json!({ "INVALID_JSON": "{\"id\": 4" }).to_string(),
                 is_error: true,
+                files: vec![],
             }]
         );
     }

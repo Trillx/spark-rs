@@ -34,7 +34,14 @@ fn forget_requested(args: &[String]) -> bool {
 }
 
 fn main() {
-    if forget_requested(&std::env::args().collect::<Vec<_>>()) {
+    let args: Vec<String> = std::env::args().collect();
+    if ai::assistant::reader::requested(&args) {
+        if ai::assistant::reader::serve().is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
+    if forget_requested(&args) {
         if let Err(error) = secrets::forget_all() {
             eprintln!("spark-rs: couldn't remove saved passwords: {error}");
             std::process::exit(1);

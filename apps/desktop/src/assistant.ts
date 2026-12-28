@@ -12,6 +12,17 @@ export interface EmailRef {
   date: number;
 }
 
+/** A file of an email that the assistant read, to open from the chat. */
+export interface FileRef {
+  email: number;
+  /** Which attachment it is; absent for a picture in the email's text. */
+  index?: number;
+  name: string;
+  mime: string;
+  /** 0 when unknown. */
+  size: number;
+}
+
 export type CardState = "waiting" | "done" | "skipped" | "failed";
 
 export interface DraftCard {
@@ -59,6 +70,8 @@ export interface Answer {
   blocks: Block[];
   steps: string[];
   emails: EmailRef[];
+  /** The attachments and pictures it read; absent when there were none. */
+  files?: FileRef[];
   status: AnswerStatus;
   message?: string;
 }
@@ -82,6 +95,7 @@ export type AssistantEvent =
   | { event: "text"; data: { text: string } }
   | { event: "step"; data: { label: string } }
   | { event: "emails"; data: { emails: EmailRef[] } }
+  | { event: "file"; data: { file: FileRef } }
   | { event: "card"; data: { card: Card } }
   | { event: "finished"; data: { answer: Answer } }
   | { event: "notConfigured"; data: { message: string } };
@@ -112,6 +126,12 @@ export function reduceAnswer(answer: Answer, event: AssistantEvent): Answer {
       const known = new Map(answer.emails.map((e) => [e.id, e]));
       for (const e of event.data.emails) known.set(e.id, e);
       return { ...answer, emails: [...known.values()] };
+    }
+    case "file": {
+      const { file } = event.data;
+      const files = answer.files ?? [];
+      const has = files.some((f) => f.email === file.email && f.index === file.index && f.name === file.name);
+      return has ? answer : { ...answer, files: [...files, file] };
     }
     case "card": {
       const card = event.data.card;
@@ -177,8 +197,8 @@ export function assistantDeleteSession(id: string): Promise<void> {
 }
 
 // ---- browser preview (`npm run dev`) ----
-// No AI runs: a labeled stand-in answer streams in, with a step, a citation and, when asked to
-// archive, add to the calendar or draft, a card, so the panel can be tried.
+// No AI runs: a labeled stand-in answer streams in, with a step, a citation, a file when asked about
+// one and, when asked to archive, add to the calendar or draft, a card, so the panel can be tried.
 
 interface PreviewSession {
   id: string;
@@ -195,6 +215,8 @@ const PREVIEW_EMAIL: EmailRef = {
   subject: "Lease renewal — signature needed by Friday",
   date: Date.now() - 3_600_000,
 };
+
+const PREVIEW_FILE: FileRef = { email: 1, index: 0, name: "lease-renewal-2027.pdf", mime: "application/pdf", size: 184_000 };
 
 const preview = {
   sessions: new Map<string, PreviewSession>(),
@@ -220,9 +242,16 @@ const preview = {
       `mail, citing the emails it used, like this one [[${PREVIEW_EMAIL.id}]].`
     ).split(/(?<=\s)/);
     const card = previewCard(text);
+    const file = /attach|\.\w{3,4}"/i.test(text) ? PREVIEW_FILE : null;
     const steps: (() => boolean)[] = [
       () => (emit({ event: "step", data: { label: "Checking your emails" } }), true),
       () => (emit({ event: "emails", data: { emails: [PREVIEW_EMAIL] } }), true),
+      ...(file
+        ? [
+            () => (emit({ event: "step", data: { label: `Reading ${file.name}` } }), true),
+            () => (emit({ event: "file", data: { file } }), true),
+          ]
+        : []),
       ...words.map((w) => () => (emit({ event: "text", data: { text: w } }), true)),
       ...(card ? [() => (emit({ event: "card", data: { card } }), true)] : []),
       () => {

@@ -13,12 +13,14 @@ import {
   Mail,
   Paperclip,
   Presentation,
+  Sparkles,
   X,
   type LucideIcon,
 } from "lucide-react";
 import { useState } from "react";
 import type { Attachment } from "../types";
 import { formatBytes, plural } from "../lib/format";
+import { readable } from "../lib/readable";
 
 interface FileKind {
   /** Short type label, e.g. "PDF". */
@@ -57,18 +59,21 @@ export function fileKind(name: string, mime = ""): FileKind {
 
 /**
  * A message's attachments, Spark style: a header with "Save all", then a
- * tile per file. Clicking a tile opens it; its corner button saves it.
+ * tile per file. Clicking a tile opens it; its corner buttons save it and,
+ * with `onAsk`, ask the AI Assistant about it.
  */
 export function AttachmentList({
   attachments,
   onOpen,
   onSave,
   onSaveAll,
+  onAsk,
 }: {
   attachments: Attachment[];
   onOpen: (index: number) => Promise<void>;
   onSave: (index: number) => Promise<void>;
   onSaveAll: () => Promise<void>;
+  onAsk?: (index: number) => void;
 }) {
   const [busy, setBusy] = useState<Set<number>>(() => new Set());
   const [savingAll, setSavingAll] = useState(false);
@@ -118,6 +123,7 @@ export function AttachmentList({
             busy={busy.has(i)}
             onOpen={() => void run(i, onOpen)}
             onSave={() => void run(i, onSave)}
+            onAsk={onAsk && readable(a.name) ? () => onAsk(i) : undefined}
           />
         ))}
       </ul>
@@ -130,11 +136,13 @@ function AttachmentTile({
   busy,
   onOpen,
   onSave,
+  onAsk,
 }: {
   attachment: Attachment;
   busy: boolean;
   onOpen: () => void;
   onSave: () => void;
+  onAsk?: () => void;
 }) {
   const kind = fileKind(a.name, a.mime);
   return (
@@ -164,6 +172,16 @@ function AttachmentTile({
       >
         <Download size={14} />
       </button>
+      {onAsk && (
+        <button
+          className="absolute left-1.5 top-1.5 grid size-7 place-items-center rounded-lg bg-base-100 text-secondary opacity-0 shadow-sm ring-1 ring-hairline transition hover:bg-base-200 focus-visible:opacity-100 group-hover:opacity-100"
+          aria-label={`Ask AI about ${a.name}`}
+          data-tip="Ask AI about it"
+          onClick={onAsk}
+        >
+          <Sparkles size={14} />
+        </button>
+      )}
       <div className="mt-1.5 line-clamp-2 break-words text-center text-xs font-medium leading-4" data-tip={a.name}>
         {a.name}
       </div>

@@ -13,6 +13,8 @@ mod anthropic;
 mod openai;
 mod sse;
 
+use std::sync::Arc;
+
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -71,6 +73,16 @@ impl ProviderConfig {
             model: model.into(),
             effort: None,
         }
+    }
+
+    /// Whether PDFs can be sent as [`FilePart`]s. Of the servers with OpenAI's
+    /// API, only OpenAI and OpenRouter say they take them; the others get the
+    /// text instead, as it's an error to most.
+    pub fn reads_pdfs(&self) -> bool {
+        let base = self.base_url.trim_end_matches('/');
+        self.kind == ProviderKind::Anthropic
+            || base == openai::DEFAULT_BASE_URL
+            || base.starts_with("https://openrouter.ai/")
     }
 }
 
@@ -150,6 +162,27 @@ pub struct Tool {
     pub input_schema: Value,
 }
 
+/// A picture or a PDF for the model to look at.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FilePart {
+    pub name: String,
+    /// `image/jpeg`, `image/png`, `image/gif`, `image/webp`, or
+    /// `application/pdf` for a provider that [`ProviderConfig::reads_pdfs`].
+    pub mime: String,
+    /// What the caller stores `data` under.
+    pub key: String,
+    /// Base64. Left out of a saved conversation, whose whole file would be
+    /// written again with every answer.
+    #[serde(skip)]
+    pub data: Arc<str>,
+}
+
+impl FilePart {
+    fn is_pdf(&self) -> bool {
+        self.mime == "application/pdf"
+    }
+}
+
 /// A piece of a [`Turn`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
@@ -173,6 +206,9 @@ pub enum Part {
         id: String,
         content: String,
         is_error: bool,
+        /// What it returned besides text.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<FilePart>,
     },
     /// Provider content that has to go back unchanged on later requests,
     /// such as Anthropic's thinking blocks. Other providers leave it out.
@@ -200,6 +236,7 @@ impl Part {
             id: id.to_owned(),
             content: serde_json::json!({ "INVALID_JSON": raw }).to_string(),
             is_error: true,
+            files: Vec::new(),
         })
     }
 }
@@ -235,6 +272,14 @@ impl Turn {
         self.parts.iter().filter_map(|p| match p {
             Part::ToolCall { id, name, input } => Some((id.as_str(), name.as_str(), input)),
             _ => None,
+        })
+    }
+
+    /// The files its tool results carry.
+    pub fn files(&self) -> impl Iterator<Item = &FilePart> {
+        self.parts.iter().flat_map(|p| match p {
+            Part::ToolResult { files, .. } => files.as_slice(),
+            _ => &[],
         })
     }
 }
@@ -437,4 +482,50 @@ async fn check_status(response: reqwest::Response) -> Result<reqwest::Response, 
         status: status.as_u16(),
         message,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pdfs_go_only_to_providers_that_take_them() {
+        assert!(ProviderConfig::anthropic().reads_pdfs());
+        for (base, reads) in [
+            ("https://api.openai.com/v1/", true),
+            ("https://openrouter.ai/api/v1", true),
+            ("http://localhost:11434/v1", false),
+            ("https://openrouter.ai.example/v1", false),
+        ] {
+            let config = ProviderConfig::openai_compatible(base, "m");
+            assert_eq!(config.reads_pdfs(), reads, "{base}");
+        }
+    }
+
+    #[test]
+    fn a_saved_result_leaves_its_files_contents_out() {
+        let part = Part::ToolResult {
+            id: "t1".into(),
+            content: "Read.".into(),
+            is_error: false,
+            files: vec![FilePart {
+                name: "a.png".into(),
+                mime: "image/png".into(),
+                key: "1".into(),
+                data: "QQ==".into(),
+            }],
+        };
+        let saved = serde_json::to_string(&part).unwrap();
+        assert!(!saved.contains("QQ=="), "{saved}");
+        let Part::ToolResult { files, .. } = serde_json::from_str(&saved).unwrap() else {
+            panic!("not a result");
+        };
+        assert_eq!((files[0].key.as_str(), &*files[0].data), ("1", ""));
+        // Chats saved before results had files.
+        let old = r#"{"type":"toolResult","id":"t1","content":"x","isError":false}"#;
+        assert_eq!(
+            serde_json::to_string(&serde_json::from_str::<Part>(old).unwrap()).unwrap(),
+            old
+        );
+    }
 }

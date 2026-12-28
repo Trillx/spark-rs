@@ -56,6 +56,7 @@ import { conversationLabel } from "../lib/autoLabels";
 import { readingStart } from "../lib/conversation";
 import { decidableDomain, domainOf } from "../lib/gatekeeper";
 import { shownFromCache, useInlineImages, useMessageContent, type ContentState } from "../lib/content";
+import { fileQuestion } from "../lib/readable";
 import { allowRemoteImages, useRemoteImagesAllowed } from "../lib/remoteImages";
 import { canUnsubscribe } from "../lib/unsubscribe";
 import {
@@ -1433,6 +1434,7 @@ function CardContent({
             onOpen={(i) => actions.openAttachment(m, i)}
             onSave={(i) => actions.saveAttachment(m, i)}
             onSaveAll={() => actions.saveAllAttachments(m)}
+            onAsk={actions.askAssistant && ((i) => actions.askAssistant?.(m, fileQuestion(content.attachments[i].name)))}
           />
         )}
       </div>

@@ -4391,21 +4391,7 @@ export default function App() {
     askAssistant: THREAD_WINDOW === null ? (m, question) => openAssistant(question, m) : undefined,
     replyAll: (m) => void replyAll(m),
     forward: (m) => void forward(m),
-    openAttachment: async (m, index) => {
-      try {
-        const opened = await openAttachment(m.id, index);
-        if (opened.kind !== "risky") return;
-        // Spark's question before a file that could run a program.
-        setConfirm({
-          title: `Are you sure you want to open ${opened.name}?`,
-          message: "This file from an unidentified developer might harm your device.",
-          confirmLabel: "Open Anyway",
-          run: async () => void (await openAttachment(m.id, index, true)),
-        });
-      } catch (error) {
-        fileError(error);
-      }
-    },
+    openAttachment: (m, index) => openFile(m.id, index),
     saveAttachment: async (m, index) => {
       try {
         if (await saveAttachment(m.id, index)) showToast("Attachment saved", undefined, ICONS.download);
@@ -4508,6 +4494,23 @@ export default function App() {
     setCalendarOpen(false);
     if (messages.some((m) => m.id === email.id)) openConversation(email.id);
     else void openThreadWindow(email.id, email.subject || "No subject").catch(fileError);
+  }
+
+  /** Opens attachment `index` of email `id` in its default app. */
+  async function openFile(id: number, index: number) {
+    try {
+      const opened = await openAttachment(id, index);
+      if (opened.kind !== "risky") return;
+      // Spark's question before a file that could run a program.
+      setConfirm({
+        title: `Are you sure you want to open ${opened.name}?`,
+        message: "This file from an unidentified developer might harm your device.",
+        confirmLabel: "Open Anyway",
+        run: async () => void (await openAttachment(id, index, true)),
+      });
+    } catch (error) {
+      fileError(error);
+    }
   }
 
   /** A draft the assistant wrote, in the composer to edit and send. */
@@ -4810,6 +4813,7 @@ export default function App() {
             suggestions={assistantSuggestions(openMessage)}
             onClose={() => setAssistantOpen(false)}
             onOpenEmail={openAssistantEmail}
+            onOpenFile={openFile}
             onOpenDraft={openAssistantDraft}
             onOpenSettings={() => openSettings("ai")}
             onCopied={() => showToast("Copied", undefined, ICONS.copy)}

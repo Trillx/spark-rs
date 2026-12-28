@@ -62,9 +62,10 @@ Created in [T3 Code](https://t3.codes).
 - **+AI on your own key.** Summaries, quick replies, and writing and rewriting
   in the composer, through Anthropic, OpenAI, or an OpenAI-compatible server
   such as Ollama on your own computer. The AI Assistant answers questions
-  about your mail and calendar and tidies the inbox when you ask. Turn on
-  Auto-Labels and Auto-Drafts and new mail is sorted under To respond, FYI
-  and the like, with replies waiting in Drafts for the mail that needs one.
+  about your mail, what's attached to it and your calendar, and tidies the
+  inbox when you ask. Turn on Auto-Labels and Auto-Drafts and new mail is
+  sorted under To respond, FYI and the like, with replies waiting in Drafts
+  for the mail that needs one.
 - **Calendar.** Microsoft 365 calendars by day, week or month, invitations you
   answer from the email, event alerts with Snooze, and a pop-up before
   meetings, with Join for Teams, Zoom and Meet calls.
@@ -476,6 +477,18 @@ email and looks at your calendar to answer. Each email it relies on is a
 small number in the answer, listed under Sources, and clicking one opens
 that email. "This email" means the one open in the reader.
 
+When the answer is in a file, it opens the file: pictures and screenshots,
+PDFs, Word, Excel, PowerPoint and OpenDocument files, CSV, text, web pages and
+attached emails, also the pictures in an email's text. Ask "which of these
+invoices are due this week?" and it reads the invoices. The files it read are
+listed under the answer, and clicking one opens it. The Ask AI button on an
+attachment asks about that one. Pictures and PDFs are shown to the model as
+they are, so scans and handwriting work with a model that sees pictures. PDF
+pages are shown to Anthropic, OpenAI and OpenRouter models; others get a PDF's
+text. It reads files up to 40 MB, long ones in parts, and can't read HEIC
+photos, old Word and PowerPoint files (.doc, .ppt), CAD files, audio or video;
+of a zip it sees the list of files.
+
 Ask it to tidy up and it proposes the change on a card: mark emails Done,
 snooze, pin, set aside or delete them, or accept or block senders. Ask it to
 add something to your calendar, such as a webinar from an email, and the card
@@ -488,7 +501,8 @@ edit and send. The assistant can't send email itself.
 
 Stop ends an answer early. **Start new chat** clears the panel, and **View
 past chats** brings back an earlier chat, which you can continue or delete.
-Chats are saved on your computer; the 50 most recent are kept.
+Chats are saved on your computer, with the pictures and PDFs the assistant
+opened in them; the 50 most recent are kept.
 
 ### Auto-Labels and Auto-Drafts
 
@@ -522,8 +536,9 @@ forwarding, and, when no signature follows, your name for the sign-off.
 The AI Assistant sends your question, the date and time, the subject and
 sender of the email open in the reader, and what its tools find while it
 answers: the sender, subject, date and snippet of emails it searches or lists,
-the full text of emails it reads, and your calendar events for the days it
-checks. The rest of a chat goes too when you continue it.
+the full text of emails it reads, the attachments and pictures it opens (a
+document's text, or the picture or PDF itself), and your calendar events for
+the days it checks. The rest of a chat goes too when you continue it.
 Nothing is sent in the background unless you turn on Inbox Automation: then
 each new Inbox email in those accounts is sent (sender, recipients, date,
 subject and text, a few at a time), and for a draft, the earlier emails of
@@ -583,6 +598,7 @@ allow sending only if you trust the agents you use.
 crates/store              SQLite storage: accounts, messages, folders, outbox, drafts, signatures (bundled SQLite with FTS5)
 crates/mail               IMAP/SMTP and Microsoft Graph: sync, sending, Microsoft sign-in
 crates/ai                 bring-your-own-key AI client (Anthropic, OpenAI-compatible)
+crates/documents          reads attachments for the AI Assistant: pictures, PDFs, Office files, text
 crates/agent              how spark-cli reaches the running app (loopback port + token)
 apps/cli                  spark-cli: the command line and MCP server for AI agents, plus headless dev checks
 apps/desktop              desktop app UI: React + Tailwind + daisyUI (Vite)

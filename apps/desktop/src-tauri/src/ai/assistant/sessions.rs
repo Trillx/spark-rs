@@ -1,13 +1,16 @@
 //! Saved chats: one JSON file each, holding what the model saw (the turns,
 //! with tool results and thinking blocks, so a chat can go on where it left
-//! off) and what the chat shows (the entries).
+//! off) and what the chat shows (the entries). The pictures and PDFs the
+//! model was shown are files of their own beside it, since the chat's is
+//! written again with every step.
 
-use std::path::PathBuf;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use spark_ai::{Part, Role, Turn};
+use spark_ai::{FilePart, Part, Role, Tool, Turn};
 
-use super::tools::{Card, CardState, EmailRef};
+use super::tools::{Card, CardState, EmailRef, FileRef};
 
 /// Older chats beyond this many are deleted.
 const KEEP: usize = 50;
@@ -24,9 +27,28 @@ pub struct Session {
     /// Fixed for the chat: a changed system prompt would void the model's
     /// earlier thinking.
     pub system: String,
+    /// Which tools its turns were written with (`tools_mark`).
+    #[serde(default)]
+    pub tools: u64,
+    /// How many files it was given, for the next one's key.
+    #[serde(default)]
+    pub files: u32,
     pub turns: Vec<Turn>,
     pub entries: Vec<Entry>,
 }
+
+/// Tells one set of tools from another.
+pub fn tools_mark(tools: &[Tool]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    for tool in tools {
+        (&tool.name, &tool.description, tool.input_schema.to_string()).hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+/// What a tool's result says in place of a file that's gone.
+const FILE_GONE: &str =
+    "\n\n[This file isn't in the chat anymore. Call read_attachment again to see it.]";
 
 /// A line of the chat as the panel shows it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -45,6 +67,9 @@ pub struct Answer {
     pub steps: Vec<String>,
     /// The emails the tools returned, for the citations in the text.
     pub emails: Vec<EmailRef>,
+    /// The attachments and pictures it read, to open from the chat.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<FileRef>,
     pub status: Status,
     /// Why it failed or was refused, in words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -113,6 +138,12 @@ impl Answer {
         }
     }
 
+    pub fn add_file(&mut self, file: &FileRef) {
+        if !self.files.contains(file) {
+            self.files.push(file.clone());
+        }
+    }
+
     pub fn mark(&self) -> Mark {
         Mark {
             blocks: self.blocks.len(),
@@ -169,9 +200,31 @@ impl Session {
             created: now,
             updated: now,
             system,
+            tools: 0,
+            files: 0,
             turns: Vec::new(),
             entries: Vec::new(),
         }
+    }
+
+    /// Gets a saved chat ready to go on with `tools`. The model's earlier
+    /// thinking counts only with the tools it had then: with others, the
+    /// provider can refuse the whole chat, but not one without the thinking.
+    pub fn resume(&mut self, tools: u64) {
+        self.seal();
+        if self.tools != tools {
+            self.tools = tools;
+            forget_thinking(&mut self.turns);
+        }
+    }
+
+    /// The size of the files its turns carry, as sent.
+    pub fn files_size(&self) -> usize {
+        self.turns
+            .iter()
+            .flat_map(Turn::files)
+            .map(|f| f.data.len())
+            .sum()
     }
 
     /// The answer being written: the last entry.
@@ -211,6 +264,7 @@ impl Session {
                     id: id.to_owned(),
                     content: "The user stopped the assistant before this ran.".into(),
                     is_error: true,
+                    files: vec![],
                 })
                 .collect();
             if !missing.is_empty() {
@@ -252,6 +306,37 @@ impl Session {
     }
 }
 
+/// Takes the provider's own blocks out of `turns`, which it allows only of
+/// all of them.
+pub fn forget_thinking(turns: &mut Vec<Turn>) {
+    for turn in turns.iter_mut() {
+        turn.parts.retain(|p| !matches!(p, Part::Opaque { .. }));
+    }
+    turns.retain(|t| !t.parts.is_empty());
+}
+
+/// Takes the files out of `turns` where `gone` says so; `gone` can add to
+/// the result they came with. Returns whether there were any.
+pub fn drop_files(
+    turns: &mut [Turn],
+    mut gone: impl FnMut(&mut FilePart) -> Option<String>,
+) -> bool {
+    let mut any = false;
+    for part in turns.iter_mut().flat_map(|t| &mut t.parts) {
+        if let Part::ToolResult { content, files, .. } = part {
+            files.retain_mut(|file| match gone(file) {
+                Some(note) => {
+                    any = true;
+                    content.push_str(&note);
+                    false
+                }
+                None => true,
+            });
+        }
+    }
+    any
+}
+
 pub struct Sessions {
     dir: PathBuf,
 }
@@ -264,33 +349,71 @@ impl Sessions {
     /// Only ids this app made: letters and digits, so they can't name
     /// another file.
     fn path(&self, id: &str) -> Result<PathBuf, String> {
-        if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
+        if !plain(id) {
             return Err(format!("There's no chat {id:?}."));
         }
         Ok(self.dir.join(format!("{id}.json")))
     }
 
+    /// Where chat `id`'s files are.
+    fn files(&self, id: &str) -> Result<PathBuf, String> {
+        Ok(self.path(id)?.with_extension("files"))
+    }
+
+    /// A chat to show: its files' contents aren't there.
     pub fn load(&self, id: &str) -> Result<Session, String> {
         let text = std::fs::read_to_string(self.path(id)?)
             .map_err(|_| "This chat isn't saved anymore.".to_owned())?;
         serde_json::from_str(&text).map_err(|e| format!("This chat couldn't be read: {e}"))
     }
 
+    /// A chat to go on with, its files' contents too. One whose contents are
+    /// lost is taken out, and the thinking with it, which counts only while
+    /// everything before it is as it was.
+    pub fn load_whole(&self, id: &str) -> Result<Session, String> {
+        let mut session = self.load(id)?;
+        let dir = self.files(id)?;
+        let lost = drop_files(&mut session.turns, |file| {
+            let data = plain(&file.key).then(|| std::fs::read_to_string(dir.join(&file.key)));
+            match data {
+                Some(Ok(data)) => {
+                    file.data = data.into();
+                    None
+                }
+                _ => Some(FILE_GONE.into()),
+            }
+        });
+        if lost {
+            forget_thinking(&mut session.turns);
+        }
+        Ok(session)
+    }
+
     pub fn save(&self, session: &Session) -> Result<(), String> {
+        let failed = |e: std::io::Error| format!("The chat couldn't be saved: {e}");
         std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
         let path = self.path(&session.id)?;
-        let tmp = path.with_extension("json.tmp");
+        // The files first: the chat never names one that isn't there.
+        let dir = self.files(&session.id)?;
+        for file in session.turns.iter().flat_map(Turn::files) {
+            let at = dir.join(&file.key);
+            if plain(&file.key) && !file.data.is_empty() && !at.exists() {
+                std::fs::create_dir_all(&dir)
+                    .and_then(|()| write(&at, file.data.as_bytes()))
+                    .map_err(failed)?;
+            }
+        }
         let json = serde_json::to_vec(session).map_err(|e| e.to_string())?;
-        std::fs::write(&tmp, json)
-            .and_then(|()| std::fs::rename(&tmp, &path))
-            .map_err(|e| format!("The chat couldn't be saved: {e}"))
+        write(&path, &json).map_err(failed)
     }
 
     pub fn delete(&self, id: &str) -> Result<(), String> {
-        match std::fs::remove_file(self.path(id)?) {
+        let gone = |result: std::io::Result<()>| match result {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
             _ => Ok(()),
-        }
+        };
+        gone(std::fs::remove_file(self.path(id)?))?;
+        gone(std::fs::remove_dir_all(self.files(id)?))
     }
 
     /// Newest first. Chats past the newest [`KEEP`] are deleted.
@@ -311,6 +434,19 @@ impl Sessions {
         }
         sessions
     }
+}
+
+/// Letters and digits only, so it names a file here and nowhere else.
+fn plain(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+/// Writes a file whole or not at all.
+fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path)
 }
 
 #[cfg(test)]
@@ -430,6 +566,7 @@ mod tests {
                 id: "t1".into(),
                 content: "updated".into(),
                 is_error: false,
+                files: vec![],
             }],
         });
         s.seal();
@@ -440,12 +577,14 @@ mod tests {
                 Part::ToolResult {
                     id: "t1".into(),
                     content: "updated".into(),
-                    is_error: false
+                    is_error: false,
+                    files: vec![],
                 },
                 Part::ToolResult {
                     id: "t2".into(),
                     content: "The user stopped the assistant before this ran.".into(),
                     is_error: true,
+                    files: vec![],
                 },
             ]
         );
@@ -477,5 +616,105 @@ mod tests {
         sessions.delete("s1").unwrap();
         assert_eq!(sessions.list().len(), 1);
         std::fs::remove_dir_all(&sessions.dir).unwrap();
+    }
+
+    /// A chat in which the model thought, then was shown a picture.
+    fn shown(id: &str) -> Session {
+        let mut s = Session::new(id.into(), "sys".into(), "What's in it?", 1);
+        s.files = 1;
+        s.turns = vec![
+            Turn::user("What's in it?"),
+            Turn {
+                role: Role::Assistant,
+                parts: vec![
+                    Part::Opaque {
+                        provider: spark_ai::ProviderKind::Anthropic,
+                        block: json!({ "type": "thinking" }),
+                    },
+                    Part::ToolCall {
+                        id: "t1".into(),
+                        name: "read_attachment".into(),
+                        input: json!({ "id": 1, "file": 1 }),
+                    },
+                ],
+            },
+            Turn {
+                role: Role::User,
+                parts: vec![Part::ToolResult {
+                    id: "t1".into(),
+                    content: "a.png".into(),
+                    is_error: false,
+                    files: vec![FilePart {
+                        name: "a.png".into(),
+                        mime: "image/png".into(),
+                        key: "f1".into(),
+                        data: "QQ==".into(),
+                    }],
+                }],
+            },
+        ];
+        s
+    }
+
+    fn thinks(s: &Session) -> bool {
+        s.turns
+            .iter()
+            .flat_map(|t| &t.parts)
+            .any(|p| matches!(p, Part::Opaque { .. }))
+    }
+
+    #[test]
+    fn a_chats_files_are_kept_beside_it_and_go_with_it() {
+        let sessions = Sessions::new(dir("files"));
+        let chat = shown("s1");
+        sessions.save(&chat).unwrap();
+        let json = std::fs::read_to_string(sessions.dir.join("s1.json")).unwrap();
+        assert!(!json.contains("QQ=="), "{json}");
+        assert_eq!(sessions.load_whole("s1").unwrap().turns, chat.turns);
+        assert_eq!(sessions.load_whole("s1").unwrap().files_size(), 4);
+        assert_eq!(sessions.list().len(), 1);
+
+        // One that's lost is out of the chat, and so is the thinking.
+        std::fs::remove_file(sessions.dir.join("s1.files/f1")).unwrap();
+        let without = sessions.load_whole("s1").unwrap();
+        assert_eq!(without.turns[2].files().count(), 0);
+        assert!(!thinks(&without));
+        assert!(matches!(
+            &without.turns[2].parts[0],
+            Part::ToolResult { content, .. } if content.starts_with("a.png\n\n[This file isn't")
+        ));
+
+        sessions.save(&chat).unwrap();
+        sessions.delete("s1").unwrap();
+        assert_eq!(std::fs::read_dir(&sessions.dir).unwrap().count(), 0);
+        std::fs::remove_dir_all(&sessions.dir).unwrap();
+    }
+
+    #[test]
+    fn a_chat_from_before_a_tool_changed_goes_on_without_its_thinking() {
+        let tool = |description: &str| Tool {
+            name: "read_email".into(),
+            description: description.into(),
+            input_schema: json!({ "type": "object" }),
+        };
+        let (old, new) = (
+            tools_mark(&[tool("Reads.")]),
+            tools_mark(&[tool("Reads it.")]),
+        );
+        assert_ne!(old, new);
+        let mut chat = shown("s2");
+        chat.tools = old;
+        chat.resume(old);
+        assert!(thinks(&chat));
+        chat.resume(new);
+        assert!(!thinks(&chat));
+        assert_eq!((chat.tools, chat.turns.len()), (new, 3));
+
+        // Chats saved before this was noted.
+        let mut value = serde_json::to_value(shown("s3")).unwrap();
+        value.as_object_mut().unwrap().remove("tools");
+        let mut chat: Session = serde_json::from_value(value).unwrap();
+        chat.resume(new);
+        assert!(!thinks(&chat));
     }
 }

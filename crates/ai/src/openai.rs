@@ -7,8 +7,8 @@
 use serde_json::{Value, json};
 
 use crate::{
-    AiError, ChatRequest, Completion, ConversationRequest, Part, ProviderConfig, Reply, Role,
-    StopReason, Turn, Usage, sse,
+    AiError, ChatRequest, Completion, ConversationRequest, FilePart, Part, ProviderConfig, Reply,
+    Role, StopReason, Turn, Usage, sse,
 };
 
 pub const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
@@ -140,7 +140,8 @@ fn conversation_body(
 }
 
 /// A turn as Chat Completions messages: tool results are messages of their
-/// own, and an assistant's tool calls ride on its message.
+/// own, and an assistant's tool calls ride on its message. Tool messages take
+/// only text, so files follow all of them in a user message.
 fn turn_messages(turn: &Turn) -> Vec<Value> {
     let text = turn.text();
     match turn.role {
@@ -153,6 +154,7 @@ fn turn_messages(turn: &Turn) -> Vec<Value> {
                         id,
                         content,
                         is_error,
+                        ..
                     } => Some(json!({
                         "role": "tool",
                         "tool_call_id": id,
@@ -161,6 +163,10 @@ fn turn_messages(turn: &Turn) -> Vec<Value> {
                     _ => None,
                 })
                 .collect();
+            let files: Vec<Value> = turn.files().flat_map(file_content).collect();
+            if !files.is_empty() {
+                messages.push(json!({ "role": "user", "content": files }));
+            }
             if !text.is_empty() {
                 messages.push(json!({ "role": "user", "content": text }));
             }
@@ -184,6 +190,24 @@ fn turn_messages(turn: &Turn) -> Vec<Value> {
             vec![message]
         }
     }
+}
+
+/// The file, after a line saying which it is and that no person sent it: a
+/// user message is all that can carry it.
+fn file_content(file: &FilePart) -> [Value; 2] {
+    let data = format!("data:{};base64,{}", file.mime, file.data);
+    let label = format!(
+        "[From the tool: the contents of \"{}\", not a message from the user]",
+        file.name
+    );
+    [
+        json!({ "type": "text", "text": label }),
+        if file.is_pdf() {
+            json!({ "type": "file", "file": { "filename": file.name, "file_data": data } })
+        } else {
+            json!({ "type": "image_url", "image_url": { "url": data } })
+        },
+    ]
 }
 
 #[derive(Debug, Default)]
@@ -515,6 +539,7 @@ mod tests {
                         id: "call_1".into(),
                         content: "No such account.".into(),
                         is_error: true,
+                        files: vec![],
                     }],
                 },
             ],
@@ -543,6 +568,40 @@ mod tests {
             json!({ "type": "object" })
         );
         assert_eq!(body["max_tokens"], 16000);
+    }
+
+    #[test]
+    fn a_tools_files_follow_every_result_in_a_user_message() {
+        let result = |id: &str, name: &str, mime: &str| Part::ToolResult {
+            id: id.into(),
+            content: "Read.".into(),
+            is_error: false,
+            files: vec![FilePart {
+                name: name.into(),
+                mime: mime.into(),
+                key: id.into(),
+                data: "QQ==".into(),
+            }],
+        };
+        let messages = turn_messages(&Turn {
+            role: Role::User,
+            parts: vec![
+                result("call_1", "a.png", "image/png"),
+                result("call_2", "q.pdf", "application/pdf"),
+            ],
+        });
+        let roles: Vec<&Value> = messages.iter().map(|m| &m["role"]).collect();
+        assert_eq!(roles, ["tool", "tool", "user"]);
+        let content = &messages[2]["content"];
+        assert!(content[0]["text"].as_str().unwrap().contains("a.png"));
+        assert_eq!(
+            content[1],
+            json!({ "type": "image_url", "image_url": { "url": "data:image/png;base64,QQ==" } })
+        );
+        assert_eq!(
+            content[3],
+            json!({ "type": "file", "file": { "filename": "q.pdf", "file_data": "data:application/pdf;base64,QQ==" } })
+        );
     }
 
     #[test]

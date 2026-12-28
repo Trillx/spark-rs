@@ -1,4 +1,16 @@
-import { ArrowUp, Check, ChevronDown, Copy, History, Sparkles, Square, SquarePen, Trash2, X } from "lucide-react";
+import {
+  ArrowUp,
+  Check,
+  ChevronDown,
+  Copy,
+  History,
+  LoaderCircle,
+  Sparkles,
+  Square,
+  SquarePen,
+  Trash2,
+  X,
+} from "lucide-react";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   assistantDecide,
@@ -15,12 +27,14 @@ import {
   type DraftCard,
   type EmailRef,
   type Entry,
+  type FileRef,
   type Screen,
   type SessionInfo,
 } from "../assistant";
 import { citedIds, parseAnswer, plainAnswer, revealTo, type Inline, type TextBlock } from "../lib/assistantText";
 import { formatAgo, formatListDate } from "../lib/format";
 import { openLink } from "../lib/links";
+import { fileKind } from "./Attachments";
 import Avatar from "./Avatar";
 
 /** The panel's 364px and the margin around it: what the mail beside it gives up. */
@@ -35,9 +49,10 @@ const PACE_MS = 30;
 const QUIET_MS = 500;
 
 /** What the pill and the empty chat suggest asking. */
-export function assistantSuggestions(open: { subject: string } | null): string[] {
+export function assistantSuggestions(open: { subject: string; attachment?: string } | null): string[] {
   const general = ["Find emails waiting for my reply", "Summarize my unread emails", "What's on my calendar today?"];
-  return open ? ["Summarize this email", "Draft a reply to this email", general[0]] : general;
+  if (!open) return general;
+  return ["Summarize this email", "Draft a reply to this email", open.attachment ? "Summarize the attachments" : general[0]];
 }
 
 /**
@@ -108,6 +123,7 @@ export default function AssistantPanel({
   name,
   onClose,
   onOpenEmail,
+  onOpenFile,
   onOpenDraft,
   onOpenSettings,
   onCopied,
@@ -120,6 +136,8 @@ export default function AssistantPanel({
   name: string;
   onClose: () => void;
   onOpenEmail: (email: EmailRef) => void;
+  /** Opens attachment `index` of email `id`. */
+  onOpenFile: (id: number, index: number) => Promise<void>;
   onOpenDraft: (draft: DraftCard) => void;
   onOpenSettings: () => void;
   onCopied: () => void;
@@ -301,6 +319,7 @@ export default function AssistantPanel({
                   animate={live && i === chat.entries.length - 1}
                   onGrow={scrollToEnd}
                   onOpenEmail={onOpenEmail}
+                  onOpenFile={onOpenFile}
                   onOpenDraft={onOpenDraft}
                   onOpenSettings={onOpenSettings}
                   onDecide={decide}
@@ -478,6 +497,7 @@ function AnswerView({
   animate,
   onGrow,
   onOpenEmail,
+  onOpenFile,
   onOpenDraft,
   onOpenSettings,
   onDecide,
@@ -488,6 +508,7 @@ function AnswerView({
   animate: boolean;
   onGrow: () => void;
   onOpenEmail: (email: EmailRef) => void;
+  onOpenFile: (id: number, index: number) => Promise<void>;
   onOpenDraft: (draft: DraftCard) => void;
   onOpenSettings: () => void;
   onDecide: (card: string, approve: boolean) => void;
@@ -547,6 +568,17 @@ function AnswerView({
     <article aria-busy={!finished} className="flex flex-col gap-3 text-sm leading-5">
       {parts}
       {!complete && caughtUp && (quiet || !text) && !awaiting && <Progress label={answer.steps.at(-1) ?? "Thinking"} />}
+      {finished && !!answer.files?.length && (
+        <Files
+          files={answer.files}
+          onOpen={async (f) => {
+            // A picture in an email's text opens with the email.
+            const email = emails.get(f.email);
+            if (f.index !== undefined) await onOpenFile(f.email, f.index);
+            else if (email) onOpenEmail(email);
+          }}
+        />
+      )}
       {finished && answer.steps.length > 0 && <Steps steps={answer.steps} />}
       {failed && (
         <p role="alert" className="text-[13px] text-error">
@@ -689,6 +721,54 @@ function Progress({ label }: { label: string }) {
   );
 }
 
+/** Files shown before "Show all". */
+const FILES_SHOWN = 4;
+
+/** The files an answer is based on, each a button that opens it. */
+function Files({ files, onOpen }: { files: FileRef[]; onOpen: (file: FileRef) => Promise<void> }) {
+  const [all, setAll] = useState(false);
+  const [busy, setBusy] = useState<FileRef | null>(null);
+  const shown = all ? files : files.slice(0, FILES_SHOWN);
+  return (
+    <ul aria-label="Files it read" className="flex flex-wrap gap-1.5">
+      {shown.map((f) => {
+        const kind = fileKind(f.name, f.mime);
+        return (
+          <li key={`${f.email}-${f.index ?? f.name}`} className="min-w-0 max-w-full">
+            <button
+              type="button"
+              data-tip={f.index === undefined ? "Open the email" : "Open"}
+              data-tip-detail={f.name}
+              disabled={busy === f}
+              className="flex h-8 max-w-full items-center gap-1.5 rounded-lg border border-hairline bg-base-100 pl-1 pr-2.5 text-xs font-medium hover:border-secondary/40 hover:bg-base-200"
+              onClick={() => {
+                setBusy(f);
+                void onOpen(f).finally(() => setBusy(null));
+              }}
+            >
+              <span className={`grid size-6 shrink-0 place-items-center rounded-md ${kind.tint}`}>
+                {busy === f ? <LoaderCircle size={14} className="animate-spin" /> : <kind.Icon size={14} />}
+              </span>
+              <span className="truncate">{f.name}</span>
+            </button>
+          </li>
+        );
+      })}
+      {files.length > shown.length && (
+        <li>
+          <button
+            type="button"
+            className="h-8 rounded-lg px-2 text-xs font-medium text-secondary hover:underline"
+            onClick={() => setAll(true)}
+          >
+            Show all {files.length}
+          </button>
+        </li>
+      )}
+    </ul>
+  );
+}
+
 function Steps({ steps }: { steps: string[] }) {
   return (
     <details className="group text-xs text-text-2">
@@ -699,8 +779,8 @@ function Steps({ steps }: { steps: string[] }) {
       <ol className="mt-1.5 flex flex-col">
         {steps.map((s, i) => (
           <li key={i} className="relative flex items-center gap-2 py-0.5 pl-1">
-            <span className="size-[7px] rounded-full bg-text-2/70" />
-            {s}
+            <span className="size-[7px] shrink-0 rounded-full bg-text-2/70" />
+            <span className="min-w-0 break-words">{s}</span>
           </li>
         ))}
       </ol>
