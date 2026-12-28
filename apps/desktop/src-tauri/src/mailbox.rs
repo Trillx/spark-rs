@@ -91,6 +91,9 @@ pub struct Message {
     /// The Auto-Label inbox automation gave it, or the user chose.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_label: Option<AutoLabel>,
+    /// The user's own labels on it, by id.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<i64>,
     /// The draft inbox automation wrote in reply to it, by id.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_draft: Option<i64>,
@@ -433,6 +436,7 @@ fn from_store(m: spark_store::Message) -> Message {
         reminder: m.reminder,
         invite_kind: m.invite_kind,
         auto_label: m.auto_label,
+        labels: m.labels,
         auto_draft: m.auto_draft,
         content_rev: m.content_rev,
         unsubscribe: m.unsubscribe,
@@ -3089,6 +3093,7 @@ mod tests {
             reminder: None,
             invite_kind: None,
             auto_label: None,
+            labels: Vec::new(),
             auto_draft: None,
             content_rev: 0,
             unsubscribe: None,

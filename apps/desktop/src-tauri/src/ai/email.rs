@@ -90,6 +90,7 @@ pub mod tests {
             reminder: None,
             invite_kind: None,
             auto_label: None,
+            labels: Vec::new(),
             auto_draft: None,
             content_rev: 0,
             unsubscribe: None,

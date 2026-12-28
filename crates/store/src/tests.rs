@@ -1446,7 +1446,7 @@ fn version_27_databases_keep_their_queue_and_give_no_outbox_id_twice() {
         .conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 30);
+    assert_eq!(version, 32);
     let queued: Vec<_> = store
         .outbox_sends()
         .unwrap()

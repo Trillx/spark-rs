@@ -119,6 +119,8 @@ export interface Message {
   inviteKind?: "invitation" | "reply" | "cancellation" | "proposal";
   /** The Auto-Label inbox automation gave it, or the user chose. */
   autoLabel?: AutoLabel;
+  /** The user's own labels on it, by id, in the order the user made them. */
+  labels?: number[];
   /** The draft inbox automation wrote in reply to it, by id. */
   autoDraft?: number;
   /**
@@ -134,6 +136,18 @@ export interface Message {
   unsubscribe?: boolean;
   /** The one-time code it carries for signing in, as the user would type it ("482913"). See `lib/signInCode`. */
   signInCode?: string;
+}
+
+/** One of the user's own labels (Label in the store's labels.rs). */
+export interface Label {
+  id: number;
+  name: string;
+  /** "#rrggbb" */
+  color: string;
+  /** What mail it's for, in the user's words: AI goes by it. */
+  description: string;
+  /** AI puts it on new mail that fits the description. */
+  ai: boolean;
 }
 
 /** Spark's Auto-Labels (AutoLabel in the store's automation.rs). */

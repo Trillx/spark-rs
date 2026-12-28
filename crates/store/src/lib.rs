@@ -24,8 +24,10 @@ mod contacts;
 mod conversations;
 mod drafts;
 mod gatekeeper;
+mod labels;
 mod priority;
 mod reminders;
+mod rules;
 mod search;
 mod signatures;
 mod templates;
@@ -44,8 +46,10 @@ pub use drafts::{
 pub use gatekeeper::{
     Change, Decision, GatekeeperMode, Screen, SenderStatus, domain_of, is_public_domain,
 };
+pub use labels::{Label, LabelDraft};
 pub use priority::PriorityUndo;
 pub use reminders::{NewReminder, Reminder, RemovedReminder};
+pub use rules::{RuleAction, RuleCondition, RuleDraft, RuleField, RuleMatch, RuleOp};
 pub use rusqlite::Error;
 pub use search::{Query, Term};
 pub use signatures::{DefaultSignature, Signature};
@@ -324,6 +328,8 @@ pub struct Message {
     pub invite_kind: Option<String>,
     /// The Auto-Label it shows (see `automation`).
     pub auto_label: Option<AutoLabel>,
+    /// The user's own labels on it, by id (see `labels`).
+    pub labels: Vec<i64>,
     /// The newest draft inbox automation wrote in reply to it, by id.
     pub auto_draft: Option<i64>,
     /// How many times its content was filled in after it was stored: its
@@ -750,7 +756,9 @@ const MESSAGE_COLUMNS: &str = "id, account_id, category, state, snoozed_until, u
      json_extract(invite, '$.kind'), \
      (SELECT label FROM auto_labels WHERE message_id = messages.id), \
      (SELECT draft_id FROM auto_drafts WHERE message_id = messages.id ORDER BY created_at DESC, draft_id DESC LIMIT 1), \
-     content_rev, unsubscribe, sign_in_code";
+     content_rev, unsubscribe, sign_in_code, \
+     (SELECT group_concat(label_id) FROM (SELECT label_id FROM message_labels \
+          WHERE message_id = messages.id AND taken_off = 0 ORDER BY label_id))";
 
 /// The messages the list shows: all but drafts waiting in the outbox to be sent.
 const LISTED: &str = "id NOT IN (SELECT draft_message FROM outbox WHERE draft_message IS NOT NULL)";
@@ -986,6 +994,18 @@ impl Store {
                  ALTER TABLE messages ADD COLUMN sign_in_code TEXT;",
             )?;
             tx.pragma_update(None, "user_version", 30)?;
+            tx.commit()?;
+        }
+        if version < 31 {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(labels::SCHEMA_LABELS)?;
+            tx.pragma_update(None, "user_version", 31)?;
+            tx.commit()?;
+        }
+        if version < 32 {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(rules::SCHEMA_RULES)?;
+            tx.pragma_update(None, "user_version", 32)?;
             tx.commit()?;
         }
         conn.execute_batch(contacts::WATCH_CONTACTS)?;
@@ -1367,7 +1387,11 @@ impl Store {
             .conn
             .prepare_cached("SELECT account_id, cc_list, bcc_list FROM messages")?;
         let rows = stmt.query_map([], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
         })?;
         let mut out = Vec::new();
         for row in rows {
@@ -3015,6 +3039,10 @@ fn message_row(r: &Row) -> Result<Message> {
         content_rev: r.get(27)?,
         unsubscribe: r.get(28)?,
         sign_in_code: r.get(29)?,
+        labels: r
+            .get::<_, Option<String>>(30)?
+            .map(|ids| ids.split(',').filter_map(|id| id.parse().ok()).collect())
+            .unwrap_or_default(),
     })
 }
 

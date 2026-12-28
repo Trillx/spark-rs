@@ -480,7 +480,12 @@ fn show(app: &AppHandle, alert: &Alert, sound: bool) -> Result<(), String> {
 }
 
 /// Shows an alert; one with a `tag` replaces the last with it, and can be taken down.
-fn show_tagged(app: &AppHandle, alert: &Alert, sound: bool, tag: Option<&str>) -> Result<(), String> {
+fn show_tagged(
+    app: &AppHandle,
+    alert: &Alert,
+    sound: bool,
+    tag: Option<&str>,
+) -> Result<(), String> {
     let message = alert.message;
     let code = alert.code.clone();
     let clicked = app.clone();
@@ -853,6 +858,7 @@ mod tests {
             reminder: None,
             invite_kind: None,
             auto_label: None,
+            labels: Vec::new(),
             auto_draft: None,
             content_rev: 0,
             unsubscribe: None,
