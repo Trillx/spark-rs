@@ -37,7 +37,8 @@ import {
   type SessionInfo,
 } from "../assistant";
 import { citedIds, parseAnswer, plainAnswer, revealTo, type Inline, type TextBlock } from "../lib/assistantText";
-import { addFiles, copiedPictures, MAX_BYTES, pastedName, readable } from "../lib/attach";
+import { addFiles, MAX_BYTES, pastedName, readable } from "../lib/attach";
+import { copiedPictures } from "../lib/clipboard";
 import { loadContent } from "../lib/content";
 import { formatAgo, formatBytes, formatListDate } from "../lib/format";
 import { openLink } from "../lib/links";
@@ -741,10 +742,14 @@ function InputBox({
               onPaste(pasted);
             } else if (IS_LINUX) {
               // The web view there leaves a copied picture out of the paste, but hands it over when asked.
-              navigator.clipboard.read().then(copiedPictures).then(
-                (pictures) => pictures.length && onPaste(pictures),
-                () => {}, // Nothing it can paste.
-              );
+              // It leaves out the text of what has both, too, though that's still pasted.
+              navigator.clipboard
+                .read()
+                .then((items) => copiedPictures(items.filter((i) => !i.types.includes("text/plain"))))
+                .then(
+                  (pictures) => pictures.length && onPaste(pictures),
+                  () => {}, // Nothing it can paste.
+                );
             }
           }}
           onKeyDown={(e) => {
