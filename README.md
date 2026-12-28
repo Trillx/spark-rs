@@ -256,6 +256,12 @@ it; sending it or Delete Draft removes it from the server too, and undoing
 the send keeps it. If a send is permanently rejected, its latest content and
 copied files return to Drafts. Sent and Drafts list who the mail is to.
 
+A reply shows in its conversation the moment you send it, gray until the
+server has really taken it. If it can't go out yet, it says "Not sent yet"
+there while spark-rs keeps trying; Undo, or a server that refuses it, takes
+it out again. A new email, a forward and a scheduled reply don't show in the
+conversation you're reading.
+
 A Send Later choice stays with a saved draft on this computer, including
 after a restart or server sync. Click Schedule to queue it for delivery.
 Reply and Reply All use the message's Reply-To addresses when present and

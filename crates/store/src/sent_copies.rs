@@ -2,7 +2,7 @@
 //! and some other servers put it there themselves; the sync engine does where
 //! the server hasn't. Kept here meanwhile, so it survives a restart.
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 use crate::{Result, Store};
 
@@ -60,6 +60,55 @@ impl Store {
                 })
             })?
             .collect()
+    }
+
+    /// The stored copy of an email sent from the account with `message_id`:
+    /// the one in Sent if there are several, never a draft of it.
+    pub fn sent_copy_of(&self, account_id: i64, message_id: &str) -> Result<Option<i64>> {
+        self.conn
+            .prepare_cached(
+                "SELECT m.id FROM messages m
+                 WHERE m.account_id = ?1 AND m.message_id = ?2
+                   AND NOT EXISTS (SELECT 1 FROM folder_members fm JOIN folders f ON f.id = fm.folder_id
+                                   WHERE fm.message_id = m.id AND f.role = 'drafts')
+                 ORDER BY EXISTS (SELECT 1 FROM folder_members fm JOIN folders f ON f.id = fm.folder_id
+                                  WHERE fm.message_id = m.id AND f.role = 'sent') DESC, m.date DESC
+                 LIMIT 1",
+            )?
+            .query_row(params![account_id, message_id], |r| r.get(0))
+            .optional()
+    }
+
+    /// Mail in the account's Sent folder with exactly this subject, stored
+    /// after message `after`, oldest first: each one's id, Message-ID and
+    /// snippet.
+    pub fn sent_since(
+        &self,
+        account_id: i64,
+        after: i64,
+        subject: &str,
+    ) -> Result<Vec<(i64, Option<String>, String)>> {
+        self.conn
+            .prepare_cached(
+                "SELECT m.id, m.message_id, m.snippet FROM messages m
+                 WHERE m.id > ?2 AND m.account_id = ?1 AND m.subject = ?3
+                   AND EXISTS (SELECT 1 FROM folder_members fm JOIN folders f ON f.id = fm.folder_id
+                               WHERE fm.message_id = m.id AND f.role = 'sent')
+                 ORDER BY m.id",
+            )?
+            .query_map(params![account_id, after, subject], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect()
+    }
+
+    /// The id of the newest stored message, or 0: one stored later has a
+    /// higher id.
+    pub fn newest_message(&self) -> Result<i64> {
+        self.conn
+            .query_row("SELECT COALESCE(MAX(id), 0) FROM messages", [], |r| {
+                r.get(0)
+            })
     }
 
     /// It's in the Sent folder, or never will be.

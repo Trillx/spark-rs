@@ -145,7 +145,9 @@ import {
   rescheduleSend,
   saveDraft,
   saveGatekeeperMode,
+  previewSend,
   sendMessage,
+  sendingContent,
   openExternal,
   prefetchAttachments,
   saveEml,
@@ -214,7 +216,7 @@ import { badgeIcon } from "./lib/badge";
 import { hasSelectedText, keepsBrowserMenu } from "./lib/browserMenu";
 import { changeLabel, createLabel, reloadLabels, removeLabel, useLabels, useLabelsLoaded } from "./lib/labels";
 import { hasLabel, labelStates, withLabel } from "./lib/userLabels";
-import { clearContent, forgetContent, loadContent } from "./lib/content";
+import { clearContent, forgetContent, forgetSendingContent, keepSendingContent, loadContent } from "./lib/content";
 import type { Menu } from "./lib/contextMenu";
 import { remoteImagesAllowed } from "./lib/remoteImages";
 import {
@@ -354,6 +356,7 @@ import { printEmails } from "./lib/print";
 import { parseMailto } from "./lib/mailto";
 import { dropPlaceholders, hasPlaceholders, htmlText, replaceText, resendHtml, textToHtml } from "./lib/richText";
 import { pageList, pageReader, scrollToEnd } from "./lib/scroll";
+import { joins, sendingList, sendingMessage, withSending, type Sending } from "./lib/sending";
 import { forgetSearch, loadRecentSearches, rememberSearch, useSearchHits, useServerSearch } from "./lib/search";
 import { wheelZoom } from "./lib/wheelZoom";
 import { applyZoom, loadZoom, stepZoom } from "./lib/zoom";
@@ -602,6 +605,15 @@ export default function App() {
   /** Sent drafts by outbox id until they go out, to reopen one that fails. */
   const outbox = useRef(new Map<number, Draft>());
   const [messages, setMessages] = useState<Message[]>([]);
+  /** Replies being sent, which their conversations show before their copies in Sent are stored. */
+  const [sending, setSending] = useState<readonly Sending[]>([]);
+  const [sendings] = useState(() =>
+    sendingList(
+      setSending,
+      (card, id) => keepSendingContent(card, () => sendingContent(id)),
+      forgetSendingContent,
+    ),
+  );
   const [view, setView] = useState<ListView>(() => ({ ...INITIAL_VIEW, mode: loadInboxMode("all") }));
   /**
    * Messages read during this visit to the list. They keep their place until the list changes, as
@@ -623,11 +635,14 @@ export default function App() {
   /** One read at a time; asked meanwhile, it reads once more after. Resolves to the list as shown. */
   const [refreshMessages] = useState(() =>
     coalesce(async () => {
+      const known = sendings.known();
       const changes = await messageChanges(mailbox.mark);
       // Bodies read before a sync filled in their attachments or invite are read again.
       forgetContent(staleContent(changes, mailbox));
       const next = mailbox.apply(changes, shownMessages.current);
       setMessages(next);
+      // Together, so an email's card and its copy never show at once, nor neither.
+      sendings.update(changes.sending ?? [], known);
       setOpenId((id) => (id !== null && mailbox.get(id) ? id : null));
       setSelectedId((id) => (id !== null && mailbox.get(id) ? id : null));
       return next;
@@ -1454,6 +1469,7 @@ export default function App() {
         loadedAccounts.current = set;
         const exists = (id: number) => loaded.some((a) => a.id === id);
         clearContent();
+        sendings.clear();
         setSummaries(new Map());
         setSticky(new Set());
         setView((v) => (v.account !== "all" && !exists(v.account) ? { ...v, account: "all", sub: null } : v));
@@ -1547,8 +1563,11 @@ export default function App() {
     // Tried again: only its row in the Scheduled list changes.
     if (e.status === "trying") return setScheduled((items) => markTrying(items, e.id));
     reloadPlanned();
+    if (e.status === "sent") sendings.sent(e.id);
+    // Back in Drafts: it isn't in its conversation anymore.
+    if (e.status === "failed" && !e.queued) sendings.end(e.id);
     // Queued again: the Scheduled list shows it, and it may be told of later.
-    if (e.status === "retrying") return;
+    if (e.status === "retrying") return void reloadMessages();
     const sent = outbox.current.get(e.id);
     outbox.current.delete(e.id);
     // A saved draft it came from is gone now, or back in Drafts if it
@@ -1593,7 +1612,10 @@ export default function App() {
       `${e.agent} is sending “${subject}” to ${e.to}`,
       () =>
         void cancelSend(e.id).then(
-          (cancelled) => showToast(cancelled ? "Not sent" : "Already sent", undefined, ICONS.send),
+          (cancelled) => {
+            if (cancelled) sendings.end(e.id);
+            showToast(cancelled ? "Not sent" : "Already sent", undefined, ICONS.send);
+          },
           (error) => showToast(`Couldn't stop it: ${String(error)}`, undefined, ICONS.error),
         ),
       ICONS.agent,
@@ -2900,10 +2922,12 @@ export default function App() {
       return;
     }
     moveOffMessages([m.id]);
+    const card = showSending(d);
     let id: number;
     try {
       id = await sendMessage(outgoingDraft(d, d.sendLater?.at ?? Date.now() + undoMs));
     } catch (error) {
+      if (card !== undefined) sendings.drop(card);
       showToast(`Couldn't send: ${String(error)}`, () => reopenComposer(d), ICONS.error, {
         actionLabel: "Edit",
         duration: ERROR_TOAST_MS,
@@ -2911,6 +2935,7 @@ export default function App() {
       return;
     }
     outbox.current.set(id, d);
+    if (card !== undefined) sendings.queued(card, id);
     void reloadMessages();
     reloadPlanned();
     showToast(d.sendLater ? "Message scheduled" : "Message sent", () => unsend(id, d), ICONS.send, {
@@ -2939,6 +2964,8 @@ export default function App() {
       window.clearTimeout(slow);
       if (waiting !== undefined) closeToast(waiting);
       reloadPlanned();
+      // Its conversation shows one that's to go now, and not one scheduled.
+      void reloadMessages();
     }
   }
 
@@ -3689,8 +3716,23 @@ export default function App() {
   }
 
   /**
+   * Shows a reply being sent now at the end of its conversation, gray until the server takes it (`lib/sending`).
+   * Returns its card; undefined for an email with no conversation to show in, and one to send later.
+   */
+  function showSending(d: Draft): number | undefined {
+    const outgoing = outgoingDraft(d, Date.now() + undoMs);
+    const conversation = joins(outgoing, messages.find((m) => m.id === outgoing.replyTo));
+    if (outgoing.sendLater || conversation === undefined) return undefined;
+    const account = accounts.find((a) => a.id === outgoing.account);
+    const card = sendings.start(sendingMessage(outgoing, account, conversation, Date.now()));
+    keepSendingContent(card, () => previewSend(outgoing));
+    return card;
+  }
+
+  /**
    * Queues the message to go out when the undo window ends (or at the Send
-   * Later time). Undo cancels it in the outbox and reopens the composer.
+   * Later time), and shows it in its conversation. Undo cancels it in the
+   * outbox, takes it out again and reopens the composer.
    */
   async function send(anyway = false) {
     if (!draft || writing?.status === "writing") return;
@@ -3721,24 +3763,24 @@ export default function App() {
     const session = composerKey;
     const repliedTo = draft.doneAfter ? messages.find((m) => m.id === draft.replyTo && m.state !== "done") : undefined;
     setDraft(null);
+    const written = { ...draft, ...(filled && { body: filled.text, bodyHtml: filled.html }) };
+    const card = showSending(written);
     const undoDone = repliedTo ? apply([repliedTo], () => ({ state: "done" })) : undefined;
     // A saved draft goes with it: deleted once it's sent, back in Drafts on Undo.
-    const sent = {
-      ...draft,
-      ...(filled && { body: filled.text, bodyHtml: filled.html }),
-      draftId: await savedDraftId(draft, session),
-    };
+    const sent = { ...written, draftId: await savedDraftId(draft, session) };
     let id: number;
     try {
       id = await sendMessage(outgoingDraft(sent, sent.sendLater?.at ?? Date.now() + undoMs));
     } catch (error) {
+      if (card !== undefined) sendings.drop(card);
       undoDone?.();
       openComposer(sent);
       showToast(`Couldn't send: ${String(error)}`, undefined, ICONS.error, { duration: ERROR_TOAST_MS });
       return;
     }
     outbox.current.set(id, sent);
-    if (sent.draftId !== undefined) void reloadMessages();
+    if (card !== undefined) sendings.queued(card, id);
+    void reloadMessages();
     if (sent.sendLater) reloadPlanned();
     showToast(sent.sendLater ? "Message scheduled" : "Message sent", () => unsend(id, sent, undoDone), ICONS.send, {
       duration: sent.sendLater ? TOAST_MS : undoMs,
@@ -3752,6 +3794,7 @@ export default function App() {
       return;
     }
     outbox.current.delete(id);
+    sendings.end(id);
     undoDone?.();
     await reopenComposer(sent);
     if (sent.draftId !== undefined) void reloadMessages();
@@ -5226,6 +5269,9 @@ export default function App() {
   const windowShown = THREAD_WINDOW === null ? null : (openMessage ?? (toast?.undo ? ownMessage : undefined) ?? null);
   const windowConversation =
     windowShown && windowShown !== openMessage ? conversationOf(conversations, windowShown) : conversation;
+  /** What the reader shows: that conversation, with the replies being sent. A saved draft shows alone. */
+  const inReader = windowShown ? windowConversation : conversation;
+  const readerConversation = inReader.some((m) => isDraft(m, folders)) ? inReader : withSending(inReader, sending);
   /** What the open right-click menu says, as things are now. */
   const menuShown = menu && menuFor(menu.target);
   // What it was for is gone: it doesn't come back with it.
@@ -5369,7 +5415,7 @@ export default function App() {
                 <ThreadView
                   key={openMessage.id}
                   message={asThread(openMessage, conversation)}
-                  conversation={conversation}
+                  conversation={readerConversation}
                   unread={openedUnread}
                   minimize={minimize}
                   singleColumn
@@ -5466,7 +5512,7 @@ export default function App() {
                 <ThreadView
                   key={openMessage.id}
                   message={asThread(openMessage, conversation)}
-                  conversation={conversation}
+                  conversation={readerConversation}
                   unread={openedUnread}
                   minimize={minimize}
                   singleColumn={!twoColumns}
@@ -5517,7 +5563,7 @@ export default function App() {
                 <ThreadView
                   key={windowShown.id}
                   message={asThread(windowShown, windowConversation)}
-                  conversation={windowConversation}
+                  conversation={readerConversation}
                   unread={openedUnread}
                   minimize={minimize}
                   singleColumn={false}

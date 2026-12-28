@@ -43,6 +43,7 @@ import type {
   ReminderView,
   ScheduledView,
   SendStatusEvent,
+  SendingView,
   SenderChange,
   SenderDecision,
   SenderStatus,
@@ -57,6 +58,7 @@ import type {
   UpdateProgress,
 } from "./types";
 import { covers, domainOf, settled } from "./lib/gatekeeper";
+import { joins, sendingMessage } from "./lib/sending";
 import { htmlText } from "./lib/signatures";
 
 // Inside the app, data comes from the Rust side. In a plain browser
@@ -192,7 +194,7 @@ export function messageChanges(since: MessageMark | null): Promise<MessageChange
   return import("./lib/demoLabels").then(() => {
     wakeSnoozed();
     wakeReminders();
-    return { full: true, messages: structuredClone(browserMailbox) };
+    return { full: true, messages: structuredClone(browserMailbox), sending: browserSendingViews() };
   });
 }
 
@@ -248,6 +250,19 @@ export function getMessageContent(id: number): Promise<MessageContent> {
     attachments: m.attachment ? [{ name: m.attachment, mime: "", size: 0 }] : [],
     invite: browserInvite(m),
   });
+}
+
+/** `draft` as it reads once it's sent, for its conversation to show the moment it is. */
+export function previewSend(draft: OutgoingDraft): Promise<MessageContent> {
+  if (isTauri()) return invoke("preview_send", { draft });
+  return Promise.resolve(browserSentContent(draft));
+}
+
+/** `previewSend` for a send queued elsewhere (another window, an agent, before a restart), by its outbox id. */
+export function sendingContent(id: number): Promise<MessageContent> {
+  if (isTauri()) return invoke("sending_content", { id });
+  const send = browserSending.get(id);
+  return send ? Promise.resolve(browserSentContent(send.draft)) : Promise.reject("It's no longer being sent.");
 }
 
 /** Answers the invitation a message carries, by email to its organizer; resolves once it's sent. */
@@ -994,16 +1009,19 @@ export function sendMessage(draft: OutgoingDraft): Promise<number> {
   if (address && draft.signature && draft.signatureId !== undefined) browserSignatureUsage.set(address, draft.signatureId);
   const id = ++browserOutbox;
   const i = browserMailbox.findIndex((m) => m.id === draft.draftId && isBrowserDraft(m));
-  if (i >= 0) browserSending.set(id, browserMailbox.splice(i, 1)[0]);
+  const saved = i >= 0 ? browserMailbox.splice(i, 1)[0] : undefined;
+  browserSending.set(id, { draft: structuredClone(draft), saved });
+  if (!draft.sendLater) setTimeout(() => deliverInBrowser(id), draft.sendAt - Date.now());
   return Promise.resolve(id);
 }
 
 /** True if it was cancelled before going out; a saved draft it came from is back in Drafts. */
 export function cancelSend(id: number): Promise<boolean> {
   if (isTauri()) return mutate("cancel_send", { id });
-  const draft = browserSending.get(id);
+  const send = browserSending.get(id);
+  if (!send || send.stored !== undefined) return Promise.resolve(false);
   browserSending.delete(id);
-  if (draft) browserMailbox.push(draft);
+  if (send.saved) browserMailbox.push(send.saved);
   return Promise.resolve(true);
 }
 
@@ -1291,7 +1309,11 @@ export const onAccountsChanged = (handler: () => void) => on<null>("accounts-cha
 
 export const onSyncStatus = (handler: (event: SyncStatusEvent) => void) => on("sync-status", handler);
 
-export const onSendStatus = (handler: (event: SendStatusEvent) => void) => on("send-status", handler);
+export function onSendStatus(handler: (event: SendStatusEvent) => void): () => void {
+  if (isTauri()) return on("send-status", handler);
+  browserSendStatus.add(handler);
+  return () => void browserSendStatus.delete(handler);
+}
 
 /** An agent changed mail; `text` says what, e.g. "Codex marked 3 emails Done". */
 export const onAgentActivity = (handler: (event: { text: string }) => void) => on("agent-activity", handler);
@@ -1440,8 +1462,54 @@ let browserOutbox = 0;
 
 /** Drafts saved in the preview, as the composer had them. */
 const browserDrafts = new Map<number, OutgoingDraft>();
-/** Drafts out of Drafts while their send can be undone, by outbox id. */
-const browserSending = new Map<number, Message>();
+/** Emails "sent" in the preview, by outbox id: the saved draft each came from, and once it has gone, its copy's id. */
+const browserSending = new Map<number, { draft: OutgoingDraft; saved?: Message; stored?: number }>();
+
+/** Like DemoMailbox::sending. */
+function browserSendingViews(): SendingView[] {
+  return [...browserSending].flatMap(([id, { draft, stored }]) => {
+    const conversation = joins(draft, browserMailbox.find((m) => m.id === draft.replyTo));
+    if (conversation === undefined || draft.sendLater) return [];
+    const account = BROWSER_ACCOUNTS.find((a) => a.id === draft.account);
+    return [{ id, message: sendingMessage(draft, account, conversation, draft.sendAt), sent: stored !== undefined, stored }];
+  });
+}
+
+function browserSentContent(draft: OutgoingDraft): MessageContent {
+  return {
+    text: draft.body.split("\n\n"),
+    html: draft.bodyHtml === undefined ? null : draft.bodyHtml + (draft.signature ?? ""),
+    to: draft.to.split(/[,;]/).map((r) => r.trim()).filter(Boolean),
+    cc: draft.cc.split(/[,;]/).map((r) => r.trim()).filter(Boolean),
+    attachments: draft.attachments.map(({ name, size }) => ({ name, mime: "", size })),
+  };
+}
+
+/** Like DemoMailbox::deliver, and tells the page. */
+function deliverInBrowser(id: number) {
+  const send = browserSending.get(id);
+  if (!send) return;
+  const { draft } = send;
+  const folder = BROWSER_FOLDERS.find((f) => f.account === draft.account && f.role === "sent");
+  const stored = Math.max(0, ...browserMailbox.map((m) => m.id)) + 1;
+  const conversation = joins(draft, browserMailbox.find((m) => m.id === draft.replyTo)) ?? stored;
+  const account = BROWSER_ACCOUNTS.find((a) => a.id === draft.account);
+  const content = browserSentContent(draft);
+  browserMailbox.push({
+    ...sendingMessage(draft, account, conversation, Date.now()),
+    id: stored,
+    to: content.to,
+    body: content.text,
+    attachment: draft.attachments[0]?.name,
+    folder: folder?.id,
+    folders: folder ? [folder.id] : [],
+  });
+  if (content.html !== null) browserHtml.set(stored, content.html);
+  send.stored = stored;
+  for (const handler of browserSendStatus) handler({ id, account: draft.account, status: "sent" });
+}
+/** `onSendStatus` in the preview. */
+const browserSendStatus = new Set<(event: SendStatusEvent) => void>();
 
 /** Templates in the preview, in order. */
 let browserTemplates: Template[] = [];

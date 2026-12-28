@@ -131,6 +131,8 @@ fn main() {
             mailbox::unsubscribe,
             mailbox::empty_folders,
             mailbox::get_message_content,
+            mailbox::preview_send,
+            mailbox::sending_content,
             mailbox::answer_invite,
             calendar::list_calendars,
             calendar::list_events,

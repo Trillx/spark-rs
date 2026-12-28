@@ -40,6 +40,7 @@ pub use automation::{
 pub use calendar::{Calendar, RemoteCalendar, RemoteEvent, StoredEvent};
 pub use changes::{Changes, Mark};
 pub use contacts::Contact;
+pub use conversations::same_topic;
 pub use drafts::{
     DraftCopy, DraftFile, DraftRemoval, DraftReservation, DraftSave, DraftSend, DraftUpload,
     QueuedDraft, SavedFile,
@@ -2249,6 +2250,33 @@ impl Store {
             })
         })?
         .collect()
+    }
+
+    /// The sends that go out as soon as they can (in their undo time, being
+    /// sent, or tried again), in the order they were queued: those not
+    /// scheduled with Send Later.
+    pub fn outbox_going(&self) -> Result<Vec<QueuedSend>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, account_id, draft, send_at, status = 'sending' FROM outbox
+             WHERE json_extract(draft, '$.sendLater') IS NULL ORDER BY id",
+        )?;
+        stmt.query_map([], |r| {
+            Ok(QueuedSend {
+                id: r.get(0)?,
+                account_id: r.get(1)?,
+                draft: r.get(2)?,
+                send_at: r.get(3)?,
+                sending: r.get(4)?,
+            })
+        })?
+        .collect()
+    }
+
+    /// The draft (JSON) of a send in the queue, being sent or not.
+    pub fn outbox_draft(&self, id: i64) -> Result<Option<String>> {
+        self.conn
+            .query_row("SELECT draft FROM outbox WHERE id = ?1", [id], |r| r.get(0))
+            .optional()
     }
 
     /// Sends a scheduled message at `at` instead, or with `None` now (it's

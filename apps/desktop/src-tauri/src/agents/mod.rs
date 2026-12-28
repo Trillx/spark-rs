@@ -236,6 +236,8 @@ fn tell(app: &AppHandle, agent: &str, effect: &Option<Effect>) {
             subject,
             send_at,
         }) => {
+            // Its conversation shows it being sent.
+            let _ = app.emit("mailbox-changed", ());
             let _ = app.emit(
                 "agent-sending",
                 SendingEvent {

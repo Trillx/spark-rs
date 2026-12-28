@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { getInlineImages, getMessageContent } from "../api";
-import type { InlineImages, InviteAnswer, MessageContent } from "../types";
+import type { Attachment, InlineImages, InviteAnswer, MessageContent } from "../types";
 import { loadCache } from "./cache";
 import { reload, type Shown } from "./readerViewport";
 
@@ -22,7 +22,9 @@ const INLINE_BUDGET = 96 * MiB;
 /** About 9 MB of images as base64; attachment.rs allows 20 MiB a message, and sets that heavy aren't kept. */
 const INLINE_ENTRY_MAX = INLINE_BUDGET / 4;
 
-const contents = loadCache({ fetch: getMessageContent, budget: CONTENT_BUDGET, entryMax: CONTENT_ENTRY_MAX });
+/** What gives the content of emails on their way out, by the ids of their cards (`lib/sending`): they aren't stored. */
+const sendingContents = new Map<number, () => Promise<MessageContent>>();
+const contents = loadCache({ fetch: (id) => (sendingContents.get(id) ?? getMessageContent)(id), budget: CONTENT_BUDGET, entryMax: CONTENT_ENTRY_MAX });
 const inline = loadCache({ fetch: getInlineImages, budget: INLINE_BUDGET, entryMax: INLINE_ENTRY_MAX });
 const NO_IMAGES: InlineImages = Object.freeze({});
 /** How often `forgetContent` forgot each message, for readers showing it to load it again. */
@@ -31,6 +33,39 @@ const versionWatchers = new Set<() => void>();
 
 export function loadContent(id: number): Promise<MessageContent> {
   return contents.load(id);
+}
+
+/** Loads what the email on its way out in `card` says, from `load`. */
+export function keepSendingContent(card: number, load: () => Promise<MessageContent>) {
+  sendingContents.set(card, load);
+  // Whoever shows it says if it fails.
+  loadContent(card).catch(() => {});
+}
+
+/** The card is gone. */
+export function forgetSendingContent(card: number) {
+  sendingContents.delete(card);
+  contents.forget(card);
+}
+
+/**
+ * The files of email `id`: `sent`, what it was sent with, while it isn't stored (`id` undefined), then as they're
+ * stored, whose order they open by.
+ */
+export function useSentFiles(id: number | undefined, sent: Attachment[]): Attachment[] {
+  const [stored, setStored] = useState<Attachment[] | null>(null);
+  useEffect(() => {
+    if (id === undefined || !sent.length) return;
+    let live = true;
+    loadContent(id).then(
+      (content) => live && setStored(content.attachments),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [id, sent.length]);
+  return stored ?? sent;
 }
 
 /** An answer sent to the invitation a message carries, kept in its cached content for next time. */

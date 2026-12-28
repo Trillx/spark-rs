@@ -161,6 +161,12 @@ pub(crate) fn topic(subject: &str) -> String {
         .to_lowercase()
 }
 
+/// Whether a reply with subject `a` to an email with subject `b` joins its
+/// conversation: they agree once prefixes and list tags are gone.
+pub fn same_topic(a: &str, b: &str) -> bool {
+    topic(a) == topic(b)
+}
+
 /// "[list] rest" → "rest".
 fn strip_tag(s: &str) -> Option<&str> {
     let inner = s.strip_prefix('[')?;

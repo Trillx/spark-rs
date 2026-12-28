@@ -13,6 +13,7 @@ use spark_mail::draft::{self, Draft, OutgoingAttachment};
 use spark_mail::engine::{AccountConfig, folder_has_older, gmail_servers, inbox_has_older};
 use spark_mail::imap::Server;
 use spark_mail::invite::{Answer, Card, Invite};
+use spark_mail::sending::{SendingMail, SentContent};
 use spark_mail::unsubscribe::Unsubscribed;
 use spark_mail::{Error, QueuedChange, Service, Untrusted};
 use spark_mail::{signature, trackers};
@@ -136,6 +137,30 @@ pub struct MessageChanges {
     /// What to ask from next time; none in the demo, which lists it all.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mark: Option<Mark>,
+    /// Every reply on its way out or sent lately, read with the messages:
+    /// one's copy is among those, or it's still here without it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sending: Vec<SendingView>,
+}
+
+/// A reply its conversation shows before the copy in Sent is stored: gray
+/// until the server takes it (`spark_mail::sending`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendingView {
+    /// Its outbox id.
+    pub id: i64,
+    /// As its conversation shows it. It isn't stored: its id is 0.
+    pub message: Message,
+    /// The server took it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sent: bool,
+    /// Why it couldn't be sent yet, when its last try failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failed: Option<String>,
+    /// The id of its copy, once stored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stored: Option<i64>,
 }
 
 /// Mail scheduled with Send Later, or failing to send on the network, for
@@ -522,9 +547,77 @@ pub fn message_changes(
             messages: mailbox.demo.list(),
             gone: Vec::new(),
             mark: None,
+            sending: mailbox.demo.sending(),
         });
     }
-    changes_since(&mailbox.live.engine.store(), since).map_err(text)
+    let engine = &mailbox.live.engine;
+    let store = engine.store();
+    let mut changes = changes_since(&store, since).map_err(text)?;
+    changes.sending = sending(engine, &store).map_err(text)?;
+    Ok(changes)
+}
+
+/// The replies on their way out, with `store` (the engine's) held.
+fn sending(engine: &spark_mail::Engine, store: &Store) -> spark_mail::Result<Vec<SendingView>> {
+    let mail = engine.sending_mail(store)?;
+    if mail.is_empty() {
+        return Ok(Vec::new());
+    }
+    let accounts = store.accounts()?;
+    Ok(mail
+        .into_iter()
+        .filter_map(|m| {
+            let account = accounts.iter().find(|a| a.id == m.account_id)?;
+            // A new email has no conversation to show in.
+            m.conversation?;
+            Some(sending_view(&account.name, &account.email, m))
+        })
+        .collect())
+}
+
+/// `m`, from the account of `name` at `email`, for its conversation.
+pub(crate) fn sending_view(name: &str, email: &str, m: SendingMail) -> SendingView {
+    let from = Some(name.trim()).filter(|n| !n.is_empty());
+    SendingView {
+        id: m.id,
+        message: Message {
+            id: 0,
+            account: m.account_id,
+            category: Category::People,
+            state: MessageState::Filed,
+            snoozed_until: None,
+            unread: false,
+            pinned: false,
+            priority: false,
+            screening: false,
+            from: from.unwrap_or(email).to_owned(),
+            address: email.to_owned(),
+            reply_to: Vec::new(),
+            to: m.to,
+            timestamp: m.at,
+            subject: m.subject,
+            snippet: m.snippet,
+            body: None,
+            attachment: m.attachment,
+            folders: Vec::new(),
+            folder: None,
+            conversation: m.conversation,
+            returned_at: None,
+            aside_at: None,
+            muted: false,
+            reminder: None,
+            invite_kind: None,
+            auto_label: None,
+            labels: Vec::new(),
+            auto_draft: None,
+            content_rev: 0,
+            unsubscribe: None,
+            sign_in_code: None,
+        },
+        sent: m.sent,
+        failed: m.failed,
+        stored: m.stored,
+    }
 }
 
 fn changes_since(store: &Store, since: Option<Mark>) -> spark_store::Result<MessageChanges> {
@@ -536,6 +629,7 @@ fn changes_since(store: &Store, since: Option<Mark>) -> spark_store::Result<Mess
             messages: changes.messages.into_iter().map(from_store).collect(),
             gone: changes.gone,
             mark: Some(changes.mark),
+            sending: Vec::new(),
         });
     }
     let (messages, mark) = store.messages_marked()?;
@@ -544,6 +638,7 @@ fn changes_since(store: &Store, since: Option<Mark>) -> spark_store::Result<Mess
         messages: messages.into_iter().map(from_store).collect(),
         gone: Vec::new(),
         mark,
+        sending: Vec::new(),
     })
 }
 
@@ -1043,6 +1138,74 @@ pub async fn empty_folders(
     }
 }
 
+impl From<SentContent> for MessageContent {
+    fn from(content: SentContent) -> Self {
+        Self {
+            text: paragraphs(&content.text),
+            html: content.html,
+            to: content.to,
+            cc: content.cc,
+            reply_to: Vec::new(),
+            attachments: content
+                .attachments
+                .into_iter()
+                .map(|a| match a {
+                    OutgoingAttachment::File { name, size, .. }
+                    | OutgoingAttachment::Message { name, size, .. } => AttachmentView {
+                        mime: mime_for(&name).into(),
+                        name,
+                        size,
+                    },
+                })
+                .collect(),
+            invite: None,
+        }
+    }
+}
+
+/// `draft` as it reads once it's sent, for its conversation to show the
+/// moment the user sends it. Cleaning a long quote takes a moment, so it's
+/// done off the main thread.
+#[tauri::command]
+pub async fn preview_send(
+    mailbox: State<'_, Mailbox>,
+    draft: Draft,
+) -> Result<MessageContent, String> {
+    if !mailbox.live() {
+        return Ok(mailbox.demo.sent_content(&draft).into());
+    }
+    let engine = mailbox.live.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.sent_content(&draft))
+        .await
+        .map_err(text)?
+        .map(MessageContent::from)
+        .map_err(text)
+}
+
+/// `preview_send` for a send another window, an agent or an earlier run of
+/// the app queued, by its outbox id: while it's on its way out, or was sent
+/// lately.
+#[tauri::command]
+pub async fn sending_content(
+    mailbox: State<'_, Mailbox>,
+    id: i64,
+) -> Result<MessageContent, String> {
+    if !mailbox.live() {
+        return mailbox
+            .demo
+            .sending_content(id)
+            .map(MessageContent::from)
+            .ok_or_else(|| "It's no longer being sent.".into());
+    }
+    let engine = mailbox.live.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.sending_content(id))
+        .await
+        .map_err(text)?
+        .map_err(text)?
+        .map(MessageContent::from)
+        .ok_or_else(|| "It's no longer being sent.".into())
+}
+
 /// A message's body and what goes with it. Older mail the background
 /// download stored without its body gets it first.
 #[tauri::command]
@@ -1056,6 +1219,9 @@ pub async fn get_message_content(
             .demo
             .get(id)
             .ok_or_else(|| format!("no message with id {id}"))?;
+        if let Some(sent) = mailbox.demo.sent(id) {
+            return Ok(sent.into());
+        }
         return Ok(MessageContent {
             text: m.body.unwrap_or_default(),
             html: demo::html(id),
@@ -1723,11 +1889,18 @@ pub fn sync_now(mailbox: State<'_, Mailbox>) {
 
 /// Queues a draft to go out at `draft.sendAt`; returns its outbox id.
 #[tauri::command]
-pub async fn send_message(mailbox: State<'_, Mailbox>, draft: Draft) -> Result<i64, String> {
+pub async fn send_message(
+    app: AppHandle,
+    mailbox: State<'_, Mailbox>,
+    draft: Draft,
+) -> Result<i64, String> {
     if !mailbox.live() {
         // The demo pretends.
         let id = mailbox.demo.send(&draft);
         signed(&mailbox, &draft)?;
+        if draft.send_later.is_none() {
+            demo_delivery(app, id, draft.account, draft.send_at);
+        }
         return Ok(id);
     }
     // Catch typos and oversized attachments now rather than after the undo window.
@@ -1745,6 +1918,17 @@ pub async fn send_message(mailbox: State<'_, Mailbox>, draft: Draft) -> Result<i
         mailbox.live.nudge(draft.account);
     }
     Ok(id)
+}
+
+/// "Delivers" the demo's send `id` at `at`, unless it's undone first.
+fn demo_delivery(app: AppHandle, id: i64, account: i64, at: i64) {
+    let wait = u64::try_from(at - now_ms()).unwrap_or(0);
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(wait)).await;
+        if app.state::<Mailbox>().demo.deliver(id) {
+            crate::live::sent(&app, id, account);
+        }
+    });
 }
 
 /// Queues a real account's draft, its files read from this computer.

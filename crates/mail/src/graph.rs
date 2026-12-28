@@ -41,7 +41,7 @@ const HOST: &str = "graph.microsoft.com";
 /// up through an upload session.
 const INLINE_ATTACHMENT_MAX: usize = 3 * 1024 * 1024;
 /// What Outlook writes in by default; typed text goes out in it.
-const OUTLOOK_BODY: &str = "font-family:Calibri,Arial,sans-serif;font-size:11pt";
+pub(crate) const OUTLOOK_BODY: &str = "font-family:Calibri,Arial,sans-serif;font-size:11pt";
 /// Upload session chunks must be multiples of 320 KiB.
 const UPLOAD_CHUNK: usize = 10 * 320 * 1024;
 /// A folder shows its newest this many messages, until the user reaches

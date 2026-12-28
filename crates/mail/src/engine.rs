@@ -32,6 +32,7 @@ use crate::invite::{self, Answer, Invite};
 use crate::labels;
 use crate::oauth::{self, App};
 use crate::recurrence::{self, Repeat};
+use crate::sending::{self, SentLately};
 use crate::unsubscribe::{self, Unsubscribed};
 use crate::{Error, OLDER_STEP, Result, Service, parse, search, smtp};
 
@@ -450,6 +451,9 @@ pub struct Engine {
     /// Queued sends a try ended lately, by outbox id: sent, or back in
     /// Drafts (`send_end`).
     send_ends: Mutex<HashMap<i64, (QueuedChange, Instant)>>,
+    /// Emails sent lately, for their conversations to show until their
+    /// copies are stored, oldest first (`sending`).
+    pub(crate) sent_lately: Mutex<Vec<SentLately>>,
 }
 
 impl Engine {
@@ -469,6 +473,7 @@ impl Engine {
             failing_sends: Mutex::new(HashMap::new()),
             send_tried: Notify::new(),
             send_ends: Mutex::new(HashMap::new()),
+            sent_lately: Mutex::new(Vec::new()),
         }
     }
 
@@ -1451,7 +1456,18 @@ impl Engine {
     /// that added any, for it to sync. Mail that can't be put there for
     /// `SENT_COPY_KEPT_MS` is given up on.
     pub async fn file_sent_copies(&self, account_id: i64, before: i64) -> Result<Option<i64>> {
-        let copies = self.store().sent_copies(account_id, before)?;
+        let copies = {
+            let store = self.store();
+            let mut copies = Vec::new();
+            for copy in store.sent_copies(account_id, before)? {
+                if self.filed_renamed(&store, &copy.message_id)? {
+                    store.drop_sent_copy(copy.id)?;
+                } else {
+                    copies.push(copy);
+                }
+            }
+            copies
+        };
         if copies.is_empty() {
             return Ok(None);
         }
@@ -2144,7 +2160,7 @@ impl Engine {
         let reply_to = parsed
             .as_ref()
             .ok()
-            .and_then(|d| self.answers(account_id, d));
+            .and_then(|d| sending::answers(&self.store(), account_id, d));
         let recipients = parsed.as_ref().map(drafts::sent_to).unwrap_or_default();
         let result = match &parsed {
             Ok(draft) => self.send_draft(account_id, id, draft).await,
@@ -2168,6 +2184,11 @@ impl Engine {
                     let store = self.store();
                     store.finish_send(id)?;
                     self.send_ended(id, QueuedChange::Sent);
+                    if let Ok(draft) = &parsed {
+                        // Delivery is complete even if this fails.
+                        let message_id = message_id.as_deref();
+                        let _ = self.went_out(&store, id, draft, reply_to, message_id, now_ms());
+                    }
                 }
                 if let Ok(draft) = &parsed
                     && let Some(remind) = &draft.remind
@@ -2247,22 +2268,6 @@ impl Engine {
         })
     }
 
-    /// The stored email `draft` replies to: the one it quotes, or, for one
-    /// written elsewhere with the quote in its text already, the one its
-    /// In-Reply-To names.
-    fn answers(&self, account_id: i64, draft: &Draft) -> Option<i64> {
-        if draft.reply_to.is_some() {
-            return draft.reply_to;
-        }
-        let original = draft.in_reply_to.as_deref()?;
-        let store = self.store();
-        let bare = crate::parse::bare_id(original);
-        [bare.as_str(), original]
-            .into_iter()
-            .find_map(|id| store.find_message_id(account_id, id).ok().flatten())
-            .filter(|found| Some(*found) != draft.draft_id)
-    }
-
     /// Counts a try of queued send `id` that failed on the network at
     /// `now`, with `error`. Whether the user is to hear of it now: once,
     /// when it has failed `SEND_TELL_TRIES` in a row, over
@@ -2288,6 +2293,14 @@ impl Engine {
         self.failing_sends
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Why the last try of each send failing on the network did, by outbox id.
+    pub(crate) fn failing_errors(&self) -> HashMap<i64, String> {
+        self.failing_sends_lock()
+            .iter()
+            .map(|(id, f)| (*id, f.error.clone()))
+            .collect()
     }
 
     /// A try ended queued send `id` (`QueuedChange::Sent` or `Failed`). Told
@@ -2316,11 +2329,7 @@ impl Engine {
     /// with Send Later, and those failing on the network (`send_due_each`),
     /// so one that can't go yet can be found, changed or taken back.
     pub fn waiting_sends(&self) -> Result<Vec<WaitingSend>> {
-        let failing: HashMap<i64, String> = self
-            .failing_sends_lock()
-            .iter()
-            .map(|(id, f)| (*id, f.error.clone()))
-            .collect();
+        let failing = self.failing_errors();
         let sends = self.store().outbox_sends()?;
         Ok(sends
             .into_iter()
@@ -3516,7 +3525,7 @@ impl Engine {
     }
 
     /// The message being replied to, and its Graph id if it has one.
-    fn original(&self, id: i64) -> Result<Option<(Original, Option<String>)>> {
+    pub(crate) fn original(&self, id: i64) -> Result<Option<(Original, Option<String>)>> {
         let store = self.store();
         let (Some(message), Some(headers), Some(content)) =
             (store.message(id)?, store.headers(id)?, store.content(id)?)
@@ -4164,10 +4173,17 @@ mod tests {
             .queue_send(account.id, &to_json(&draft), 0, &[])
             .unwrap();
         let engine = Engine::new(Arc::new(Mutex::new(store)), Arc::new(TestSecrets));
+        let on_its_way = || engine.sending_mail(&engine.store()).unwrap();
+        assert!(matches!(&on_its_way()[..], [m] if !m.sent));
         let outcomes = engine.send_due(account.id).await.unwrap();
         assert!(matches!(outcomes[0].result, Ok(true)));
         assert_eq!(outcomes[0].reply_to, Some(original));
         delivery.await.unwrap();
+        // Its conversation shows it as sent till its copy is stored.
+        let sent = on_its_way();
+        assert!(matches!(&sent[..], [m] if m.sent && m.stored.is_none()));
+        let original = engine.store().message(original).unwrap().unwrap();
+        assert_eq!(sent[0].conversation, Some(original.conversation));
     }
 
     #[tokio::test]
@@ -5720,6 +5736,8 @@ mod tests {
         for _ in 0..SEND_TELL_TRIES {
             let outcomes = try_again(true).await.unwrap();
             assert!(still_queued(&outcomes), "{:?}", outcomes[0].result);
+            let on_its_way = engine.sending_mail(&engine.store()).unwrap();
+            assert!(matches!(&on_its_way[..], [m] if !m.sent && m.failed.is_some()));
         }
         engine.failing_sends_lock().get_mut(&id).unwrap().since -= SEND_TELL_AFTER_MS;
         let outcomes = try_again(true).await.unwrap();

@@ -176,6 +176,20 @@ struct SendEvent {
     queued: bool,
 }
 
+/// Tells the UI that send `id` went out.
+pub(crate) fn sent(app: &AppHandle, id: i64, account: i64) {
+    let event = SendEvent {
+        id,
+        account,
+        draft_id: None,
+        status: "sent",
+        message: None,
+        certificate: None,
+        queued: false,
+    };
+    let _ = app.emit("send-status", event);
+}
+
 impl Live {
     /// Opens (or creates) `mail.sqlite` in `data_dir`.
     pub fn open(data_dir: &Path) -> Result<Self, String> {

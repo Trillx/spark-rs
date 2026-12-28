@@ -127,6 +127,12 @@ impl Draft {
         self.bodies_with(original, body_style, true, false)
     }
 
+    /// What's sent (see [`Draft::bodies`]) to show here, its images left in
+    /// the HTML.
+    pub fn sent_bodies(&self, original: Option<&Original>, body_style: Option<&str>) -> Bodies {
+        self.bodies_with(original, body_style, false, false)
+    }
+
     /// The draft as the Drafts folder keeps it: like [`Draft::bodies`]
     /// without a reply quote, and with a template's placeholders still in
     /// it, for the composer to show when it's opened again.

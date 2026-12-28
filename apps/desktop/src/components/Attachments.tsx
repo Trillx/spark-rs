@@ -60,7 +60,8 @@ export function fileKind(name: string, mime = ""): FileKind {
 /**
  * A message's attachments, Spark style: a header with "Save all", then a
  * tile per file. Clicking a tile opens it; its corner buttons save it and,
- * with `onAsk`, ask the AI Assistant about it.
+ * with `onAsk`, ask the AI Assistant about it. `inert`, the files only show:
+ * the email is still being sent.
  */
 export function AttachmentList({
   attachments,
@@ -68,12 +69,14 @@ export function AttachmentList({
   onSave,
   onSaveAll,
   onAsk,
+  inert,
 }: {
   attachments: Attachment[];
   onOpen: (index: number) => Promise<void>;
   onSave: (index: number) => Promise<void>;
   onSaveAll: () => Promise<void>;
   onAsk?: (index: number) => void;
+  inert?: boolean;
 }) {
   const [busy, setBusy] = useState<Set<number>>(() => new Set());
   const [savingAll, setSavingAll] = useState(false);
@@ -100,7 +103,7 @@ export function AttachmentList({
         <span className="font-semibold">{plural(attachments.length, "attachment")}</span>
         <button
           className="inline-flex items-center gap-1 font-medium text-primary hover:underline disabled:opacity-60"
-          disabled={savingAll}
+          disabled={savingAll || inert}
           data-tip="Save every file to a folder"
           onClick={async () => {
             setSavingAll(true);
@@ -115,7 +118,7 @@ export function AttachmentList({
           Save all{total > 0 && <span className="text-text-2">{formatBytes(total)}</span>}
         </button>
       </div>
-      <ul className="flex flex-wrap gap-3">
+      <ul className="flex flex-wrap gap-3" inert={inert}>
         {attachments.map((a, i) => (
           <AttachmentTile
             key={i}

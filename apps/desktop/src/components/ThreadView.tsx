@@ -56,7 +56,7 @@ import { isFromYou, useAccount } from "../lib/accounts";
 import { conversationLabel } from "../lib/autoLabels";
 import { readingStart } from "../lib/conversation";
 import { decidableDomain, domainOf } from "../lib/gatekeeper";
-import { shownFromCache, useInlineImages, useMessageContent, type ContentState } from "../lib/content";
+import { shownFromCache, useInlineImages, useMessageContent, useSentFiles, type ContentState } from "../lib/content";
 import { reminderText, useReminder } from "../lib/reminders";
 import { allowRemoteImages, useRemoteImagesAllowed } from "../lib/remoteImages";
 import { canUnsubscribe } from "../lib/unsubscribe";
@@ -80,6 +80,7 @@ import {
   type BodyScheduler,
   type Place,
 } from "../lib/readerViewport";
+import { cardOf, type ShownMessage } from "../lib/sending";
 import { hint, shortcutLabel, type ActionId } from "../lib/shortcuts";
 import { tipAttrs, tipLabel, type Tip } from "../lib/tooltip";
 import AiMark from "./AiMark";
@@ -214,7 +215,7 @@ const STYLE_SHORTCUTS: Record<SummaryStyle, ActionId> = {
  */
 export default function ThreadView({
   message: m,
-  conversation,
+  conversation: shownNow,
   unread,
   minimize,
   singleColumn,
@@ -227,8 +228,8 @@ export default function ThreadView({
 }: {
   /** The email opened from the list, with its conversation's flags. Toolbar actions act on its conversation. */
   message: Message;
-  /** Its conversation, oldest first, `message` included. */
-  conversation: Message[];
+  /** Its conversation, oldest first, `message` included, with the user's replies being sent (`lib/sending`). */
+  conversation: ShownMessage[];
   /** Which of them were unread when the conversation opened. */
   unread: ReadonlySet<number>;
   /** Settings → Appearance → Minimize old emails. Off, every email starts expanded. */
@@ -245,6 +246,11 @@ export default function ThreadView({
   /** A reply or forward being written, under the last email. */
   reply?: ReactNode;
 }) {
+  /** The emails stored before it opened are in cards of their own: a reply's copy takes its card as it comes. */
+  const [storedBefore] = useState(() => new Set(shownNow.map((x) => x.id)));
+  const conversation = shownNow.map((x) =>
+    x.card !== undefined && !x.sending && storedBefore.has(x.id) ? { ...x, card: undefined } : x,
+  );
   const screening = m.screening && m.state === "inbox";
   const blocked = m.state === "blocked";
   const reminder = useReminder(m);
@@ -283,15 +289,18 @@ export default function ThreadView({
     stopHolding.current = letGo;
     card.scrollIntoView({ block: "nearest", behavior: "smooth" });
   };
-  const [start] = useState(() => conversation[readingStart(conversation, m.id, unread)]?.id);
+  const [start] = useState(() => {
+    const at = conversation[readingStart(conversation, m.id, unread)];
+    return at && cardOf(at);
+  });
   /** Collapsed cards. Emails that arrive while it's open aren't in it, so they show expanded. */
   const [collapsed, setCollapsed] = useState<ReadonlySet<number>>(() => {
-    const at = minimize ? conversation.findIndex((x) => x.id === start) : 0;
-    return new Set(conversation.slice(0, Math.max(at, 0)).map((x) => x.id));
+    const at = minimize ? conversation.findIndex((x) => cardOf(x) === start) : 0;
+    return new Set(conversation.slice(0, Math.max(at, 0)).map(cardOf));
   });
   const firstNew = conversation.findIndex((x) => unread.has(x.id));
   // Spark's pin to the bottom: read to the end, a new email in the conversation comes into
-  // view as it arrives.
+  // view as it arrives. The user's own reply does from wherever they sent it.
   const atEnd = useRef(false);
   const count = useRef(conversation.length);
   useEffect(() => {
@@ -311,12 +320,15 @@ export default function ThreadView({
     const grew = conversation.length > count.current;
     count.current = conversation.length;
     const newest = conversation[conversation.length - 1];
-    if (!grew || !atEnd.current || !newest) return;
+    const own = newest?.sending?.own && !newest.sending.sent;
+    if (!grew || !newest || !(atEnd.current || own)) return;
     // Reading's start no longer holds: the newest email does.
     stopHolding.current();
-    scrollRef.current
-      ?.querySelector(`[data-message="${newest.id}"]`)
-      ?.scrollIntoView({ block: "start", behavior: "smooth" });
+    const el = scrollRef.current;
+    const card = el?.querySelector<HTMLElement>(`[data-card="${cardOf(newest)}"]`);
+    // The reply takes the place it was written in, and stays in view as it fills in.
+    if (el && card && own) stopHolding.current = follow(el, card);
+    else card?.scrollIntoView({ block: "start", behavior: "smooth" });
   }, [conversation.length]);
   const several = conversation.length > 1;
   const latest = conversation[conversation.length - 1];
@@ -332,9 +344,9 @@ export default function ThreadView({
   useLayoutEffect(() => {
     const el = scrollRef.current;
     const target =
-      start === undefined || start === conversation[0]?.id
+      start === undefined || (conversation[0] && start === cardOf(conversation[0]))
         ? null
-        : el?.querySelector<HTMLElement>(`[data-message="${start}"]`);
+        : el?.querySelector<HTMLElement>(`[data-card="${start}"]`);
     if (el && target) stopHolding.current = hold(el, target, READING_CONTEXT);
     return () => stopHolding.current();
   }, []); // Only when the conversation opens.
@@ -343,7 +355,7 @@ export default function ThreadView({
   // While Find is open every expanded body mounts, so it can search them all.
   const [{ mounted, reloading }, bodies] = useBodies(
     scrollRef,
-    conversation.filter((x) => !collapsed.has(x.id)).map((x) => x.id),
+    conversation.map(cardOf).filter((card) => !collapsed.has(card)),
     start,
     finding,
   );
@@ -377,7 +389,7 @@ export default function ThreadView({
   /** Like Spark, the latest email stays open. */
   const collapseAll = () => {
     stopHolding.current();
-    setCollapsed(new Set(conversation.filter((x) => x !== latest).map((x) => x.id)));
+    setCollapsed(new Set(conversation.filter((x) => x !== latest).map(cardOf)));
   };
 
   return (
@@ -485,19 +497,19 @@ export default function ThreadView({
         ) : (
           <div className="space-y-2">
             {conversation.map((x, i) => (
-              <Fragment key={x.id}>
+              <Fragment key={cardOf(x)}>
                 {i === firstNew && i > 0 && <NewMessagesLine />}
-                {collapsed.has(x.id) ? (
-                  <CollapsedCard message={x} onExpand={() => toggle(x.id)} onMenu={(e) => actions.menu(x, e, true)} />
+                {collapsed.has(cardOf(x)) ? (
+                  <CollapsedCard message={x} onExpand={() => toggle(cardOf(x))} onMenu={(e) => actions.menu(x, e, true)} />
                 ) : (
                   <MessageCard
                     message={x}
-                    mounted={mounted.has(x.id)}
-                    reload={reloading.has(x.id)}
+                    mounted={mounted.has(cardOf(x))}
+                    reload={reloading.has(cardOf(x))}
                     bodies={bodies}
                     showReplyBar={!screening}
                     quickReplies={x === latest}
-                    onCollapse={several ? () => toggle(x.id) : undefined}
+                    onCollapse={several ? () => toggle(cardOf(x)) : undefined}
                     actions={actions}
                   />
                 )}
@@ -539,10 +551,29 @@ const HEADER_SLACK = 48;
  * load and grow, until the user scrolls or clicks. Returns how to let go.
  */
 function hold(el: HTMLElement, target: Element, offset: number): () => void {
+  return keepPlaced(el, target, (card, reader) => scrollToPlace(el.scrollTop, card.top - reader.top, offset));
+}
+
+/** Room under a card brought into view. */
+const FOLLOW_ROOM = 12;
+
+/** Like `hold`, but only scrolls as far as shows all of `target`, or its top if it's taller than the reader. */
+function follow(el: HTMLElement, target: Element): () => void {
+  return keepPlaced(el, target, (card, reader) => {
+    const hidden = card.bottom + FOLLOW_ROOM - reader.bottom;
+    return el.scrollTop + Math.max(0, Math.min(hidden, card.top - reader.top - FOLLOW_ROOM));
+  });
+}
+
+/**
+ * Scrolls the reader `el` to where `at` says, going by where it and `target` are, now and whenever something in it
+ * changes size, until the user scrolls or clicks. Returns how to let go.
+ */
+function keepPlaced(el: HTMLElement, target: Element, at: (target: DOMRect, reader: DOMRect) => number): () => void {
   let placed = { top: -1, height: -1 };
   const place = () => {
-    const top = target.getBoundingClientRect().top - el.getBoundingClientRect().top;
-    el.scrollTop = scrollToPlace(el.scrollTop, top, offset);
+    if (!target.isConnected) return stop();
+    el.scrollTop = at(target.getBoundingClientRect(), el.getBoundingClientRect());
     placed = { top: el.scrollTop, height: el.scrollHeight };
   };
   const onScroll = () => {
@@ -657,7 +688,7 @@ function readerBodies(scheduler: BodyScheduler): Bodies {
 
   return {
     card(el) {
-      const id = Number(el.dataset.message);
+      const id = Number(el.dataset.card);
       cards.set(el, id);
       fresh.add(el);
       watching?.near.observe(el);
@@ -671,7 +702,7 @@ function readerBodies(scheduler: BodyScheduler): Bodies {
       };
     },
     body(el) {
-      bodies.set(el, Number(el.closest<HTMLElement>("[data-message]")?.dataset.message));
+      bodies.set(el, Number(el.closest<HTMLElement>("[data-card]")?.dataset.card));
       watching?.sizes.observe(el);
       return () => {
         bodies.delete(el);
@@ -739,22 +770,53 @@ function NewMessagesLine() {
   );
 }
 
+/**
+ * What a card's article is told of its email: which card it is, and which email is in it, for the
+ * menu and AI. There's none to act on while it's being sent, when it's gray (styles.css).
+ */
+const cardProps = (m: ShownMessage) => ({
+  "data-card": cardOf(m),
+  "data-message": m.sending ? undefined : m.id,
+  "data-sending": m.sending && !m.sending.sent ? "" : undefined,
+  className: `scroll-mt-2 rounded-2xl border border-hairline bg-card ${m.card === undefined ? "" : "sent-card"}`,
+});
+
+/** When the email came, or that it couldn't be sent yet. A screen reader hears how sending it goes. */
+function CardTime({ message: m, format }: { message: ShownMessage; format: (at: number) => string }) {
+  const failed = m.sending?.failed;
+  const waiting = m.sending && !m.sending.sent;
+  return (
+    <>
+      {m.card !== undefined && (
+        <span role="status" className="sr-only">
+          {!waiting ? "Sent" : failed === undefined ? "Sending" : "Not sent yet"}
+        </span>
+      )}
+      {failed !== undefined ? (
+        <span aria-hidden className="shrink-0 text-xs leading-5 text-text-2" data-tip={failed} data-tip-detail="It'll keep trying.">
+          Not sent yet
+        </span>
+      ) : (
+        <time className="shrink-0 text-xs leading-5 text-text-2" dateTime={new Date(m.timestamp).toISOString()}>
+          {format(m.timestamp)}
+        </time>
+      )}
+    </>
+  );
+}
+
 /** An email collapsed to one line: who, the start of what they wrote, and when. */
 function CollapsedCard({
   message: m,
   onExpand,
   onMenu,
 }: {
-  message: Message;
+  message: ShownMessage;
   onExpand: () => void;
   onMenu: (e: MouseEvent<HTMLElement>) => void;
 }) {
   return (
-    <article
-      data-message={m.id}
-      onContextMenu={onMenu}
-      className="scroll-mt-2 rounded-2xl border border-hairline bg-card"
-    >
+    <article {...cardProps(m)} onContextMenu={m.sending ? undefined : onMenu}>
       <button
         className="flex w-full items-center gap-3 rounded-2xl px-5 py-2.5 text-left hover:bg-base-content/[0.03]"
         aria-expanded={false}
@@ -764,9 +826,7 @@ function CollapsedCard({
         <Avatar name={m.from} size="sm" account={m.account} />
         <span className="shrink-0 text-sm font-bold leading-5">{m.from}</span>
         <span className="min-w-0 flex-1 truncate text-[13px] leading-5 text-text-2">{m.snippet}</span>
-        <time className="shrink-0 text-xs leading-5 text-text-2" dateTime={new Date(m.timestamp).toISOString()}>
-          {formatListDate(m.timestamp)}
-        </time>
+        <CardTime message={m} format={formatListDate} />
       </button>
     </article>
   );
@@ -1337,7 +1397,7 @@ function MessageCard({
   onCollapse,
   actions,
 }: {
-  message: Message;
+  message: ShownMessage;
   /** Whether the body is mounted (see `useBodies`). */
   mounted: boolean;
   /** Whether the body, stale, may load its content again now (see `useBodies`). */
@@ -1351,11 +1411,12 @@ function MessageCard({
   actions: ThreadActions;
 }) {
   const account = useAccount(m.account);
-  const [kept] = useState<Kept>(() => ({}));
+  // An email that's just been sent starts as tall as its placeholder, so its card grows to fit once and never shrinks.
+  const [kept] = useState<Kept>(() => (m.sending ? { height: PLACEHOLDER_HEIGHT } : {}));
   // As in Spark, quick replies are for personal email that someone else sent.
   const offerQuickReplies = quickReplies && m.category === "people" && !isFromYou(m, account);
   return (
-    <article ref={bodies.card} data-message={m.id} className="scroll-mt-2 rounded-2xl border border-hairline bg-card">
+    <article ref={bodies.card} {...cardProps(m)}>
       {mounted ? (
         <CardContent
           message={m}
@@ -1370,13 +1431,19 @@ function MessageCard({
         <>
           <CardHeader message={m} account={account} content={null} onCollapse={onCollapse} actions={actions} />
           {m.signInCode && <CodeBar code={m.signInCode} onCopy={() => actions.copyCode(m)} />}
-          <div className="flow-root overflow-hidden" style={{ height: bodies.height(m.id) }}>
+          <div className="flow-root overflow-hidden" style={{ height: bodies.height(cardOf(m)) }}>
             <BodySkeleton />
           </div>
         </>
       )}
       {showReplyBar && (
-        <footer className="flex flex-wrap items-center justify-end gap-1.5 rounded-b-2xl border-t border-hairline px-4 py-2.5">
+        // There's nothing to answer until its copy is stored, moments after it's sent.
+        <footer
+          inert={m.sending !== undefined}
+          className={`flex flex-wrap items-center justify-end gap-1.5 rounded-b-2xl border-t border-hairline px-4 py-2.5 ${
+            m.sending?.sent ? "opacity-55" : ""
+          }`}
+        >
           {offerQuickReplies && (
             <>
               {QUICK_REPLIES.map(({ key, label }) => (
@@ -1400,6 +1467,10 @@ function MessageCard({
   );
 }
 
+const NO_FILES: Attachment[] = [];
+/** What `BodySkeleton` takes up beyond an HTML body's own margins. */
+const PLACEHOLDER_HEIGHT = 58;
+
 /** A card with its body mounted: the header with recipients, then the content as it loads, and attachments. */
 function CardContent({
   message: m,
@@ -1410,7 +1481,7 @@ function CardContent({
   onCollapse,
   actions,
 }: {
-  message: Message;
+  message: ShownMessage;
   /** Whether its content, stale, may load again now (see `useBodies`). */
   reload: boolean;
   account?: AccountView;
@@ -1419,19 +1490,22 @@ function CardContent({
   onCollapse?: () => void;
   actions: ThreadActions;
 }) {
-  const [state, stale, retry] = useMessageContent(m.id, reload);
+  // A reply's card keeps showing what was sent once its copy is in it, so its body doesn't load again.
+  const card = cardOf(m);
+  const [state, stale, retry] = useMessageContent(card, reload);
   const content = state.status === "ready" ? state.content : null;
   // Ready, the content is reported by what shows it (see `Bodies`).
   useLayoutEffect(() => {
-    if (state.status !== "ready") bodies.content(m.id, state.status, false, stale);
-  }, [bodies, m.id, state.status, stale]);
-  useLayoutEffect(() => () => bodies.content(m.id, null), [bodies, m.id]);
-  const hasFiles = (content?.attachments.length ?? 0) > 0;
+    if (state.status !== "ready") bodies.content(card, state.status, false, stale);
+  }, [bodies, card, state.status, stale]);
+  useLayoutEffect(() => () => bodies.content(card, null), [bodies, card]);
+  const files = useSentFiles(m.card === undefined || m.sending ? undefined : m.id, content?.attachments ?? NO_FILES);
+  const canOpen = files.length > 0 && !m.sending;
   useEffect(() => {
-    if (!hasFiles || kept.prefetched) return;
+    if (!canOpen || kept.prefetched) return;
     kept.prefetched = true;
     actions.prefetchAttachments(m);
-  }, [hasFiles]);
+  }, [canOpen]);
   return (
     <>
       <CardHeader message={m} account={account} content={content} onCollapse={onCollapse} actions={actions} />
@@ -1441,7 +1515,7 @@ function CardContent({
       <div
         ref={bodies.body}
         className="flow-root"
-        style={{ minHeight: state.status === "loading" ? bodies.height(m.id) : undefined }}
+        style={{ minHeight: state.status === "loading" ? bodies.height(card) : undefined }}
       >
         {state.status === "loading" && <BodySkeleton />}
         {state.status === "error" && (
@@ -1474,13 +1548,14 @@ function CardContent({
               onImageSettings={actions.openImageSettings}
             />
           ))}
-        {content && content.attachments.length > 0 && (
+        {files.length > 0 && (
           <AttachmentList
-            attachments={content.attachments}
+            attachments={files}
+            inert={m.sending !== undefined}
             onOpen={(i) => actions.openAttachment(m, i)}
             onSave={(i) => actions.saveAttachment(m, i)}
             onSaveAll={() => actions.saveAllAttachments(m)}
-            onAsk={actions.attachToAssistant && ((i) => actions.attachToAssistant?.(m, i, content.attachments[i]))}
+            onAsk={actions.attachToAssistant && ((i) => actions.attachToAssistant?.(m, i, files[i]))}
           />
         )}
       </div>
@@ -1496,7 +1571,7 @@ function CardHeader({
   onCollapse,
   actions,
 }: {
-  message: Message;
+  message: ShownMessage;
   account?: AccountView;
   content: MessageContent | null;
   onCollapse?: () => void;
@@ -1506,10 +1581,10 @@ function CardHeader({
     <header
       className={`flex items-center gap-3 px-5 pb-1.5 pt-3.5 ${onCollapse ? "cursor-pointer" : ""}`}
       onClick={onCollapse}
-      onContextMenu={(e) => actions.menu(m, e, true)}
+      onContextMenu={m.sending ? undefined : (e) => actions.menu(m, e, true)}
     >
       <Avatar name={m.from} size="lg" account={m.account} />
-      {content ? (
+      {content && !m.sending ? (
         // Clicking who it's from and to opens everyone in full; the header's collapse stays out of it.
         <div className="contents" onClick={(e) => e.stopPropagation()}>
           <Popover
@@ -1538,11 +1613,10 @@ function CardHeader({
           <span className="font-bold" data-tip={m.address}>
             {m.from}
           </span>
+          {content && <Recipients content={content} account={account} />}
         </div>
       )}
-      <time className="shrink-0 text-xs leading-5 text-text-2" dateTime={new Date(m.timestamp).toISOString()}>
-        {formatFullDate(m.timestamp)}
-      </time>
+      <CardTime message={m} format={formatFullDate} />
       {/* Its clicks and menu stay out of the header's collapse. */}
       <div className="contents" onClick={(e) => e.stopPropagation()}>
         <Dropdown
@@ -1556,6 +1630,7 @@ function CardHeader({
               data-tip="Message actions"
               aria-label="Message actions"
               aria-haspopup="menu"
+              disabled={m.sending !== undefined}
               onClick={toggle}
             >
               <Ellipsis size={16} />
@@ -1602,7 +1677,7 @@ function Body({
   kept,
   onImageSettings,
 }: {
-  message: Message;
+  message: ShownMessage;
   content: MessageContent;
   /** Whether `content` is stale: it reports that too (see `Bodies`). */
   stale: boolean;
@@ -1614,11 +1689,12 @@ function Body({
   const images = useRemoteImagesAllowed(m);
   const html = content.html;
   const embeds = useMemo(() => html !== null && hasInlineImages(html), [html]);
-  const inlineImages = useInlineImages(m.id, embeds);
+  const card = cardOf(m);
+  const inlineImages = useInlineImages(card, embeds);
   // Fetching embedded images takes a turn among the reader's loads, as the
   // content did: the content is ready, and its images are what's loading.
   const fetching = embeds && inlineImages === null;
-  useLayoutEffect(() => bodies.content(m.id, "ready", fetching, stale), [bodies, m.id, fetching, stale]);
+  useLayoutEffect(() => bodies.content(card, "ready", fetching, stale), [bodies, card, fetching, stale]);
   if (html === null) return <TextBody paragraphs={content.text} quotes={quotes} kept={kept} />;
   return (
     <HtmlBody

@@ -388,6 +388,22 @@
   }
 }
 
+/* A reply on its way out (lib/sending.ts): gray until the server takes it, then it brightens like the rest. */
+.sent-card {
+  transition:
+    opacity 500ms ease-out,
+    filter 500ms ease-out;
+}
+.sent-card[data-sending] {
+  opacity: 0.55;
+  filter: grayscale(1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .sent-card {
+    transition: none;
+  }
+}
+
 /* The meeting pop-up's window (popup.html) is transparent around its cards. */
 html[data-window="popup"],
 html[data-window="popup"] body {

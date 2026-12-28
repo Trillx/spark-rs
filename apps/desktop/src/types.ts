@@ -181,6 +181,22 @@ export interface MessageChanges {
   gone?: number[];
   /** What to ask from next time; absent in the demo. */
   mark?: MessageMark;
+  /** Every reply on its way out or sent lately, read with the messages; absent when there are none. */
+  sending?: SendingView[];
+}
+
+/** A reply its conversation shows before its copy in Sent is stored (see `lib/sending`). */
+export interface SendingView {
+  /** Its outbox id. */
+  id: number;
+  /** As its conversation shows it; it isn't stored, so its id is 0. */
+  message: Message;
+  /** The server took it. */
+  sent?: boolean;
+  /** Why it couldn't be sent yet, when its last try failed; it's tried again. */
+  failed?: string;
+  /** The id of its copy, once stored. */
+  stored?: number;
 }
 
 /** Mail scheduled with Send Later, or that couldn't be sent yet; `id` is its outbox id. */

@@ -5,20 +5,21 @@
 //! date, so the demo always looks recent; loading turns that into a timestamp.
 //! Changes live in memory only.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Mutex, OnceLock};
 
 use serde::Deserialize;
-use spark_mail::draft::{Draft, OutgoingAttachment};
+use spark_mail::draft::{Draft, Original, OutgoingAttachment};
 use spark_mail::invite::{Answer, Card, Kind, Person};
+use spark_mail::sending::{SendingMail, SentContent, snippet_of};
 use spark_mail::{drafts, parse};
 use spark_store::{
     AccountKind, AutoLabel, Category, Change, Contact, Decision, DraftOption, FolderRole,
     GatekeeperMode, Incoming, MessageState, NewAccount, Patch, PriorityUndo, Screen, SenderStatus,
-    Store, domain_of, is_public_domain, now_ms,
+    Store, domain_of, is_public_domain, now_ms, same_topic,
 };
 
-use crate::mailbox::{AccountView, FolderView, Message, SyncView};
+use crate::mailbox::{AccountView, FolderView, Message, SendingView, SyncView, sending_view};
 
 /// The demo's two accounts, "personal" and "work" in the JSON.
 pub fn accounts() -> Vec<AccountView> {
@@ -228,12 +229,22 @@ impl DemoGatekeeper {
     }
 }
 
-/// Drafts saved in the demo as the composer had them, and drafts being
-/// "sent", by outbox id, until their undo window is over.
+/// Drafts saved in the demo as the composer had them, and drafts "sent", by
+/// outbox id.
 #[derive(Default)]
 struct DemoDrafts {
     saved: HashMap<i64, Draft>,
-    sending: HashMap<i64, Message>,
+    sending: BTreeMap<i64, DemoSend>,
+}
+
+/// A draft "sent" in the demo: until its undo window is over, as if it was
+/// queued.
+struct DemoSend {
+    draft: Draft,
+    /// The saved draft it came from, out of the list meanwhile.
+    saved: Option<Message>,
+    /// Its copy in Sent, once "delivered".
+    stored: Option<i64>,
 }
 
 impl DemoMailbox {
@@ -627,26 +638,139 @@ impl DemoMailbox {
             .lock()
             .unwrap()
             .record_sent(&drafts::sent_to(draft), id);
-        if let Some(saved) = draft.draft_id {
-            let mut messages = self.0.lock().unwrap();
-            if let Some(i) = messages.iter().position(|m| m.id == saved && is_draft(m)) {
-                self.1
-                    .lock()
-                    .unwrap()
-                    .sending
-                    .insert(id, messages.remove(i));
-            }
-        }
+        let mut messages = self.0.lock().unwrap();
+        let saved = draft
+            .draft_id
+            .and_then(|saved| messages.iter().position(|m| m.id == saved && is_draft(m)))
+            .map(|i| messages.remove(i));
+        let mut drafts = self.1.lock().unwrap();
+        // Two sent within a millisecond still get ids of their own.
+        let id = drafts
+            .sending
+            .keys()
+            .next_back()
+            .map_or(id, |last| id.max(last + 1));
+        drafts.sending.insert(
+            id,
+            DemoSend {
+                draft: draft.clone(),
+                saved,
+                stored: None,
+            },
+        );
         id
     }
 
-    /// Undo send: the draft is back.
+    /// Undo send: the draft is back. False once it's "delivered".
     pub fn cancel_send(&self, id: i64) -> bool {
-        if let Some(draft) = self.1.lock().unwrap().sending.remove(&id) {
-            self.0.lock().unwrap().push(draft);
+        let mut messages = self.0.lock().unwrap();
+        let mut drafts = self.1.lock().unwrap();
+        if drafts.sending.get(&id).is_none_or(|s| s.stored.is_some()) {
+            return false;
+        }
+        let send = drafts.sending.remove(&id);
+        messages.extend(send.and_then(|s| s.saved));
+        true
+    }
+
+    /// "Delivers" send `id`: its copy is in Sent, in its conversation. False
+    /// if it was undone.
+    pub fn deliver(&self, id: i64) -> bool {
+        let mut messages = self.0.lock().unwrap();
+        let mut drafts = self.1.lock().unwrap();
+        let Some(send) = drafts.sending.get(&id).filter(|s| s.stored.is_none()) else {
+            return false;
+        };
+        let stored = messages.iter().map(|m| m.id).max().unwrap_or(0) + 1;
+        let sent = folders()
+            .into_iter()
+            .find(|f| f.account == send.draft.account && f.role == Some(FolderRole::Sent))
+            .map(|f| f.id);
+        let mut copy = sending_row(&messages, id, send).message;
+        copy.id = stored;
+        copy.timestamp = now_ms();
+        copy.folder = sent;
+        copy.folders = sent.into_iter().collect();
+        messages.push(copy);
+        if let Some(send) = drafts.sending.get_mut(&id) {
+            send.stored = Some(stored);
         }
         true
     }
+
+    /// The replies being "sent" and those sent, as for real accounts.
+    pub fn sending(&self) -> Vec<SendingView> {
+        let messages = self.0.lock().unwrap();
+        let drafts = self.1.lock().unwrap();
+        drafts
+            .sending
+            .iter()
+            .filter(|(_, send)| send.draft.send_later.is_none())
+            .map(|(&id, send)| sending_row(&messages, id, send))
+            .filter(|row| row.message.conversation.is_some())
+            .collect()
+    }
+
+    /// `draft` as it reads once it's sent.
+    pub fn sent_content(&self, draft: &Draft) -> SentContent {
+        let original = draft.reply_to.and_then(|id| self.get(id));
+        let original = original.map(|m| Original {
+            html: html(m.id),
+            from: m.from,
+            text: m.body.unwrap_or_default().join("\n\n"),
+            ..Default::default()
+        });
+        SentContent::of(draft, original.as_ref(), draft.account == 2)
+    }
+
+    /// What send `id` says.
+    pub fn sending_content(&self, id: i64) -> Option<SentContent> {
+        let draft = self.1.lock().unwrap().sending.get(&id)?.draft.clone();
+        Some(self.sent_content(&draft))
+    }
+
+    /// What message `id` says, if it's the copy of one sent in the demo.
+    pub fn sent(&self, id: i64) -> Option<SentContent> {
+        let draft = {
+            let drafts = self.1.lock().unwrap();
+            let send = drafts.sending.values().find(|s| s.stored == Some(id))?;
+            send.draft.clone()
+        };
+        Some(self.sent_content(&draft))
+    }
+}
+
+/// Send `id` as its conversation shows it, in the one of the message it
+/// answers if its copy joins that (`spark_mail::sending`).
+fn sending_row(messages: &[Message], id: i64, send: &DemoSend) -> SendingView {
+    let draft = &send.draft;
+    let conversation = draft
+        .reply_to
+        .and_then(|id| messages.iter().find(|m| m.id == id))
+        .filter(|m| m.account == draft.account && same_topic(&m.subject, &draft.subject))
+        .map(|m| m.conversation.unwrap_or(m.id));
+    let account = accounts().into_iter().find(|a| a.id == draft.account);
+    let (name, email) = account.map(|a| (a.name, a.email)).unwrap_or_default();
+    sending_view(
+        &name,
+        &email,
+        SendingMail {
+            id,
+            account_id: draft.account,
+            conversation,
+            to: drafts::display_list(&draft.to),
+            subject: draft.subject.trim().to_owned(),
+            snippet: snippet_of(draft),
+            attachment: draft.attachments.first().map(|a| match a {
+                OutgoingAttachment::File { name, .. }
+                | OutgoingAttachment::Message { name, .. } => name.clone(),
+            }),
+            at: draft.send_at,
+            sent: send.stored.is_some(),
+            failed: None,
+            stored: send.stored,
+        },
+    )
 }
 
 /// In a demo Drafts folder.
@@ -1004,6 +1128,50 @@ mod tests {
         assert!(demo.get(draft.id).is_some());
         demo.discard_draft(draft.id);
         assert!(demo.get(draft.id).is_none());
+    }
+
+    #[test]
+    fn a_demo_reply_is_in_its_conversation_from_send_on() {
+        let demo = DemoMailbox::load();
+        let original = demo.list().into_iter().find(|m| !is_draft(m)).unwrap();
+        let conversation = original.conversation.unwrap_or(original.id);
+        let reply = Draft {
+            account: original.account,
+            to: original.address.clone(),
+            subject: format!("Re: {}", original.subject),
+            body: "Sounds good.".into(),
+            body_html: Some("<div>Sounds <b>good</b>.</div>".into()),
+            reply_to: Some(original.id),
+            send_at: now_ms(),
+            ..Default::default()
+        };
+        // Taken back, it's gone from there.
+        let undone = demo.send(&reply);
+        assert!(demo.cancel_send(undone));
+        assert!(!demo.deliver(undone));
+        assert!(demo.sending().is_empty());
+
+        let id = demo.send(&reply);
+        let row = demo.sending().remove(0);
+        assert_eq!((row.id, row.sent, row.stored), (id, false, None));
+        assert_eq!(row.message.conversation, Some(conversation));
+        assert!(demo.deliver(id));
+        assert!(!demo.cancel_send(id), "too late");
+        let stored = demo.sending()[0].stored.unwrap();
+        let copy = demo.get(stored).unwrap();
+        assert_eq!(copy.conversation, Some(conversation));
+        assert_eq!(copy.snippet, "Sounds good.");
+        assert!(!copy.folders.is_empty() && !is_draft(&copy));
+        let content = demo.sent(stored).unwrap();
+        assert!(content.html.unwrap().contains("Sounds <b>good</b>"));
+        assert_eq!(demo.sent(original.id), None);
+
+        // A new email has no conversation to be in.
+        demo.send(&Draft {
+            reply_to: None,
+            ..reply
+        });
+        assert_eq!(demo.sending().len(), 1);
     }
 
     #[test]
