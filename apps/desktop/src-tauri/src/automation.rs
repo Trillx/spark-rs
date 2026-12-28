@@ -249,8 +249,10 @@ async fn sort_round(app: &AppHandle) -> Duration {
                 return LOOK_EVERY;
             }
         };
-        let told = |changed: bool, needs_reply: bool| {
-            if changed {
+        let told = |changed: &[i64], needs_reply: bool| {
+            if !changed.is_empty() {
+                // Rules may wait for the label.
+                crate::rules::labeled(app, changed);
                 let _ = app.emit("mailbox-changed", ());
                 mailbox.live.nudge(batch.account);
             }
@@ -271,7 +273,7 @@ async fn sort_round(app: &AppHandle) -> Duration {
 
 /// Asks `sorter` about `batch`'s emails and records what it says of each
 /// as soon as that part of the answer is in, not when all of it is.
-/// `told(changed, needs_reply)` hears of each email recorded: whether its
+/// `told(changed, needs_reply)` hears of each email recorded: its id if its
 /// label changed, and whether it needs a reply. Only the provider's errors
 /// come back; the emails wait for it then.
 async fn sort_batch(
@@ -279,7 +281,7 @@ async fn sort_batch(
     sorter: &AiClient,
     request: &ChatRequest,
     batch: &Batch,
-    told: impl Fn(bool, bool),
+    told: impl Fn(&[i64], bool),
 ) -> Result<(), spark_ai::AiError> {
     let push = push_labels(engine, batch.account);
     let record = |id: i64, verdict: Option<Verdict>| {
@@ -302,7 +304,7 @@ async fn sort_batch(
         for (i, verdict) in streamed.push(piece) {
             let needs_reply = verdict.needs_reply;
             if let Some(changed) = record(batch.ids[i], Some(verdict)) {
-                told(changed, needs_reply);
+                told(if changed { &batch.ids[i..=i] } else { &[] }, needs_reply);
             }
         }
     })
@@ -316,13 +318,15 @@ async fn sort_batch(
         None => vec![None; batch.ids.len()],
     };
     // Those the stream didn't record; one recorded already stays as it is.
-    let mut changed = false;
+    let mut changed = Vec::new();
     let mut needs_reply = false;
     for (&id, verdict) in batch.ids.iter().zip(verdicts) {
         needs_reply |= verdict.is_some_and(|v| v.needs_reply);
-        changed |= record(id, verdict).unwrap_or(false);
+        if record(id, verdict).unwrap_or(false) {
+            changed.push(id);
+        }
     }
-    told(changed, needs_reply);
+    told(&changed, needs_reply);
     Ok(())
 }
 
@@ -887,7 +891,10 @@ pub fn replied(app: &AppHandle, reply_to: i64) {
     let changed = engine
         .store()
         .user_replied(reply_to, &settings, push, now_ms());
-    if changed.is_ok_and(|ids| !ids.is_empty()) {
+    if let Ok(ids) = changed
+        && !ids.is_empty()
+    {
+        crate::rules::labeled(app, &ids);
         let _ = app.emit("mailbox-changed", ());
     }
 }
@@ -1079,6 +1086,9 @@ pub fn set_auto_label(
         .set_auto_label(id, label, push)
         .map_err(text)?
     {
+        if label.is_some() {
+            crate::rules::labeled(&app, &[id]);
+        }
         let _ = app.emit("mailbox-changed", ());
         mailbox.live.nudge(account);
     }
@@ -1475,8 +1485,8 @@ mod tests {
         // is on: were labels put on only at the end, this would never end.
         let go = Mutex::new(Some(go));
         let heard = Mutex::new(Vec::new());
-        let told = |changed: bool, needs_reply: bool| {
-            heard.lock().unwrap().push((changed, needs_reply));
+        let told = |changed: &[i64], needs_reply: bool| {
+            heard.lock().unwrap().push((changed.to_vec(), needs_reply));
             if engine.store().auto_label(first).unwrap() == Some(AutoLabel::ToRespond)
                 && let Some(go) = go.lock().unwrap().take()
             {
@@ -1497,7 +1507,7 @@ mod tests {
         // Each as its object came in.
         assert_eq!(
             heard.into_inner().unwrap()[..2],
-            [(true, true), (true, false)]
+            [(vec![first], true), (vec![second], false)]
         );
     }
 

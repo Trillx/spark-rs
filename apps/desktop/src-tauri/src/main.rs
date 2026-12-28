@@ -17,6 +17,7 @@ mod mailto;
 mod meetings;
 mod notify;
 mod prefs;
+mod rules;
 mod secrets;
 mod signatures;
 mod templates;
@@ -74,6 +75,7 @@ fn main() {
                 app.path().app_local_data_dir()?.join("assistant"),
             ));
             app.manage(automation::Automation::new());
+            app.manage(rules::Rules::default());
             notify::register(app.handle());
             let live = live::Live::open(&app.path().app_local_data_dir()?)?;
             live.start_all(app.handle());
@@ -81,6 +83,7 @@ fn main() {
                 demo: demo::DemoMailbox::load(),
                 live,
             });
+            rules::start(app.handle());
             automation::start(app.handle());
             if let Err(e) = agents::start(app.handle()) {
                 eprintln!("spark-rs: agents can't connect: {e}");
@@ -217,6 +220,15 @@ fn main() {
             automation::set_auto_draft_excluded,
             automation::add_draft_instruction,
             automation::remove_draft_instruction,
+            rules::list_rules,
+            rules::save_rule,
+            rules::delete_rule,
+            rules::set_rule_enabled,
+            rules::reorder_rules,
+            rules::preview_rule,
+            rules::apply_rule,
+            rules::undo_rule_runs,
+            rules::list_rule_runs,
             prefs::get_prefs,
             prefs::save_prefs,
             notify::test_notification,

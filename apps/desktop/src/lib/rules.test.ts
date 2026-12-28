@@ -87,6 +87,11 @@ test("an empty rule only has things to fill in", () => {
   assert.deepEqual(ruleIssues(rule({ actions: [], stop: true }), world), []);
 });
 
+test("a rule that rules out a label says it doesn't wait for one", () => {
+  const without = rule({ conditions: [{ field: "label", op: "isNot", values: ["label:5"] }] });
+  assert.deepEqual(ruleIssues(without, world).map((i) => [i.at, i.kind]), [["condition:0", "note"]]);
+});
+
 test("contradictions are caught", () => {
   assert.deepEqual(wrong(rule({ actions: [{ kind: "done" }, { kind: "move", folder: 10 }] })), ["action:1"]);
   assert.deepEqual(wrong(rule({ actions: [{ kind: "move", folder: 10 }, { kind: "move", folder: 11 }] })), ["action:1"]);

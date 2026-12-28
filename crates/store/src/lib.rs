@@ -49,7 +49,10 @@ pub use gatekeeper::{
 pub use labels::{Label, LabelDraft};
 pub use priority::PriorityUndo;
 pub use reminders::{NewReminder, Reminder, ReminderChange, RemovedReminder, Woken};
-pub use rules::{RuleAction, RuleCondition, RuleDraft, RuleField, RuleMatch, RuleOp};
+pub use rules::{
+    Rule, RuleAction, RuleCondition, RuleDraft, RuleField, RuleMatch, RuleOp, RulePreview, RuleRun,
+    Sorted,
+};
 pub use rusqlite::Error;
 pub use search::{Query, Term};
 pub use signatures::{DefaultSignature, Signature};
@@ -1072,6 +1075,7 @@ impl Store {
         )?;
         let id = self.conn.last_insert_rowid();
         gatekeeper::welcome_colleagues(&self.conn, new.email, now_ms())?;
+        rules::account_added(&self.conn, id, now_ms())?;
         Ok(self.account(id)?.expect("just inserted"))
     }
 
@@ -1387,13 +1391,7 @@ impl Store {
     }
 
     pub fn message(&self, id: i64) -> Result<Option<Message>> {
-        self.conn
-            .query_row(
-                &format!("SELECT {MESSAGE_COLUMNS} FROM messages WHERE id = ?1"),
-                [id],
-                message_row,
-            )
-            .optional()
+        message_in(&self.conn, id)
     }
 
     /// The Cc and Bcc entries of the email in `accounts`, as stored
@@ -1590,10 +1588,22 @@ impl Store {
     /// the one it leaves; folder syncs keep it that way until the change is
     /// pushed (see `LEAVING` and `ARRIVING`).
     pub fn update(&mut self, id: i64, patch: &Patch, now: i64) -> Result<Option<Message>> {
-        let Some(before) = self.message(id)? else {
+        let tx = self.conn.transaction()?;
+        let updated = Self::update_in(&tx, id, patch, now)?;
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    /// `update`, in the caller's transaction.
+    pub(crate) fn update_in(
+        tx: &Connection,
+        id: i64,
+        patch: &Patch,
+        now: i64,
+    ) -> Result<Option<Message>> {
+        let Some(before) = message_in(tx, id)? else {
             return Ok(None);
         };
-        let tx = self.conn.transaction()?;
         let mut m = before.clone();
         let (mut home, remote_folder): (Option<i64>, Option<i64>) = tx.query_row(
             "SELECT home_folder_id, remote_folder_id FROM messages WHERE id = ?1",
@@ -1605,7 +1615,7 @@ impl Store {
             m.returned_at = Some(at);
         }
         if let Some(folder_id) = patch.folder {
-            let filed = filing(&tx, m.account_id, folder_id)?;
+            let filed = filing(tx, m.account_id, folder_id)?;
             if filed == MessageState::Filed {
                 home = Some(folder_id);
             }
@@ -1689,10 +1699,9 @@ impl Store {
         }
 
         if (m.state, m.folder) != (before.state, before.folder) {
-            Self::end_reminders_of(&tx, id)?;
+            Self::end_reminders_of(tx, id)?;
         }
-        tx.commit()?;
-        self.message(id)
+        message_in(tx, id)
     }
 
     /// Snoozed messages whose time has come go back to the inbox, at the top
@@ -1775,12 +1784,7 @@ impl Store {
 
     /// Mutes or unmutes a conversation (`Message::conversation`).
     pub fn set_muted(&self, conversation: i64, muted: bool) -> Result<()> {
-        let sql = if muted {
-            "INSERT OR IGNORE INTO muted (conversation) VALUES (?1)"
-        } else {
-            "DELETE FROM muted WHERE conversation = ?1"
-        };
-        self.conn.execute(sql, [conversation])?;
+        set_muted_in(&self.conn, conversation, muted)?;
         Ok(())
     }
 
@@ -2123,6 +2127,7 @@ impl Store {
             params![folder_id, name],
         )?;
         if old != remote_id {
+            let mut renames = Vec::new();
             let subtree = folder_subtree(&tx, folder_id)?;
             let renamed = |r: &str| match r.strip_prefix(old.as_str()) {
                 Some(rest) => format!("{remote_id}{rest}"),
@@ -2145,7 +2150,9 @@ impl Store {
                     "UPDATE messages SET mailbox = ?3 WHERE account_id = ?1 AND mailbox = ?2",
                     params![account_id, r, renamed(r)],
                 )?;
+                renames.push((r.clone(), renamed(r)));
             }
+            rules::folders_renamed(&tx, account_id, &renames)?;
         }
         tx.commit()
     }
@@ -2435,6 +2442,27 @@ impl Batch<'_> {
     pub fn set_sync_state(&self, account_id: i64, sync_state: &str) -> Result<()> {
         set_sync_state_in(self.conn, account_id, sync_state)
     }
+}
+
+/// `Store::message`, in the caller's transaction.
+fn message_in(conn: &Connection, id: i64) -> Result<Option<Message>> {
+    conn.query_row(
+        &format!("SELECT {MESSAGE_COLUMNS} FROM messages WHERE id = ?1"),
+        [id],
+        message_row,
+    )
+    .optional()
+}
+
+/// `Store::set_muted`, in the caller's transaction. Returns whether it
+/// changed anything.
+fn set_muted_in(conn: &Connection, conversation: i64, muted: bool) -> Result<bool> {
+    let sql = if muted {
+        "INSERT OR IGNORE INTO muted (conversation) VALUES (?1)"
+    } else {
+        "DELETE FROM muted WHERE conversation = ?1"
+    };
+    Ok(conn.execute(sql, [conversation])? > 0)
 }
 
 /// `Store::set_sync_state`, in the caller's transaction.

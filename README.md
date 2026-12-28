@@ -442,6 +442,49 @@ A folder shows its newest 200 messages, and 100 more each time you scroll
 to the end. Folders in the sidebar stay in sync, as does the one that's
 open; others are fetched when opened.
 
+## Rules
+
+Settings → Rules sorts new mail for you, in any account: Gmail, Microsoft 365
+and IMAP alike. A rule has conditions (who an email is from or to, its
+subject, its text, its files, its category, its label) and what to do with
+mail that matches, for example "from @vendor.example with PO in the subject:
+move to PO Reports".
+
+A rule can move an email to one of your folders, mark it Done, put one of your
+labels on it, mark it Priority, pin it, mark it as read, or mute its
+conversation. It can't delete, forward or answer mail, so whatever a rule
+does can be undone.
+
+- **When they run.** As mail arrives, while spark-rs is open or in the
+  notification area. What came while it was closed is sorted when it starts.
+  A new rule, or one you turn back on, sorts mail that arrives from then on;
+  the mail an account comes with when you add it is left as it is.
+- **Mail that's here already.** The rule builder shows which emails in your
+  Inbox a rule matches, and can run it on them if you want.
+- **Order.** Rules run from top to bottom, and every rule that matches does
+  its part. If two of them move an email (to a folder, or to Done), the higher
+  one wins. A rule can also stop the ones below it.
+- **Labels.** AI labels an email a moment after it arrives, so a rule that asks
+  for a label runs when the label goes on, whether AI, you or another rule put
+  it there. It won't move mail that you or another rule moved meanwhile. AI
+  only looks at mail in the Inbox, so an email a rule moved out of it gets no
+  Auto-Label and no Auto-Draft.
+- **New senders.** Mail from a sender waiting in the Gatekeeper is sorted once
+  you accept them.
+- **Notifications.** Mail a rule moves out of the Inbox doesn't notify, unless
+  the rule says **Notify me anyway**. That also covers mail Settings →
+  Notifications would leave out, but not when notifications are off or
+  spark-rs is in front.
+
+**Undo.** A log keeps what each rule did to which email for 90 days (the last
+5,000 at most). Undoing an entry puts the email back as it was: in the Inbox,
+unread, without the label or the pin. Anything you changed yourself since then
+stays, so an email you moved somewhere else isn't moved back. Rules don't sort
+that email again.
+
+If a folder, label or account a rule uses is deleted, the rule says so in
+Settings, and the rest of it keeps working.
+
 ## Search
 
 Ctrl+F opens the search field at the top of the list. spark-rs keeps a

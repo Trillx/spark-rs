@@ -8,6 +8,8 @@
 //! toasts show: `register` writes its name and icon under
 //! `HKCU\Software\Classes\AppUserModelId\<identifier>`.
 
+use std::collections::BTreeSet;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use spark_mail::Engine;
@@ -56,9 +58,17 @@ pub fn register(app: &AppHandle) {
     let _ = app;
 }
 
+/// The emails notified about lately: when each is dated, and its id, which
+/// another email can get once it's gone. A rule may say to notify about one
+/// after it did, e.g. when its label came.
+static TOLD: Mutex<BTreeSet<(i64, i64)>> = Mutex::new(BTreeSet::new());
+const TOLD_KEPT: usize = 1000;
+
 /// Notifies about mail that just arrived in an account, as the user's
-/// Settings → Notifications say. Quiet while the window is in front.
-pub fn new_mail(app: &AppHandle, engine: &Engine, account_id: i64, ids: &[i64]) {
+/// Settings → Notifications say, and about those of `ids` in `by_rule`,
+/// which a rule says to notify about, whatever they say but Off. Each email
+/// once. Quiet while the window is in front.
+pub fn new_mail(app: &AppHandle, engine: &Engine, account_id: i64, ids: &[i64], by_rule: &[i64]) {
     let prefs = app.state::<PrefsState>().get();
     if prefs.notify == NotifyFor::Off || background::in_front(app) {
         return;
@@ -85,13 +95,30 @@ pub fn new_mail(app: &AppHandle, engine: &Engine, account_id: i64, ids: &[i64]) 
     // One sound per sync, not one per toast.
     let mut sound = prefs.sound;
     let codes = prefs.code_alerts.then_some(now_ms());
-    for alert in alerts(&arrived, prefs.notify, codes, account.as_deref()) {
+    let arrived = untold(&mut TOLD.lock().unwrap(), arrived, |m| {
+        notifies(m, prefs.notify, codes, by_rule)
+    });
+    for alert in alerts(&arrived, prefs.notify, codes, by_rule, account.as_deref()) {
         if let Err(e) = show(app, &alert, sound) {
             eprintln!("spark-rs: couldn't show a notification: {e}");
             return;
         }
         sound = false;
     }
+}
+
+/// Of `arrived`, what `notifies` and hasn't been `told` of yet, which it is
+/// from now on.
+fn untold(
+    told: &mut BTreeSet<(i64, i64)>,
+    mut arrived: Vec<Message>,
+    notifies: impl Fn(&Message) -> bool,
+) -> Vec<Message> {
+    arrived.retain(|m| notifies(m) && told.insert((m.date, m.id)));
+    while told.len() > TOLD_KEPT {
+        told.pop_first();
+    }
+    arrived
 }
 
 /// Snoozed mail is back in the Inbox: one notification per message, or one
@@ -322,34 +349,19 @@ pub fn test_notification(app: AppHandle) -> Result<(), String> {
 /// `codes` (the time now), mail with a fresh sign-in code shows anyway, from
 /// any sender but a muted conversation's, in a toast of its own: it's mail
 /// the user is waiting for, often from a service they're signing up to,
-/// whose sender is new.
+/// whose sender is new. Mail in `by_rule` shows too: a rule of the user's
+/// says so about it, whatever it did to it and wherever it is now.
 pub fn alerts(
     arrived: &[Message],
     notify: NotifyFor,
     codes: Option<i64>,
+    by_rule: &[i64],
     account: Option<&str>,
 ) -> Vec<Alert> {
-    let fresh_code = |m: &Message| {
-        notify != NotifyFor::Off
-            && m.sign_in_code.is_some()
-            && codes.is_some_and(|now| now - m.date < CODE_FRESH_MS)
-    };
     let (mut with_codes, wanted): (Vec<&Message>, Vec<&Message>) = arrived
         .iter()
-        .filter(|m| {
-            m.unread
-                && m.state == MessageState::Inbox
-                && !m.muted
-                && (fresh_code(m)
-                    || !m.screening
-                        && match notify {
-                            NotifyFor::People => m.category == Category::People,
-                            NotifyFor::All => true,
-                            NotifyFor::Priority => m.priority,
-                            NotifyFor::Off => false,
-                        })
-        })
-        .partition(|m| fresh_code(m));
+        .filter(|m| notifies(m, notify, codes, by_rule))
+        .partition(|m| fresh_code(m, notify, codes));
     // The newest few, the newest last so its toast is on top.
     with_codes.sort_by_key(|m| (m.date, m.id));
     let with_codes = &with_codes[with_codes.len().saturating_sub(MAX_SEPARATE)..];
@@ -366,6 +378,31 @@ pub fn alerts(
     };
     shown.extend(with_codes.iter().map(|m| one_alert(m, account)));
     shown
+}
+
+/// Whether new email `m` shows a notification: see `alerts`.
+fn notifies(m: &Message, notify: NotifyFor, codes: Option<i64>, by_rule: &[i64]) -> bool {
+    if notify != NotifyFor::Off && by_rule.contains(&m.id) {
+        return true;
+    }
+    m.unread
+        && m.state == MessageState::Inbox
+        && !m.muted
+        && (fresh_code(m, notify, codes)
+            || !m.screening
+                && match notify {
+                    NotifyFor::People => m.category == Category::People,
+                    NotifyFor::All => true,
+                    NotifyFor::Priority => m.priority,
+                    NotifyFor::Off => false,
+                })
+}
+
+/// Whether `m` has a sign-in code worth showing at `codes`, the time now.
+fn fresh_code(m: &Message, notify: NotifyFor, codes: Option<i64>) -> bool {
+    notify != NotifyFor::Off
+        && m.sign_in_code.is_some()
+        && codes.is_some_and(|now| now - m.date < CODE_FRESH_MS)
 }
 
 /// A toast for one new email: who, the subject and its start; a button for
@@ -868,6 +905,64 @@ mod tests {
     }
 
     #[test]
+    fn mail_a_rule_says_to_notify_about_shows_wherever_it_put_it() {
+        let filed = Message {
+            state: MessageState::Filed,
+            category: Category::Newsletters,
+            unread: false,
+            ..message(1, "Reports", "PO 17")
+        };
+        let moved = Message {
+            state: MessageState::Filed,
+            ..message(2, "Ana", "Lunch?")
+        };
+        let arrived = [filed, moved];
+        for notify in [NotifyFor::People, NotifyFor::Priority, NotifyFor::All] {
+            let shown = alerts(&arrived, notify, None, &[1], None);
+            assert_eq!(shown.len(), 1, "not the one a rule only moved");
+            assert_eq!(shown[0].message, Some(1));
+        }
+        // Off is off.
+        assert!(alerts(&arrived, NotifyFor::Off, None, &[1], None).is_empty());
+    }
+
+    #[test]
+    fn each_email_notifies_once() {
+        let mut told = BTreeSet::new();
+        let news = Message {
+            category: Category::Newsletters,
+            ..message(2, "News", "Weekly digest")
+        };
+        let arrived = || vec![message(1, "Ana", "Lunch?"), news.clone()];
+        let mut ids = |by_rule: &[i64]| -> Vec<i64> {
+            untold(&mut told, arrived(), |m| {
+                notifies(m, NotifyFor::People, None, by_rule)
+            })
+            .iter()
+            .map(|m| m.id)
+            .collect()
+        };
+        assert_eq!(ids(&[]), [1]);
+        // Its label came, and a rule says to notify about both.
+        assert_eq!(ids(&[1, 2]), [2]);
+        assert!(ids(&[1, 2]).is_empty());
+        // Another email with the id of one that's gone is another email.
+        let another = Message {
+            date: 5,
+            ..message(1, "Bob", "Hi")
+        };
+        assert_eq!(untold(&mut told, vec![another], |_| true).len(), 1);
+
+        let many = (0..TOLD_KEPT as i64 * 2).map(|id| Message {
+            date: 10 + id,
+            ..message(id, "Ana", "Hi")
+        });
+        untold(&mut told, many.collect(), |_| true);
+        assert_eq!(told.len(), TOLD_KEPT);
+        assert!(!told.contains(&(5, 1)));
+    }
+
+    #[test]
     fn one_toast_per_message_from_people() {
         let arrived = [
             message(1, "Ana", "Lunch?"),
@@ -877,7 +972,7 @@ mod tests {
             },
         ];
         assert_eq!(
-            alerts(&arrived, NotifyFor::People, None, None),
+            alerts(&arrived, NotifyFor::People, None, &[], None),
             [Alert {
                 title: "Ana".into(),
                 lines: vec!["Lunch?".into(), "About Lunch?".into()],
@@ -887,10 +982,10 @@ mod tests {
             }]
         );
         assert_eq!(
-            alerts(&arrived, NotifyFor::All, None, Some("Work")).len(),
+            alerts(&arrived, NotifyFor::All, None, &[], Some("Work")).len(),
             2
         );
-        assert!(alerts(&arrived, NotifyFor::Off, None, None).is_empty());
+        assert!(alerts(&arrived, NotifyFor::Off, None, &[], None).is_empty());
     }
 
     #[test]
@@ -903,7 +998,7 @@ mod tests {
                 ..message(2, "Boss", "Budget")
             },
         ];
-        let shown = alerts(&arrived, NotifyFor::Priority, None, None);
+        let shown = alerts(&arrived, NotifyFor::Priority, None, &[], None);
         assert_eq!(shown.len(), 1);
         assert_eq!(shown[0].message, Some(2));
     }
@@ -924,7 +1019,7 @@ mod tests {
                 ..message(3, "Spam", "Win")
             },
         ];
-        assert!(alerts(&arrived, NotifyFor::All, None, None).is_empty());
+        assert!(alerts(&arrived, NotifyFor::All, None, &[], None).is_empty());
     }
 
     #[test]
@@ -967,7 +1062,7 @@ mod tests {
             muted: true,
             ..message(4, "Bob", "Quiet")
         };
-        assert!(alerts(&[muted], NotifyFor::All, None, None).is_empty());
+        assert!(alerts(&[muted], NotifyFor::All, None, &[], None).is_empty());
     }
 
     #[test]
@@ -978,7 +1073,7 @@ mod tests {
             .map(|(i, from)| message(i as i64, from, "Hello"))
             .collect();
         assert_eq!(
-            alerts(&arrived, NotifyFor::People, None, Some("Work")),
+            alerts(&arrived, NotifyFor::People, None, &[], Some("Work")),
             [Alert {
                 title: "5 new emails".into(),
                 lines: vec!["From Ana, Bob and 2 others".into()],
@@ -996,7 +1091,7 @@ mod tests {
             snippet: String::new(),
             ..message(1, "Ana", " ")
         }];
-        let alert = &alerts(&arrived, NotifyFor::People, None, None)[0];
+        let alert = &alerts(&arrived, NotifyFor::People, None, &[], None)[0];
         assert_eq!(alert.title, "ana@x.com");
         assert_eq!(alert.lines, ["(no subject)"]);
     }
@@ -1013,7 +1108,7 @@ mod tests {
 
     #[test]
     fn fresh_sign_in_codes_notify_from_any_sender_with_a_copy_button() {
-        let shown = alerts(&[code_mail(1)], NotifyFor::People, Some(NOW), None);
+        let shown = alerts(&[code_mail(1)], NotifyFor::People, Some(NOW), &[], None);
         assert_eq!(shown.len(), 1);
         assert_eq!(
             (shown[0].message, shown[0].code.as_deref()),
@@ -1021,12 +1116,12 @@ mod tests {
         );
         // Not with the setting off, nor once it's stale, muted, blocked, or
         // with notifications off.
-        assert!(alerts(&[code_mail(1)], NotifyFor::People, None, None).is_empty());
+        assert!(alerts(&[code_mail(1)], NotifyFor::People, None, &[], None).is_empty());
         let stale = Message {
             date: NOW - CODE_FRESH_MS - 1,
             ..code_mail(1)
         };
-        assert!(alerts(&[stale], NotifyFor::People, Some(NOW), None).is_empty());
+        assert!(alerts(&[stale], NotifyFor::People, Some(NOW), &[], None).is_empty());
         let muted = Message {
             muted: true,
             ..code_mail(1)
@@ -1035,8 +1130,8 @@ mod tests {
             state: MessageState::Blocked,
             ..code_mail(2)
         };
-        assert!(alerts(&[muted, blocked], NotifyFor::All, Some(NOW), None).is_empty());
-        assert!(alerts(&[code_mail(1)], NotifyFor::Off, Some(NOW), None).is_empty());
+        assert!(alerts(&[muted, blocked], NotifyFor::All, Some(NOW), &[], None).is_empty());
+        assert!(alerts(&[code_mail(1)], NotifyFor::Off, Some(NOW), &[], None).is_empty());
         // Mail that notifies anyway still gets its button.
         let from_people = Message {
             category: Category::People,
@@ -1045,7 +1140,7 @@ mod tests {
             ..code_mail(3)
         };
         assert_eq!(
-            alerts(&[from_people], NotifyFor::People, None, None)[0]
+            alerts(&[from_people], NotifyFor::People, None, &[], None)[0]
                 .code
                 .as_deref(),
             Some("482913")
@@ -1060,7 +1155,7 @@ mod tests {
             .map(|(i, from)| message(i as i64 + 10, from, "Hello"))
             .collect();
         arrived.insert(1, code_mail(1));
-        let shown = alerts(&arrived, NotifyFor::People, Some(NOW), None);
+        let shown = alerts(&arrived, NotifyFor::People, Some(NOW), &[], None);
         assert_eq!(shown.len(), 2);
         assert_eq!(shown[0].title, "4 new emails");
         assert_eq!(shown[1].code.as_deref(), Some("482911"));
@@ -1068,7 +1163,7 @@ mod tests {
 
     #[test]
     fn a_code_toast_has_a_copy_button() {
-        let alert = &alerts(&[code_mail(1)], NotifyFor::People, Some(NOW), None)[0];
+        let alert = &alerts(&[code_mail(1)], NotifyFor::People, Some(NOW), &[], None)[0];
         assert!(toast_xml(alert, false).contains(
             r#"</visual><actions><action activationType="foreground" arguments="copy-code" content="Copy 482911"/></actions><audio"#
         ));
@@ -1076,6 +1171,7 @@ mod tests {
             &[message(2, "Ana", "Lunch?")],
             NotifyFor::People,
             None,
+            &[],
             None,
         )[0];
         assert!(!toast_xml(plain, false).contains("<actions>"));

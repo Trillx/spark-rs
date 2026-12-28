@@ -21,7 +21,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { onMailboxChanged } from "../api";
+import { onAccountsChanged, onFoldersChanged, onMailboxChanged } from "../api";
 import {
   deleteRule,
   listRuleRuns,
@@ -103,10 +103,16 @@ export default function RulesPage() {
 
   useEffect(() => {
     void load();
-    return onRulesChanged(() => {
-      void load();
-      setLogged((n) => n + 1);
-    });
+    const stops = [
+      onRulesChanged(() => {
+        void load();
+        setLogged((n) => n + 1);
+      }),
+      // A folder or account a rule names may be gone, or back.
+      onFoldersChanged(() => void load()),
+      onAccountsChanged(() => void load()),
+    ];
+    return () => stops.forEach((stop) => stop());
   }, []);
 
   useEffect(() => {

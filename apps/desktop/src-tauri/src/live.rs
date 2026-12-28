@@ -28,7 +28,7 @@ use serde::Serialize;
 use spark_mail::engine::Report;
 use spark_mail::engine::{folder_has_older, inbox_has_older};
 use spark_mail::{CutShort, Engine, Error, Round, Untrusted, Watch};
-use spark_store::{Store, now_ms};
+use spark_store::{Sorted, Store, now_ms};
 use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{Notify, oneshot};
@@ -962,18 +962,22 @@ impl Untold {
     }
 }
 
-/// Tells the UI, and the user of new mail, what a round changed.
+/// Tells the UI, and the user of new mail, what a round changed. The user's
+/// rules sort what came in first, so mail one moves is never seen in the
+/// Inbox, nor notifies unless the rule says to.
 fn tell(app: &AppHandle, engine: &Engine, account_id: i64, report: &Report, untold: &mut Untold) {
     if report.folders_changed {
         let _ = app.emit("folders-changed", ());
     }
+    let mut sorted = Sorted::default();
     if report.changed() {
+        sorted = crate::rules::sort(app, engine);
         let _ = app.emit("mailbox-changed", ());
         // It hears what the background changed too.
         untold.held = false;
     }
+    crate::rules::announce(app, engine, account_id, &report.arrived, &sorted.notify);
     if !report.arrived.is_empty() {
-        notify::new_mail(app, engine, account_id, &report.arrived);
         crate::automation::wake(app);
     }
 }

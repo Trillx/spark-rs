@@ -221,6 +221,8 @@ fn tell(app: &AppHandle, agent: &str, effect: &Option<Effect>) {
     match effect {
         Some(Effect::Changed { summary }) => {
             let _ = app.emit("mailbox-changed", ());
+            // It may have accepted senders, whose mail rules sort now.
+            crate::rules::wake(app);
             let _ = app.emit(
                 "agent-activity",
                 ActivityEvent {

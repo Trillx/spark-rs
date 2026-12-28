@@ -256,6 +256,9 @@ export function ruleIssues(form: RuleForm, world: RuleWorld): RuleIssue[] {
       const gone = c.values.some((v) => v.startsWith("label:") && !world.labels!.some((l) => `label:${l.id}` === v));
       if (gone) add(at, "wrong", "This label was deleted. Remove it, or pick another.");
     }
+    if (c.field === "label" && c.op === "isNot") {
+      add(at, "note", "New mail has no labels yet: AI adds them a moment later. This rule won't wait, so it takes an email even if it's about to get this label.");
+    }
     if (form.match === "all" && form.conditions.slice(0, i).some((other) => excludes(other, c))) {
       add(at, "wrong", "This is the opposite of a condition above, so no email can match both. Remove one, or match any of these.");
     }

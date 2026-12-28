@@ -1421,18 +1421,22 @@ pub fn update_message(
 /// undo it.
 #[tauri::command]
 pub fn decide_senders(
+    app: AppHandle,
     mailbox: State<'_, Mailbox>,
     changes: Vec<Change>,
 ) -> Result<Vec<Change>, String> {
     if !mailbox.live() {
         return mailbox.demo.decide(&changes);
     }
-    mailbox
+    let undo = mailbox
         .live
         .engine
         .store()
         .decide(&changes, now_ms())
-        .map_err(text)
+        .map_err(text)?;
+    // An accepted sender's mail is in the Inbox now, for the rules to sort.
+    crate::rules::wake(&app);
+    Ok(undo)
 }
 
 /// What's been decided about an address and its domain, e.g. for the card
@@ -1461,6 +1465,7 @@ pub fn gatekeeper_mode(mailbox: State<'_, Mailbox>) -> Result<GatekeeperMode, St
 /// Turning the Gatekeeper off accepts everyone waiting in it.
 #[tauri::command]
 pub fn set_gatekeeper_mode(
+    app: AppHandle,
     mailbox: State<'_, Mailbox>,
     mode: GatekeeperMode,
 ) -> Result<(), String> {
@@ -1473,7 +1478,9 @@ pub fn set_gatekeeper_mode(
         .engine
         .store()
         .set_gatekeeper_mode(mode)
-        .map_err(text)
+        .map_err(text)?;
+    crate::rules::wake(&app);
+    Ok(())
 }
 
 /// The Priority senders, whose mail is all Priority.
