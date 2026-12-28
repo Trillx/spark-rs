@@ -7,12 +7,13 @@
 //! a server's name that is one of the user's labels, ignoring case, is that
 //! label. A server never makes a label of its own here.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use crate::automation::AutoLabel;
+use crate::automation::{AutoLabel, after_failure};
+use crate::rules::{GRACE_MS, INBOX_MAIL, newest_message};
 use crate::{AccountKind, Batch, Result, Store, refused};
 
 /// Version 33. Safe to run again over itself.
@@ -24,6 +25,8 @@ CREATE TABLE IF NOT EXISTS labels (
     description TEXT NOT NULL DEFAULT '',
     -- When AI began putting it on new mail (Unix ms); NULL: it doesn't.
     ai_since INTEGER,
+    -- The newest message stored then: see `takes`.
+    ai_after INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL
 );
 
@@ -35,6 +38,16 @@ CREATE TABLE IF NOT EXISTS message_labels (
     PRIMARY KEY (message_id, label_id)
 );
 CREATE INDEX IF NOT EXISTS message_labels_label ON message_labels(label_id);
+
+-- Mail AI was asked about for the labels it puts on. Apart from
+-- `automation_checked`, as Auto-Labels can be on or off beside them. A
+-- failed look leaves checked_at NULL until retry_at, a few times at most.
+CREATE TABLE IF NOT EXISTS label_checked (
+    message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    checked_at INTEGER,
+    failures INTEGER NOT NULL DEFAULT 0,
+    retry_at INTEGER
+);
 ";
 
 /// One of the user's labels.
@@ -60,6 +73,15 @@ pub struct LabelDraft {
     /// AI puts it on new mail that fits the description.
     #[serde(default)]
     pub ai: bool,
+}
+
+/// A label AI is asked about: what the request says of it, to tell when
+/// the answer comes whether it's still the same.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AiLabel {
+    pub id: i64,
+    pub name: String,
+    pub description: String,
 }
 
 /// What syncs changed of the labels on mail since it was last asked for
@@ -187,6 +209,7 @@ impl Store {
             return Err(refused("Choose a color for the label."));
         }
         let description = draft.description.trim();
+        let newest = newest_message(&tx)?;
         let mut changed = Relabeled::default();
         let (id, renamed) = match id {
             Some(id) => {
@@ -198,9 +221,10 @@ impl Store {
                 };
                 tx.execute(
                     "UPDATE labels SET name = ?2, color = ?3, description = ?4,
-                        ai_since = CASE WHEN ?5 THEN COALESCE(ai_since, ?6) END
+                        ai_since = CASE WHEN ?5 THEN COALESCE(ai_since, ?6) END,
+                        ai_after = CASE WHEN ai_since IS NULL THEN ?7 ELSE ai_after END
                      WHERE id = ?1",
-                    params![id, name, color, description, draft.ai, now],
+                    params![id, name, color, description, draft.ai, now, newest],
                 )?;
                 if folded(&before) == folded(name) {
                     // Servers don't tell names by case, so taking the old
@@ -219,9 +243,9 @@ impl Store {
             }
             None => {
                 tx.execute(
-                    "INSERT INTO labels (name, color, description, ai_since, created_at)
-                     VALUES (?1, ?2, ?3, CASE WHEN ?4 THEN ?5 END, ?5)",
-                    params![name, color, description, draft.ai, now],
+                    "INSERT INTO labels (name, color, description, ai_since, ai_after, created_at)
+                     VALUES (?1, ?2, ?3, CASE WHEN ?4 THEN ?5 END, ?6, ?5)",
+                    params![name, color, description, draft.ai, now, newest],
                 )?;
                 (tx.last_insert_rowid(), true)
             }
@@ -298,6 +322,139 @@ impl Store {
         let added = add_automatically(&tx, message, label)?;
         tx.commit()?;
         Ok(added)
+    }
+
+    /// Whether AI puts any label on new mail.
+    pub fn has_ai_labels(&self) -> Result<bool> {
+        self.conn
+            .prepare_cached(&format!(
+                "SELECT EXISTS (SELECT 1 FROM labels l WHERE {BY_AI})"
+            ))?
+            .query_row([], |r| r.get(0))
+    }
+
+    /// The labels to ask AI about for emails `ids`, in the order they were
+    /// made: those that take mail as new as one of them.
+    pub fn labels_to_ask(&self, ids: &[i64]) -> Result<Vec<AiLabel>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT l.id, l.name, l.description FROM labels l, messages m
+             WHERE m.id = ?1 AND {}",
+            takes()
+        ))?;
+        let mut labels: BTreeMap<i64, AiLabel> = BTreeMap::new();
+        for id in ids {
+            let rows = stmt.query_map([id], |r| {
+                Ok(AiLabel {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    description: r.get(2)?,
+                })
+            })?;
+            for label in rows {
+                let label = label?;
+                labels.insert(label.id, label);
+            }
+        }
+        Ok(labels.into_values().collect())
+    }
+
+    /// Records that AI was asked about email `id` for the labels `asked`,
+    /// and puts on those it said fit (`fits`, by id): only labels it was
+    /// asked about, which still take the email, which is still in the
+    /// Inbox. None the user took off it goes back on. Asked and recorded
+    /// already, it stays as it is.
+    ///
+    /// Nothing is recorded, so the email is asked about again, if one of
+    /// the labels says something else by now, as the answer was about what
+    /// it said before; nor if its sender is held in the Gatekeeper, until
+    /// they're accepted. Returns whether a label went on.
+    pub fn record_labels(
+        &mut self,
+        id: i64,
+        asked: &[AiLabel],
+        fits: &[i64],
+        now: i64,
+    ) -> Result<bool> {
+        let tx = self.conn.transaction()?;
+        let checked: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM label_checked
+                            WHERE message_id = ?1 AND checked_at IS NOT NULL)",
+            [id],
+            |r| r.get(0),
+        )?;
+        let held: Option<bool> = tx
+            .query_row("SELECT screening FROM messages WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        if checked || held != Some(false) {
+            return Ok(false);
+        }
+        let mut fitting = Vec::new();
+        for label in asked {
+            let current: Option<(String, String)> = tx
+                .prepare_cached(&format!(
+                    "SELECT l.name, l.description FROM labels l, messages m
+                     WHERE l.id = ?1 AND m.id = ?2 AND {}",
+                    takes()
+                ))?
+                .query_row([label.id, id], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?;
+            match current {
+                Some((name, description))
+                    if name != label.name || description != label.description =>
+                {
+                    return Ok(false);
+                }
+                Some(_) if fits.contains(&label.id) => fitting.push(label.id),
+                // It doesn't fit, or it was deleted or AI turned off for it.
+                _ => {}
+            }
+        }
+        let in_inbox: bool = tx.query_row(
+            &format!("SELECT EXISTS (SELECT 1 FROM messages m WHERE m.id = ?1 AND {INBOX_MAIL})"),
+            [id],
+            |r| r.get(0),
+        )?;
+        let mut added = false;
+        if in_inbox {
+            for label in fitting {
+                added |= add_automatically(&tx, id, label)?;
+            }
+        }
+        tx.execute(
+            "INSERT INTO label_checked (message_id, checked_at) VALUES (?1, ?2)
+             ON CONFLICT (message_id) DO UPDATE SET checked_at = excluded.checked_at,
+                 retry_at = NULL",
+            [id, now],
+        )?;
+        tx.commit()?;
+        Ok(added)
+    }
+
+    /// Asking AI about the labels of email `id` failed: it's tried again
+    /// later, as often as Auto-Labels tries (`record_check_failed`).
+    pub fn record_labels_failed(&self, id: i64, now: i64) -> Result<()> {
+        let failures: i64 = self
+            .conn
+            .query_row(
+                "SELECT failures FROM label_checked WHERE message_id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0)
+            + 1;
+        let (checked_at, retry_at) = after_failure(failures, now);
+        self.conn.execute(
+            "INSERT INTO label_checked (message_id, checked_at, failures, retry_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (message_id) DO UPDATE SET checked_at = excluded.checked_at,
+                 failures = excluded.failures, retry_at = excluded.retry_at
+             WHERE label_checked.checked_at IS NULL",
+            params![id, checked_at, failures, retry_at],
+        )?;
+        Ok(())
     }
 
     /// The Gmail folders that are one of the user's labels: the label's id
@@ -505,6 +662,57 @@ pub(crate) fn in_label(conn: &Connection, account_id: i64, mailbox: &str) -> Res
         Some(folder) => Ok(label_of_folder(conn, folder)?.is_some()),
         None => Ok(false),
     }
+}
+
+/// SQL: AI puts label `l` on mail. Without a description it has nothing to
+/// go by.
+const BY_AI: &str = "l.ai_since IS NOT NULL AND l.description != ''";
+
+/// SQL: AI may put label `l` on email `m`, going by when each came: the
+/// email after AI was turned on for the label, or dated just before, as the
+/// server's clock and this one differ, but stored since (as rules go by,
+/// `GRACE_MS`). Not mail its account had already when it was added.
+fn takes() -> String {
+    format!(
+        "{BY_AI} AND (m.date >= l.ai_since
+                      OR (m.date >= l.ai_since - {GRACE_MS} AND m.id > l.ai_after))
+         AND m.date >= COALESCE((SELECT since FROM rule_accounts
+                                 WHERE account_id = m.account_id), 0)"
+    )
+}
+
+/// SQL for `to_ask`, from `?1` on. Read from the index rules look for mail
+/// by, which holds only the Inbox: nearly all of it was asked about.
+fn to_ask_sql() -> String {
+    format!(
+        "SELECT m.id, m.account_id, m.date FROM messages m INDEXED BY messages_to_sort
+         WHERE m.date >= ?1
+           AND NOT EXISTS (SELECT 1 FROM label_checked c WHERE c.message_id = m.id
+                           AND (c.checked_at IS NOT NULL OR c.retry_at > ?2))
+           AND {INBOX_MAIL}
+           AND EXISTS (SELECT 1 FROM labels l WHERE {})
+         ORDER BY m.date DESC, m.id LIMIT ?3",
+        takes()
+    )
+}
+
+/// Up to `limit` emails AI is to be asked about for the user's labels,
+/// newest first, as (id, account, date): Inbox mail from others, past the
+/// Gatekeeper, that a label takes, but for what it was asked about already
+/// or is to be tried again after `now`. So a label AI is turned on for
+/// later has none of the older mail asked about again.
+pub(crate) fn to_ask(conn: &Connection, now: i64, limit: usize) -> Result<Vec<(i64, i64, i64)>> {
+    let since: Option<i64> = conn
+        .prepare_cached(&format!("SELECT MIN(ai_since) FROM labels l WHERE {BY_AI}"))?
+        .query_row([], |r| r.get(0))?;
+    let Some(since) = since else {
+        return Ok(Vec::new());
+    };
+    conn.prepare_cached(&to_ask_sql())?
+        .query_map(params![since - GRACE_MS, now, limit as i64], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?
+        .collect()
 }
 
 /// `Store::add_label_automatically`, in the caller's transaction.

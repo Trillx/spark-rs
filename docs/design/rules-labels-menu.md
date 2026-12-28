@@ -34,6 +34,10 @@ and argument names those two TypeScript files call.
   A list row shows the first two of the user's and "+1"; the open email all.
 - Put on by hand, by a rule, or by AI going by the label's description. One the
   user takes off isn't put back by AI or a rule.
+- AI is asked about an email's labels once, in the same request as its
+  Auto-Label where that's on. Turned on for a label, it starts with mail that
+  arrives from then on; mail in the Gatekeeper waits until its sender is
+  accepted.
 - Kept on Gmail as labels and in Outlook as categories; on other IMAP servers
   only in spark-rs. On Gmail a label is a folder too: it's listed under Labels,
   not again among the folders.

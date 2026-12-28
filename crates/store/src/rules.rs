@@ -226,7 +226,7 @@ pub struct Sorted {
 
 /// How much older than a rule mail that came in after it was made may be
 /// dated: the server's clock and this computer's differ.
-const GRACE_MS: i64 = 5 * 60_000;
+pub(crate) const GRACE_MS: i64 = 5 * 60_000;
 
 /// How long the log goes back, and how many runs it keeps. Those of the
 /// last day stay whatever their number: a rule just run on a lot of mail can
@@ -241,7 +241,7 @@ const UNDONE: i64 = 0;
 /// SQL: message `m` is mail rules sort: in the Inbox, past the Gatekeeper,
 /// from someone else, and not a draft. Its first line is what the
 /// `messages_to_sort` index holds.
-const INBOX_MAIL: &str = "m.state = 'inbox' AND m.folder_only = 0 AND m.screening = 0
+pub(crate) const INBOX_MAIL: &str = "m.state = 'inbox' AND m.folder_only = 0 AND m.screening = 0
     AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.email = m.from_address COLLATE NOCASE)
     AND NOT EXISTS (SELECT 1 FROM draft_uploads d WHERE d.message_id = m.id)
     AND NOT EXISTS (SELECT 1 FROM folder_members fm JOIN folders f ON f.id = fm.folder_id
@@ -1113,7 +1113,7 @@ fn trim_log(conn: &Connection, now: i64) -> Result<()> {
     Ok(())
 }
 
-fn newest_message(conn: &Connection) -> Result<i64> {
+pub(crate) fn newest_message(conn: &Connection) -> Result<i64> {
     conn.query_row("SELECT COALESCE(MAX(id), 0) FROM messages", [], |r| {
         r.get(0)
     })

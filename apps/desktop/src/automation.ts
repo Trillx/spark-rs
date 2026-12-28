@@ -36,6 +36,8 @@ export interface InboxAutomation {
   instructions: DraftInstruction[];
   /** Why it isn't working, if it isn't (e.g. no API key). */
   problem?: string;
+  /** Why new mail isn't sorted, if it isn't, which keeps the labels AI puts on (Settings → Labels) off it too. */
+  sortProblem?: string;
 }
 
 /**

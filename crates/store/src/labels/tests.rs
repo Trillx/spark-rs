@@ -1,5 +1,8 @@
 use super::*;
-use crate::{Added, FolderRole, Incoming, LabelPush, MessageState, NewAccount, RemoteFolder};
+use crate::{
+    Added, AutomationSettings, FolderRole, Incoming, LabelPush, MessageState, NewAccount,
+    RemoteFolder,
+};
 
 const NOW: i64 = 1_800_000_000_000;
 
@@ -661,4 +664,311 @@ fn mail_that_left_a_labels_mailbox_had_it_taken_off() {
     assert_eq!(store.take_label_news(account).unwrap().changed, 1);
     // It's not at that UID any more.
     assert_eq!(store.pending_for(ids[0]).unwrap().unwrap().mailbox, None);
+}
+
+const MINUTE: i64 = 60_000;
+
+/// A label AI puts on, made at `at`.
+fn ai_label(store: &mut Store, name: &str, at: i64) -> i64 {
+    let ai = LabelDraft {
+        description: format!("Mail about {name}"),
+        ai: true,
+        ..draft(name)
+    };
+    store.save_label(None, &ai, at).unwrap().label.id
+}
+
+/// Gmail with nothing in it, added long ago.
+fn gmail_from_before() -> (Store, i64) {
+    let (store, account) = gmail();
+    store
+        .conn
+        .execute("UPDATE rule_accounts SET since = 0", [])
+        .unwrap();
+    (store, account)
+}
+
+fn add_dated(store: &mut Store, account: i64, uid: u32, date: i64) -> i64 {
+    let m = Incoming {
+        date,
+        ..incoming(account, "INBOX", uid, &uid.to_string())
+    };
+    id_of(store.add_incoming(&m, false).unwrap())
+}
+
+/// The mail to ask AI about, and for which of the two.
+fn asked_about(store: &Store, settings: &AutomationSettings, now: i64) -> Vec<(i64, bool, bool)> {
+    let found = store.automation_candidates(settings, now, 10).unwrap();
+    found
+        .into_iter()
+        .map(|c| (c.id, c.automation, c.labels))
+        .collect()
+}
+
+/// Asks about email `id` as the worker does, with an answer that names `fits`.
+fn answered(store: &mut Store, id: i64, fits: &[i64], now: i64) -> bool {
+    let asked = store.labels_to_ask(&[id]).unwrap();
+    store.record_labels(id, &asked, fits, now).unwrap()
+}
+
+#[test]
+fn ai_is_asked_once_about_mail_that_came_after_a_label_was_turned_on() {
+    let (mut store, account) = gmail_from_before();
+    let off = AutomationSettings::default();
+    let old = add_dated(&mut store, account, 1, NOW - 60 * MINUTE);
+    assert!(!store.has_ai_labels().unwrap());
+    let po = ai_label(&mut store, "PO", NOW);
+    assert!(store.has_ai_labels().unwrap());
+    assert!(asked_about(&store, &off, NOW).is_empty());
+    let new = add_dated(&mut store, account, 2, NOW + MINUTE);
+    assert_eq!(asked_about(&store, &off, NOW), [(new, false, true)]);
+    assert!(answered(&mut store, new, &[po], NOW));
+    assert_eq!(on(&store, new), [po]);
+    assert_eq!(queued(&store, account), [push(new, "PO", true)]);
+    assert!(asked_about(&store, &off, NOW).is_empty());
+    // The same answer again changes nothing.
+    assert!(!answered(&mut store, new, &[po], NOW));
+
+    // Another label has none of the mail from before it asked about again,
+    // nor takes any of it.
+    let family = ai_label(&mut store, "Family", NOW + 60 * MINUTE);
+    assert!(asked_about(&store, &off, NOW).is_empty());
+    let newer = add_dated(&mut store, account, 3, NOW + 61 * MINUTE);
+    assert_eq!(asked_about(&store, &off, NOW), [(newer, false, true)]);
+    assert!(!answered(&mut store, newer, &[], NOW));
+    assert!(asked_about(&store, &off, NOW).is_empty());
+    let names = |ids: &[i64]| -> Vec<i64> {
+        let labels = store.labels_to_ask(ids).unwrap();
+        labels.into_iter().map(|l| l.id).collect()
+    };
+    assert!(names(&[old]).is_empty());
+    assert_eq!(names(&[new]), [po]);
+    assert_eq!(names(&[newer, new]), [po, family]);
+}
+
+#[test]
+fn mail_waiting_when_a_label_is_turned_on_isnt_for_that_one() {
+    let (mut store, account) = gmail_from_before();
+    let po = ai_label(&mut store, "PO", NOW);
+    let waiting = add_dated(&mut store, account, 1, NOW + MINUTE);
+    let family = ai_label(&mut store, "Family", NOW + 60 * MINUTE);
+    let newer = add_dated(&mut store, account, 2, NOW + 61 * MINUTE);
+    // Both go out together; each gets only what it came late enough for.
+    let asked = store.labels_to_ask(&[waiting, newer]).unwrap();
+    for id in [waiting, newer] {
+        store.record_labels(id, &asked, &[po, family], NOW).unwrap();
+    }
+    assert_eq!(on(&store, waiting), [po]);
+    assert_eq!(on(&store, newer), [po, family]);
+}
+
+#[test]
+fn mail_dated_just_before_a_label_was_turned_on_counts_if_it_came_in_after() {
+    let (mut store, account) = gmail_from_before();
+    let off = AutomationSettings::default();
+    add_dated(&mut store, account, 1, NOW - MINUTE);
+    let po = ai_label(&mut store, "PO", NOW);
+    let late = add_dated(&mut store, account, 2, NOW - MINUTE);
+    add_dated(&mut store, account, 3, NOW - 60 * MINUTE);
+    assert_eq!(asked_about(&store, &off, NOW), [(late, false, true)]);
+    // Turned off and on again, it starts anew.
+    let label = store.labels().unwrap().remove(0).draft;
+    let turned = |ai| LabelDraft {
+        ai,
+        ..label.clone()
+    };
+    store.save_label(Some(po), &turned(false), NOW).unwrap();
+    assert!(!store.has_ai_labels().unwrap());
+    assert!(asked_about(&store, &off, NOW).is_empty());
+    store.save_label(Some(po), &turned(true), NOW).unwrap();
+    assert!(asked_about(&store, &off, NOW).is_empty());
+}
+
+#[test]
+fn an_account_added_later_has_none_of_its_mail_asked_about() {
+    let (mut store, account) = gmail_from_before();
+    ai_label(&mut store, "PO", NOW);
+    store
+        .conn
+        .execute("UPDATE rule_accounts SET since = ?1", [NOW + 60 * MINUTE])
+        .unwrap();
+    add_dated(&mut store, account, 1, NOW + MINUTE);
+    let new = add_dated(&mut store, account, 2, NOW + 61 * MINUTE);
+    let off = AutomationSettings::default();
+    assert_eq!(asked_about(&store, &off, NOW), [(new, false, true)]);
+}
+
+#[test]
+fn auto_labels_and_the_users_labels_are_asked_for_together_or_apart() {
+    let (mut store, account) = gmail_from_before();
+    let off = AutomationSettings::default();
+    let auto = AutomationSettings {
+        label_accounts: [(account, NOW)].into(),
+        ..Default::default()
+    };
+    let before = add_dated(&mut store, account, 1, NOW - 60 * MINUTE);
+    ai_label(&mut store, "PO", NOW);
+    let new = add_dated(&mut store, account, 2, NOW + MINUTE);
+    assert_eq!(
+        asked_about(&store, &auto, NOW),
+        [(new, true, true), (before, true, false)]
+    );
+    // Asked for the user's labels alone, it says nothing of an Auto-Label:
+    // turned on later, that's asked for by itself.
+    answered(&mut store, new, &[], NOW);
+    assert_eq!(store.verdict(new).unwrap(), None);
+    assert!(asked_about(&store, &off, NOW).is_empty());
+    assert_eq!(
+        asked_about(&store, &auto, NOW),
+        [(new, true, false), (before, true, false)]
+    );
+    // And the other way around.
+    let newer = add_dated(&mut store, account, 3, NOW + 2 * MINUTE);
+    store
+        .user_replied(newer, &auto, true, NOW + 3 * MINUTE)
+        .unwrap();
+    assert!(asked_about(&store, &auto, NOW).contains(&(newer, false, true)));
+}
+
+#[test]
+fn asking_that_fails_is_tried_again_a_few_times_and_kept_over_a_restart() {
+    let dir = std::env::temp_dir().join(format!("spark-store-asked-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("asked.sqlite");
+    let _ = std::fs::remove_file(&path);
+    let off = AutomationSettings::default();
+    let mut store = Store::open(&path).unwrap();
+    let account = account(&store, AccountKind::Imap);
+    store
+        .conn
+        .execute("UPDATE rule_accounts SET since = 0", [])
+        .unwrap();
+    let po = ai_label(&mut store, "PO", NOW);
+    let a = add_dated(&mut store, account, 1, NOW + MINUTE);
+    let b = add_dated(&mut store, account, 2, NOW + 2 * MINUTE);
+    assert!(answered(&mut store, a, &[po], NOW));
+    store.record_labels_failed(b, NOW).unwrap();
+    // One that was answered isn't undone by a failure told late.
+    store.record_labels_failed(a, NOW).unwrap();
+    drop(store);
+
+    let mut store = Store::open(&path).unwrap();
+    assert!(asked_about(&store, &off, NOW).is_empty());
+    let later = NOW + 6 * MINUTE;
+    assert_eq!(asked_about(&store, &off, later), [(b, false, true)]);
+    store.record_labels_failed(b, later).unwrap();
+    assert!(asked_about(&store, &off, later + 6 * MINUTE).is_empty());
+    store.record_labels_failed(b, later + 11 * MINUTE).unwrap();
+    // Given up on.
+    assert!(asked_about(&store, &off, later + 10_000 * MINUTE).is_empty());
+    assert!(!answered(&mut store, b, &[po], later));
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_answer_about_a_label_that_changed_meanwhile_isnt_used() {
+    let (mut store, account) = gmail_from_before();
+    let off = AutomationSettings::default();
+    let gone = ai_label(&mut store, "Gone", NOW);
+    let stopped = ai_label(&mut store, "Stopped", NOW);
+    let kept = ai_label(&mut store, "Kept", NOW);
+    let id = add_dated(&mut store, account, 1, NOW + MINUTE);
+    let asked = store.labels_to_ask(&[id]).unwrap();
+    assert_eq!(asked.len(), 3);
+    let all = [gone, stopped, kept];
+    store.delete_label(gone).unwrap();
+    let as_is = |store: &Store, id: i64| {
+        let labels = store.labels().unwrap();
+        labels.into_iter().find(|l| l.id == id).unwrap().draft
+    };
+    let mut change = as_is(&store, stopped);
+    change.ai = false;
+    store.save_label(Some(stopped), &change, NOW).unwrap();
+    // Said to be for something else: asked about again, as it is now.
+    let mut change = as_is(&store, kept);
+    change.name = "Renamed".into();
+    store.save_label(Some(kept), &change, NOW).unwrap();
+    assert!(!store.record_labels(id, &asked, &all, NOW).unwrap());
+    assert!(on(&store, id).is_empty());
+    assert_eq!(asked_about(&store, &off, NOW), [(id, false, true)]);
+    let asked = store.labels_to_ask(&[id]).unwrap();
+    assert_eq!(asked.len(), 1);
+    // A label it wasn't asked about can't go on, whatever the answer.
+    assert!(store.record_labels(id, &asked, &all, NOW).unwrap());
+    assert_eq!(on(&store, id), [kept]);
+    assert!(asked_about(&store, &off, NOW).is_empty());
+}
+
+#[test]
+fn ai_leaves_mail_out_of_the_inbox_and_labels_taken_off_alone() {
+    let (mut store, account) = gmail_from_before();
+    let off = AutomationSettings::default();
+    let po = ai_label(&mut store, "PO", NOW);
+    let mail: Vec<i64> = (1..=3)
+        .map(|n| add_dated(&mut store, account, n, NOW + i64::from(n) * MINUTE))
+        .collect();
+    let asked = store.labels_to_ask(&mail).unwrap();
+    // Moved by a rule, or the user, while AI was asked.
+    store
+        .conn
+        .execute(
+            "UPDATE messages SET state = 'done' WHERE id = ?1",
+            [mail[0]],
+        )
+        .unwrap();
+    store.set_label(&[mail[1]], po, true).unwrap();
+    store.set_label(&[mail[1]], po, false).unwrap();
+    store
+        .conn
+        .execute("DELETE FROM messages WHERE id = ?1", [mail[2]])
+        .unwrap();
+    for &id in &mail {
+        assert!(!store.record_labels(id, &asked, &[po], NOW).unwrap());
+    }
+    assert!(on(&store, mail[0]).is_empty() && on(&store, mail[1]).is_empty());
+    assert!(asked_about(&store, &off, NOW).is_empty());
+}
+
+#[test]
+fn mail_held_in_the_gatekeeper_is_asked_about_once_its_sender_is_accepted() {
+    let (mut store, account) = gmail_from_before();
+    let auto = AutomationSettings {
+        label_accounts: [(account, NOW)].into(),
+        ..Default::default()
+    };
+    let po = ai_label(&mut store, "PO", NOW);
+    let id = add_dated(&mut store, account, 1, NOW + MINUTE);
+    let asked = store.labels_to_ask(&[id]).unwrap();
+    let held = |store: &Store, held: bool| {
+        store
+            .conn
+            .execute("UPDATE messages SET screening = ?1", [held])
+            .unwrap();
+    };
+    held(&store, true);
+    // Auto-Labels looks at it all the same, as it does without labels.
+    assert_eq!(asked_about(&store, &auto, NOW), [(id, true, false)]);
+    assert!(!store.record_labels(id, &asked, &[po], NOW).unwrap());
+    assert!(on(&store, id).is_empty());
+    held(&store, false);
+    assert_eq!(asked_about(&store, &auto, NOW), [(id, true, true)]);
+}
+
+#[test]
+fn mail_to_ask_about_is_found_without_reading_the_rest() {
+    let (mut store, _) = gmail_from_before();
+    ai_label(&mut store, "PO", NOW);
+    let plan: Vec<String> = store
+        .conn
+        .prepare(&format!("EXPLAIN QUERY PLAN {}", to_ask_sql()))
+        .unwrap()
+        .query_map([NOW, NOW, 8], |r| r.get(3))
+        .unwrap()
+        .collect::<Result<_>>()
+        .unwrap();
+    let messages = plan.iter().find(|p| p.contains(" m ")).unwrap();
+    assert!(messages.contains("messages_to_sort (date>?)"), "{plan:?}");
+    let checked = plan.iter().find(|p| p.contains(" c ")).unwrap();
+    assert!(checked.contains("PRIMARY KEY"), "{plan:?}");
 }

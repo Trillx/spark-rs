@@ -9,13 +9,16 @@
 //! Microsoft accounts also get it on the server, as a Gmail label or an
 //! Outlook category, through `label_pushes`. An auto-draft is a saved draft
 //! like any other, with the options it was written with (`auto_drafts`).
+//!
+//! The same requests ask AI about the user's own labels (`labels`), which
+//! keep their own account of what was asked (`label_checked`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use crate::{Result, Store, json, now_ms, refused};
+use crate::{Result, Store, json, labels, now_ms, refused};
 
 /// Account `?1`'s mail to look at (`Store::automation_candidates`). The `+`
 /// keeps SQLite off the (account, conversation) index, which would visit
@@ -30,7 +33,7 @@ pub(crate) const CANDIDATES: &str = "SELECT m.id, m.account_id, m.date FROM mess
                AND NOT EXISTS (SELECT 1 FROM folder_members fm JOIN folders f ON f.id = fm.folder_id
                                WHERE fm.message_id = m.id AND f.role = 'drafts')
                AND m.id NOT IN (SELECT draft_message FROM outbox WHERE draft_message IS NOT NULL)
-             ORDER BY m.date DESC LIMIT ?4";
+             ORDER BY m.date DESC, m.id LIMIT ?4";
 
 /// Account `?1`'s queued labels. The queue is short and the account's mail
 /// isn't: CROSS JOIN keeps SQLite reading the queue, not the mailbox.
@@ -304,11 +307,16 @@ impl AutomationSettings {
     }
 }
 
-/// An email inbox automation hasn't looked at yet.
+/// An email AI hasn't looked at yet, for one thing or both.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidate {
     pub id: i64,
     pub account_id: i64,
+    /// Inbox automation wants its Auto-Label and whether it needs a reply.
+    pub automation: bool,
+    /// AI is to say which of the user's own labels it fits
+    /// (`Store::record_labels`).
+    pub labels: bool,
 }
 
 /// What AI said of an email.
@@ -398,8 +406,11 @@ impl Store {
 
     /// Up to `limit` emails to look at, newest first: inbox mail from
     /// someone else, in accounts with inbox automation on, since it was
-    /// turned on there (`AutomationSettings::since`). Not drafts, and not
-    /// those already looked at or waiting to be tried again after `now`.
+    /// turned on there (`AutomationSettings::since`), and in every account
+    /// what the user's own labels wait for (`labels::to_ask`). Not drafts,
+    /// and not those already looked at or waiting to be tried again after
+    /// `now`: the two are kept apart, so neither has the other's mail asked
+    /// about again.
     pub fn automation_candidates(
         &self,
         settings: &AutomationSettings,
@@ -407,20 +418,42 @@ impl Store {
         limit: usize,
     ) -> Result<Vec<Candidate>> {
         let mut found: Vec<(Candidate, i64)> = Vec::new();
+        for (id, account_id, date) in labels::to_ask(&self.conn, now, limit)? {
+            let candidate = Candidate {
+                id,
+                account_id,
+                automation: false,
+                labels: true,
+            };
+            found.push((candidate, date));
+        }
+        let for_labels: HashMap<i64, usize> = found
+            .iter()
+            .enumerate()
+            .map(|(at, (c, _))| (c.id, at))
+            .collect();
         let mut stmt = self.conn.prepare_cached(CANDIDATES)?;
         for (account, since) in settings.since() {
             let rows = stmt.query_map(params![account, since, now, limit as i64], |r| {
                 let candidate = Candidate {
                     id: r.get(0)?,
                     account_id: r.get(1)?,
+                    automation: true,
+                    labels: false,
                 };
                 Ok((candidate, r.get(2)?))
             })?;
             for row in rows {
-                found.push(row?);
+                let row = row?;
+                match for_labels.get(&row.0.id) {
+                    Some(&at) => found[at].0.automation = true,
+                    None => found.push(row),
+                }
             }
         }
-        // Each account's newest, then the newest of them all.
+        // Each list's newest, then the newest of them all. The lists come in
+        // this order too, so an email cut off the end of one of them, but in
+        // the other, is cut off here as well: it isn't asked about by halves.
         found.sort_by_key(|(c, date)| (std::cmp::Reverse(*date), c.id));
         found.truncate(limit);
         Ok(found.into_iter().map(|(c, _)| c).collect())
@@ -619,11 +652,7 @@ impl Store {
             .optional()?
             .unwrap_or(0)
             + 1;
-        let (checked_at, retry_at) = if failures >= MAX_FAILURES {
-            (Some(now), None)
-        } else {
-            (None, Some(now + RETRY_MS * (1 << (failures - 1))))
-        };
+        let (checked_at, retry_at) = after_failure(failures, now);
         // One looked at meanwhile (answered by the user) stays so.
         self.conn.execute(
             "INSERT INTO automation_checked (message_id, checked_at, failures, retry_at)
@@ -1070,6 +1099,16 @@ impl Store {
         self.conn
             .execute("DELETE FROM auto_draft_instructions WHERE id = ?1", [id])?;
         Ok(())
+    }
+}
+
+/// When a look that failed for the `failures`th time counts as done, given
+/// up on, or else is tried again: `(checked_at, retry_at)`.
+pub(crate) fn after_failure(failures: i64, now: i64) -> (Option<i64>, Option<i64>) {
+    if failures >= MAX_FAILURES {
+        (Some(now), None)
+    } else {
+        (None, Some(now + RETRY_MS * (1 << (failures - 1))))
     }
 }
 

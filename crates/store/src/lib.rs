@@ -47,7 +47,7 @@ pub use drafts::{
 pub use gatekeeper::{
     Change, Decision, GatekeeperMode, Screen, SenderStatus, domain_of, is_public_domain,
 };
-pub use labels::{Label, LabelDraft, LabelNews, Relabeled, SavedLabel};
+pub use labels::{AiLabel, Label, LabelDraft, LabelNews, Relabeled, SavedLabel};
 pub use priority::PriorityUndo;
 pub use reminders::{NewReminder, Reminder, ReminderChange, RemovedReminder, Woken, is_forward};
 pub use rules::{

@@ -1,5 +1,6 @@
 import { ArrowLeft, Check, ChevronRight, Pipette, Plus } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
+import { getInboxAutomation, onAutomationProblem } from "../automation";
 import type { LabelDraft } from "../labels";
 import { useAccounts } from "../lib/accounts";
 import { changeLabel, createLabel, removeLabel, useLabels, useLabelsLoaded } from "../lib/labels";
@@ -20,6 +21,7 @@ export default function LabelsPage({ onOpenAi }: { onOpenAi: () => void }) {
   /** The label being edited, by id; "new" for one being made. */
   const [editing, setEditing] = useState<number | "new" | null>(null);
   const label = labels.find((l) => l.id === editing);
+  const problem = useSortProblem();
 
   if (editing === "new" || label) {
     return (
@@ -39,6 +41,14 @@ export default function LabelsPage({ onOpenAi }: { onOpenAi: () => void }) {
           New label
         </button>
       </div>
+      {problem && labels.some((l) => l.ai) && (
+        <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl bg-error/10 px-3 py-2 text-[13px] leading-5 text-error">
+          <span className="select-text">AI can't add labels to new mail now. {problem}</span>
+          <button className="font-medium text-primary hover:underline" onClick={onOpenAi}>
+            Open AI settings
+          </button>
+        </div>
+      )}
       <Group
         title="My labels"
         note="Gmail keeps them as labels and Microsoft 365 as Outlook categories, so they show in your other mail apps too. With other mail servers, they stay in spark-rs."
@@ -66,6 +76,31 @@ export default function LabelsPage({ onOpenAi }: { onOpenAi: () => void }) {
       </Group>
     </>
   );
+}
+
+/** Why AI can't look at new mail, if it can't: read again whenever that changes. */
+function useSortProblem(): string | undefined {
+  const [problem, setProblem] = useState<string>();
+  useEffect(() => {
+    // Counts reads, so one answered late doesn't replace a newer one.
+    let reads = 0;
+    const read = () => {
+      const mine = ++reads;
+      void getInboxAutomation().then(
+        (v) => {
+          if (mine === reads) setProblem(v.sortProblem);
+        },
+        () => {},
+      );
+    };
+    read();
+    const stop = onAutomationProblem(read);
+    return () => {
+      reads++;
+      stop();
+    };
+  }, []);
+  return problem;
 }
 
 function LabelEditor({

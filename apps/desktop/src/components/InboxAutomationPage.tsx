@@ -164,7 +164,8 @@ export default function InboxAutomationPage({ onOpenAi }: { onOpenAi: () => void
           This is the demo mailbox. Add an account to use Auto-Labels and Auto-Drafts on your own mail.
         </p>
       )}
-      {view.problem && (
+      {/* With all of this off, the problem is only the user's own labels': Settings → Labels shows it. */}
+      {view.problem && (labelsOn || draftsOn) && (
         <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl bg-error/10 px-3 py-2 text-[13px] leading-5 text-error">
           <span className="select-text">{view.problem}</span>
           <button className="font-medium text-primary hover:underline" onClick={onOpenAi}>

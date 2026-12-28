@@ -33,6 +33,7 @@ pub fn save_label(
         .save_label(id, &label, now_ms())
         .map_err(text)?;
     defined(&app);
+    crate::automation::own_labels_changed(&app);
     changed(&app, &mailbox, &saved.changed);
     Ok(saved.label)
 }
@@ -43,6 +44,7 @@ pub fn delete_label(app: AppHandle, mailbox: State<'_, Mailbox>, id: i64) -> Res
     live(&mailbox)?;
     let was_on = mailbox.live.engine.store().delete_label(id).map_err(text)?;
     defined(&app);
+    crate::automation::own_labels_changed(&app);
     changed(&app, &mailbox, &was_on);
     Ok(())
 }
