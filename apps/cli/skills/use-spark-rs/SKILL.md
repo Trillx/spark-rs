@@ -387,7 +387,7 @@ spark-cli action unschedule s12
 | `moveToFolder` | To `--folder` (a folder of the email's account) |
 | `markAsSpam` | To the account's Spam folder |
 | `setAside` | Set aside for later, out of the Inbox |
-| `snooze`, `unsnooze` | Out of the Inbox until `--date`; back now |
+| `snooze`, `unsnooze` | Out of the Inbox until `--date` (or `someday`), or until someone replies; back now |
 | `pin`, `unpin` | Pins keep it at the top |
 | `markThreadAsPriority`, `unmarkThreadAsPriority` | Priority |
 | `markAsSeen`, `markAsUnseen` | Read, unread |

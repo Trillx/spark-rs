@@ -386,7 +386,7 @@ pub fn catalog() -> Vec<Tool> {
         ),
         tool(
             "update_emails",
-            "Changes emails: marks them Done (archive), moves them back to the inbox, sets them aside, deletes them (to the trash), marks them read or unread, pins or unpins them, or snoozes them until a time. The user sees a card listing the emails and approves or skips it, so call it as soon as the user asks for a change, without asking first in words. The result says whether they approved.",
+            "Changes emails: marks them Done (archive), moves them back to the inbox, sets them aside, deletes them (to the trash), marks them read or unread, pins or unpins them, snoozes them until a time, or sets or clears a reminder on them. Snoozing takes them out of the inbox until then. A reminder (remind) leaves them where they are and brings them back to the inbox at that time, unless they were answered by then: use it for \"remind me\", for following up on an email the user sent if nobody replies, and for one they still have to answer. The user sees a card listing the emails and approves or skips it, so call it as soon as the user asks for a change, without asking first in words. The result says whether they approved.",
             schema("update_messages"),
         ),
         tool(
@@ -569,14 +569,20 @@ fn confirm_update(store: &mut Store, id: &str, input: &Value, now: i64) -> Prepa
         "mark_unread" => format!("Mark {n} as unread"),
         "pin" => format!("Pin {n}"),
         "unpin" => format!("Unpin {n}"),
-        "snooze" => {
+        "clear_reminder" => format!("Remove the reminder on {n}"),
+        "snooze" if input["until"] == agent::SOMEDAY => format!("Snooze {n} until someday"),
+        action @ ("snooze" | "remind") => {
             let until = input["until"].as_str().unwrap_or_default();
             match DateTime::parse_from_rfc3339(until) {
                 Ok(t) if t.timestamp_millis() > now => {
-                    format!(
-                        "Snooze {n} until {}",
-                        t.with_timezone(&Local).format("%a, %b %-d, %-I:%M %p")
-                    )
+                    let time = t.with_timezone(&Local).format("%a, %b %-d, %-I:%M %p");
+                    match action {
+                        "snooze" => format!("Snooze {n} until {time}"),
+                        _ if input["even_if_answered"] == true => {
+                            format!("Remind you about {n} on {time}")
+                        }
+                        _ => format!("Remind you about {n} on {time}, unless answered"),
+                    }
                 }
                 Ok(_) => return refused("until must be in the future.".into()),
                 Err(_) => {
@@ -1161,7 +1167,7 @@ fn emails(n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use spark_store::{AccountKind, Category, Incoming, NewAccount};
+    use spark_store::{AccountKind, Category, Incoming, MessageState, NewAccount};
 
     fn mailbox() -> (Store, i64, i64) {
         let mut store = Store::open_in_memory().unwrap();
@@ -1269,6 +1275,49 @@ mod tests {
     }
 
     #[test]
+    fn reminders_and_someday_wait_on_a_card_too() {
+        let (mut store, _, id) = mailbox();
+        let mut approve = |input: Value| {
+            let prepared = prepare(
+                &mut store,
+                "t",
+                "update_emails",
+                &input,
+                1_000,
+                &NewEvent::default(),
+            );
+            let Prepared::Confirm {
+                card: Card::Action { title, .. },
+                apply: Apply::Mail { tool, args },
+            } = prepared
+            else {
+                panic!("waits on a card: {input}");
+            };
+            assert!(store.reminders().unwrap().len() < 2);
+            let done = apply(&mut store, tool, &args, 1_000);
+            assert!(!done.is_error && done.changed, "{}", done.text);
+            let reminders = store.reminders().unwrap();
+            let m = store.message(id).unwrap().unwrap();
+            (title, reminders, m)
+        };
+        let remind =
+            json!({ "ids": [id], "action": "remind", "until": "2099-01-05T09:00:00+00:00" });
+        let (title, reminders, m) = approve(remind);
+        assert!(title.starts_with("Remind you about 1 email on "), "{title}");
+        assert!(title.ends_with(", unless answered"), "{title}");
+        assert_eq!(reminders.len(), 1);
+        assert!(reminders[0].on_received && reminders[0].if_no_reply);
+        assert_eq!(m.state, MessageState::Inbox, "it stays where it is");
+
+        let (_, reminders, _) = approve(json!({ "ids": [id], "action": "clear_reminder" }));
+        assert!(reminders.is_empty());
+
+        let (title, _, m) = approve(json!({ "ids": [id], "action": "snooze", "until": "someday" }));
+        assert_eq!(title, "Snooze 1 email until someday");
+        assert_eq!((m.state, m.snoozed_until), (MessageState::Snoozed, None));
+    }
+
+    #[test]
     fn bad_changes_are_refused_before_any_card() {
         let (mut store, _, id) = mailbox();
         for input in [
@@ -1276,6 +1325,7 @@ mod tests {
             json!({ "ids": [id], "action": "explode" }),
             json!({ "ids": [999], "action": "done" }),
             json!({ "ids": [id], "action": "snooze", "until": "tomorrow" }),
+            json!({ "ids": [id], "action": "remind" }),
         ] {
             assert!(
                 matches!(

@@ -369,7 +369,7 @@ export interface AgentSendingEvent {
 
 /** `folder` files the message in that folder of its own account, setting `state` to `filed`. */
 export type MessagePatch = Partial<
-  Pick<Message, "state" | "unread" | "pinned" | "priority" | "snoozedUntil" | "folder" | "returnedAt">
+  Pick<Message, "state" | "unread" | "pinned" | "priority" | "snoozedUntil" | "folder" | "returnedAt" | "asideAt">
 >;
 
 export interface MessageContent {

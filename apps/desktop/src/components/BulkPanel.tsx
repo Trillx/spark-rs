@@ -46,6 +46,8 @@ export interface BulkActions {
   snooze: (preset: LaterPreset) => void;
   /** Asks for a day and time. */
   snoozeCustom: () => void;
+  /** Snoozes them with no time to come back. */
+  snoozeSomeday: () => void;
   unsnooze: () => void;
   /** Opens Remind me. */
   remind: () => void;
@@ -132,6 +134,7 @@ function Buttons({ selection: s, actions }: { selection: Selection; actions: Bul
             {laterPresets().map((p) => (
               <MenuItem key={p.key} label={p.label} detail={presetDetail(p)} onSelect={() => actions.snooze(p)} />
             ))}
+            <MenuItem label="Someday" onSelect={actions.snoozeSomeday} />
             <MenuItem label="Pick date & time…" onSelect={actions.snoozeCustom} />
           </Dropdown>
           <Action tip={hint("Remind Me", "remind")} Icon={AlarmClock} onClick={actions.remind} />

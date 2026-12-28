@@ -45,6 +45,14 @@ ALTER TABLE reminders ADD COLUMN on_received INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE messages ADD COLUMN aside_at INTEGER;
 ";
 
+/// Version 32: when a reminder came due, which with the app closed is after
+/// its time (it's at the top of the Inbox from then), and which mail is an
+/// automatic reply by its headers (`Incoming::auto_reply`).
+pub(crate) const SCHEMA_CAME_DUE: &str = "
+ALTER TABLE reminders ADD COLUMN due_at INTEGER;
+ALTER TABLE messages ADD COLUMN auto_reply INTEGER NOT NULL DEFAULT 0;
+";
+
 /// How long a reminder waits for its account to sync once its time has come
 /// (or since spark-rs first saw that it had, after being off or asleep), so
 /// a reply already on the server is seen first; then it comes due anyway.
@@ -108,6 +116,8 @@ pub struct RemovedReminder {
     message_row: Option<i64>,
     #[serde(default)]
     on_received: bool,
+    #[serde(default)]
+    due_at: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -130,7 +140,7 @@ const COLUMNS: &str = "id, account_id, subject, to_list, remind_at, if_no_reply,
      message_row, on_received";
 
 const REMOVED_COLUMNS: &str = "id, account_id, message_id, reply_to, subject, to_list, sent_at, \
-     remind_at, if_no_reply, state, message_row, on_received";
+     remind_at, if_no_reply, state, message_row, on_received, due_at";
 
 fn reminder_row(r: &Row) -> Result<Reminder> {
     Ok(Reminder {
@@ -160,6 +170,7 @@ fn removed_row(r: &Row) -> Result<RemovedReminder> {
         state: r.get(9)?,
         message_row: r.get(10)?,
         on_received: r.get(11)?,
+        due_at: r.get(12)?,
     })
 }
 
@@ -186,7 +197,7 @@ const AUTOMATIC_SUBJECTS: [&str; 16] = [
 
 /// Whether an email is a machine's word that the user's arrived, or didn't:
 /// a bounce or an out-of-office notice, which answers nothing.
-fn is_automatic(from: &str, subject: &str) -> bool {
+pub(crate) fn is_automatic(from: &str, subject: &str) -> bool {
     let mailbox = from.split('@').next().unwrap_or_default();
     let subject = subject.trim_start().to_lowercase();
     ["mailer-daemon", "postmaster"]
@@ -195,10 +206,22 @@ fn is_automatic(from: &str, subject: &str) -> bool {
         || AUTOMATIC_SUBJECTS.iter().any(|s| subject.starts_with(s))
 }
 
+/// How forwards begin their subjects, in the languages of the big clients.
+const FORWARD_SUBJECTS: [&str; 9] = [
+    "fwd:", "fw:", "wg:", "tr:", "rv:", "enc:", "doorst:", "vb:", "vl:",
+];
+
+/// Whether an email the user wrote passes another one on, going by its
+/// subject: that answers nobody.
+pub fn is_forward(subject: &str) -> bool {
+    let subject = subject.trim_start().to_lowercase();
+    FORWARD_SUBJECTS.iter().any(|s| subject.starts_with(s))
+}
+
 /// Whether someone wrote after `since` in answer to the email a reminder is
 /// about: in the conversation of stored email `row`, or replying to
 /// `message_id`. The user with `by_user`, else anyone but them (none of
-/// their accounts). Not drafts, nor `is_automatic` mail.
+/// their accounts). Not drafts, automatic replies, nor the user's forwards.
 fn answered(
     conn: &Connection,
     account_id: i64,
@@ -216,7 +239,7 @@ fn answered(
                           (SELECT conversation FROM messages WHERE id = ?2)
                       UNION SELECT message_id FROM message_keys
                       WHERE account_id = ?1 AND key >= '<' || ?3 || '>' AND key < '<' || ?3 || '?')
-           AND date > ?4
+           AND date > ?4 AND auto_reply = 0
            AND (from_address IN (SELECT email FROM accounts)) = ?5
            AND NOT EXISTS (SELECT 1 FROM draft_uploads d WHERE d.message_id = messages.id)
            AND NOT EXISTS (SELECT 1 FROM folder_members fm JOIN folders f ON f.id = fm.folder_id
@@ -224,7 +247,8 @@ fn answered(
     )?;
     let mut rows = stmt.query(params![account_id, row, message_id, since, by_user])?;
     while let Some(r) = rows.next()? {
-        if !is_automatic(&r.get::<_, String>(0)?, &r.get::<_, String>(1)?) {
+        let (from, subject): (String, String) = (r.get(0)?, r.get(1)?);
+        if !is_automatic(&from, &subject) && !(by_user && is_forward(&subject)) {
             return Ok(true);
         }
     }
@@ -279,9 +303,9 @@ fn remove_reminders_around(conn: &Connection, message: i64) -> Result<Vec<Remove
 fn restore_reminder_in(conn: &Connection, r: &RemovedReminder) -> Result<bool> {
     let added = conn.execute(
         "INSERT OR IGNORE INTO reminders (id, account_id, message_id, reply_to, subject,
-             to_list, sent_at, remind_at, if_no_reply, state, message_row, on_received)
+             to_list, sent_at, remind_at, if_no_reply, state, message_row, on_received, due_at)
          SELECT ?1, ?2, ?3, (SELECT id FROM messages WHERE id = ?4), ?5, ?6, ?7, ?8, ?9,
-                ?10, (SELECT id FROM messages WHERE id = ?11), ?12
+                ?10, (SELECT id FROM messages WHERE id = ?11), ?12, ?13
          WHERE EXISTS (SELECT 1 FROM accounts WHERE id = ?2)",
         params![
             r.id,
@@ -296,6 +320,7 @@ fn restore_reminder_in(conn: &Connection, r: &RemovedReminder) -> Result<bool> {
             r.state,
             r.message_row,
             r.on_received,
+            r.due_at,
         ],
     )?;
     Ok(added == 1)
@@ -467,7 +492,7 @@ impl Store {
     /// Puts a reminder that was due back as it was: undoes moving it.
     pub fn reopen_reminder(&self, id: i64, at: i64) -> Result<()> {
         self.conn.execute(
-            "UPDATE reminders SET remind_at = ?2, state = 'due' WHERE id = ?1",
+            "UPDATE reminders SET remind_at = ?2, due_at = ?2, state = 'due' WHERE id = ?1",
             params![id, at],
         )?;
         Ok(())
@@ -636,8 +661,9 @@ impl Store {
             } else if comes_due || row != r.row {
                 tx.execute(
                     "UPDATE reminders SET state = CASE WHEN ?3 THEN 'due' ELSE state END,
+                         due_at = CASE WHEN ?3 THEN ?4 ELSE due_at END,
                          message_row = ?2 WHERE id = ?1",
-                    params![r.id, row, comes_due],
+                    params![r.id, row, comes_due, now],
                 )?;
                 changed = true;
                 if comes_due {

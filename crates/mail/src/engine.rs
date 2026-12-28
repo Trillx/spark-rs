@@ -17,7 +17,7 @@ use lettre::message::Mailbox;
 use serde::{Deserialize, Serialize};
 use spark_store::{
     Account, AccountKind, Folder, FolderRole, Location, NewAccount, NewReminder, Pending, Place,
-    Query, Store, now_ms,
+    Query, SentCopy, Store, is_forward, now_ms,
 };
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 
@@ -40,6 +40,9 @@ use crate::{Error, OLDER_STEP, Result, Service, parse, search, smtp};
 pub const SETTLE_MS: i64 = 6_000;
 /// A send that failed on the network is retried after this long.
 const SEND_RETRY_MS: i64 = 60_000;
+/// How long a sent email waits to be put in Sent (`file_sent_copies`), for
+/// a server that can't be reached or won't take it.
+const SENT_COPY_KEPT_MS: i64 = 3 * 24 * 60 * 60 * 1000;
 /// A queued send that keeps failing on the network is told of once it has
 /// failed this many tries in a row, over this long: being offline a moment,
 /// or the network coming back after sleep, isn't.
@@ -1423,6 +1426,68 @@ impl Engine {
             .map(|f| f.id))
     }
 
+    /// Puts mail sent by `before` in the account's Sent folder, on servers
+    /// that haven't themselves by then. Returns the folder's stored id if
+    /// that added any, for it to sync. Mail that can't be put there for
+    /// `SENT_COPY_KEPT_MS` is given up on.
+    pub async fn file_sent_copies(&self, account_id: i64, before: i64) -> Result<Option<i64>> {
+        let copies = self.store().sent_copies(account_id, before)?;
+        if copies.is_empty() {
+            return Ok(None);
+        }
+        let account = self.account(account_id)?;
+        let sent = self.sent_folder(account_id)?;
+        let filed = match (config(&account)?, sent) {
+            (AccountConfig::Imap { username, imap, .. }, Some(sent)) => {
+                self.file_copies(&imap, &username, account_id, &sent, &copies)
+                    .await
+            }
+            _ => Ok(false),
+        };
+        for copy in copies {
+            if copy.sent_at < now_ms() - SENT_COPY_KEPT_MS {
+                self.store().drop_sent_copy(copy.id)?;
+            }
+        }
+        if filed? {
+            self.sent_folder_id(account_id)
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Adds those of `copies` that `mailbox` doesn't have, going by their
+    /// Message-IDs; whether there were any.
+    async fn file_copies(
+        &self,
+        server: &Server,
+        username: &str,
+        account_id: i64,
+        mailbox: &str,
+        copies: &[SentCopy],
+    ) -> Result<bool> {
+        let mut session = imap::login(server, username, &self.password(account_id)?).await?;
+        let filed = async {
+            let mut added = false;
+            session.examine(mailbox).await?;
+            for copy in copies {
+                let query = format!("HEADER Message-ID {}", imap::quoted(&copy.message_id));
+                if session.uid_search(query).await?.is_empty() {
+                    let sent = imap::date_time(copy.sent_at);
+                    session
+                        .append(mailbox, Some("(\\Seen)"), Some(&sent), &copy.raw)
+                        .await?;
+                    added = true;
+                }
+                self.store().drop_sent_copy(copy.id)?;
+            }
+            Ok(added)
+        }
+        .await;
+        let _ = session.logout().await;
+        filed
+    }
+
     /// Whether an email with this Message-ID (bare or in brackets) is stored
     /// in the account.
     pub fn has_message_id(&self, account_id: i64, message_id: &str) -> Result<bool> {
@@ -2107,8 +2172,12 @@ impl Engine {
                     })?;
                 }
                 // Delivery is complete even if this fails: the sent copy,
-                // once synced, ends them too.
-                if let Some(original) = reply_to {
+                // once synced, ends them too. Passing an email on isn't an
+                // answer to it.
+                let forward = parsed
+                    .as_ref()
+                    .is_ok_and(|d| d.quote.is_some() || is_forward(&d.subject));
+                if let Some(original) = reply_to.filter(|_| !forward) {
                     let _ = self.store().end_answered_reminders(original);
                 }
                 // Delivery is complete even if learning its recipients fails.
@@ -2363,7 +2432,19 @@ impl Engine {
                 let message =
                     draft::build_message(from, draft, original.as_ref().map(|(o, _)| o), &files)?;
                 let message_id = message.headers().get_raw("Message-ID").map(str::to_owned);
+                // Gmail puts sent mail in Sent itself.
+                let copy = message_id
+                    .as_deref()
+                    .filter(|_| account.kind != AccountKind::Gmail)
+                    .map(|id| Ok::<_, Error>((id, draft::sent_copy(&message, draft)?)))
+                    .transpose()?;
                 smtp::send(&server, &username, &self.password(account_id)?, message).await?;
+                // It has gone: failing now would send it twice.
+                if let Some((id, raw)) = copy
+                    && let Err(e) = self.store().keep_sent_copy(account_id, id, &raw, now_ms())
+                {
+                    eprintln!("spark-rs: keeping a sent email for Sent: {e}");
+                }
                 message_id
             }
             AccountConfig::Microsoft {

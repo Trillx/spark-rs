@@ -237,7 +237,9 @@ Microsoft 365, mail from before the first 30 days doesn't pick up changes
 made in other apps, such as being read or moved). Done,
 Delete, read and pinned go back to the server after the 6-second undo
 window; Done archives (All Mail on Gmail). Snooze, Set Aside, reminders,
-Priority and new-sender screening stay on this computer.
+Priority and new-sender screening stay on this computer. On other IMAP
+servers, spark-rs saves a copy of what you send to the Sent folder if the
+server doesn't.
 
 On IMAP servers, moving mail requires MOVE or UIDPLUS, and removing old
 server drafts requires UIDPLUS. The app reports an error when safe removal
@@ -497,9 +499,9 @@ nothing typed for a summary. A question takes up to 10 files. The chat keeps
 its own copy of files that aren't from an email.
 
 Ask it to tidy up and it proposes the change on a card: mark emails Done,
-snooze, pin, set aside or delete them, or accept or block senders. Ask it to
-add something to your calendar, such as a webinar from an email, and the card
-shows the event, when it is on your clock and which calendar it goes in; it
+snooze, pin, set aside or delete them, set or clear reminders, or accept or
+block senders. Ask it to add something to your calendar, such as a webinar
+from an email, and the card shows the event, when it is on your clock and which calendar it goes in; it
 gets your usual length and alert from Settings → Calendar, and invites no one.
 Events go in Microsoft 365 calendars only. Nothing changes until you click
 Approve. When it writes an email or a reply, it
@@ -582,7 +584,7 @@ account under Settings → Agents:
 - **Read**: list, search and read mail and attachments, and see the
   calendar, contacts and templates.
 - **Triage**: also write drafts, archive, pin, snooze, move or delete mail,
-  change a sender's category or Priority, and (with triage in every
+  set reminders, change a sender's category or Priority, and (with triage in every
   account) accept or block senders and domains. Changes reach the server
   after the usual undo window.
 - **Send**: also send drafts as you, schedule them, and make, change or
@@ -678,7 +680,8 @@ The binaries land in `target\release\`.
 For the GreenMail test without Docker, run the standalone jar with Java 17+
 (`java -Dgreenmail.setup.test.all -Dgreenmail.hostname=127.0.0.1
 -Dgreenmail.auth.disabled -jar greenmail-standalone-2.1.5.jar`, from Maven
-Central) and set `SPARK_TEST_GREENMAIL=127.0.0.1` before `cargo.cmd test`.
+Central) and set `SPARK_TEST_GREENMAIL=127.0.0.1` before `cargo.cmd test`. If
+its ports are taken, move them and set `SPARK_TEST_GREENMAIL_PORTS="imap,smtp"`.
 
 TLS uses rustls with the aws-lc-rs backend. Don't switch it to `ring`: ring's
 build forces plain `clang` on ARM64 Windows, which fails with cargo-xwin's

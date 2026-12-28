@@ -1048,7 +1048,8 @@ fn idle_timer_checks_only_look_at_pending_and_snoozed_mail() {
     let woken = store.message(40).unwrap().unwrap();
     assert_eq!(woken.state, MessageState::Inbox);
     assert!(woken.unread);
-    assert_eq!(woken.returned_at, Some(5_000));
+    // At the top from when it came back, though it was due before.
+    assert_eq!(woken.returned_at, Some(6_000));
     assert_eq!(
         store.message(50).unwrap().unwrap().state,
         MessageState::Snoozed
@@ -1423,6 +1424,9 @@ fn version_27_databases_keep_their_queue_and_give_no_outbox_id_twice() {
                  ALTER TABLE messages DROP COLUMN sign_in_code;
                  ALTER TABLE messages DROP COLUMN aside_at;
                  ALTER TABLE reminders DROP COLUMN on_received;
+                 ALTER TABLE reminders DROP COLUMN due_at;
+                 DROP TABLE sent_copies;
+                 ALTER TABLE messages DROP COLUMN auto_reply;
                  PRAGMA user_version = 27;",
             )
             .unwrap();
@@ -1448,7 +1452,7 @@ fn version_27_databases_keep_their_queue_and_give_no_outbox_id_twice() {
         .conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 31);
+    assert_eq!(version, 32);
     let queued: Vec<_> = store
         .outbox_sends()
         .unwrap()
@@ -4337,6 +4341,9 @@ fn version_21_databases_index_pending_and_snoozed_mail() {
              ALTER TABLE messages DROP COLUMN sign_in_code;
                  ALTER TABLE messages DROP COLUMN aside_at;
                  ALTER TABLE reminders DROP COLUMN on_received;
+                 ALTER TABLE reminders DROP COLUMN due_at;
+                 DROP TABLE sent_copies;
+                 ALTER TABLE messages DROP COLUMN auto_reply;
              PRAGMA user_version = 21;",
         )
         .unwrap();
@@ -4397,6 +4404,9 @@ fn version_25_databases_have_every_body() {
                  ALTER TABLE messages DROP COLUMN sign_in_code;
                  ALTER TABLE messages DROP COLUMN aside_at;
                  ALTER TABLE reminders DROP COLUMN on_received;
+                 ALTER TABLE reminders DROP COLUMN due_at;
+                 DROP TABLE sent_copies;
+                 ALTER TABLE messages DROP COLUMN auto_reply;
                  PRAGMA user_version = 25;",
             )
             .unwrap();
@@ -5262,6 +5272,97 @@ fn set_aside_mail_knows_since_when_and_goes_back_on_top() {
         .unwrap()
         .unwrap();
     assert_eq!((m.aside_at, m.returned_at), (None, Some(9_000)));
+    // Undoing that puts it back where it was in the list.
+    let undo = Patch {
+        aside_at: Some(7_000),
+        ..patch(MessageState::Aside, None)
+    };
+    let m = store.update(id, &undo, 10_000).unwrap().unwrap();
+    assert_eq!(m.aside_at, Some(7_000));
+}
+
+#[test]
+fn mail_snoozed_until_someday_waits_for_a_reply() {
+    let (mut store, account) = store_with_account();
+    let id = new_id(
+        store
+            .add_incoming(&incoming(account, 1, "a@x.com"), false)
+            .unwrap(),
+    );
+    let snooze = |snoozed_until| Patch {
+        state: Some(MessageState::Snoozed),
+        snoozed_until,
+        ..Default::default()
+    };
+    store.update(id, &snooze(Some(5_000)), 1_000).unwrap();
+    // Snoozed again without a time: it no longer comes back at the first.
+    let m = store.update(id, &snooze(None), 1_000).unwrap().unwrap();
+    assert_eq!((m.state, m.snoozed_until), (MessageState::Snoozed, None));
+    assert!(store.wake_snoozed(1 << 50).unwrap().is_empty());
+
+    let answer = |uid, from: &str, auto_reply| Incoming {
+        in_reply_to: Some("<1@example.com>".into()),
+        subject: "Re: Message 1".into(),
+        auto_reply,
+        ..incoming(account, uid, from)
+    };
+    store
+        .add_incoming(&answer(2, "a@x.com", true), false)
+        .unwrap();
+    let state = |store: &Store| store.message(id).unwrap().unwrap().state;
+    assert_eq!(state(&store), MessageState::Snoozed, "a vacation notice");
+    store
+        .add_incoming(&answer(3, "a@x.com", false), false)
+        .unwrap();
+    assert_eq!(state(&store), MessageState::Inbox);
+}
+
+#[test]
+fn a_reminder_that_comes_due_late_is_as_new_as_that() {
+    let (mut store, account) = store_with_account();
+    let id = new_id(
+        store
+            .add_incoming(&incoming(account, 1, "a@x.com"), false)
+            .unwrap(),
+    );
+    store.remind_about(id, 5_000, true, 2_000).unwrap();
+    // The computer was off until 90,000.
+    let synced = HashMap::from([(account, 90_000)]);
+    assert_eq!(store.wake_reminders(90_000, &synced).unwrap().due.len(), 1);
+    let at = |store: &Store| store.message(id).unwrap().unwrap().reminder.map(|r| r.at);
+    assert_eq!(at(&store), Some(90_000));
+    // Taking it off and undoing that keeps its place too.
+    let removed = store.clear_reminders(id).unwrap();
+    assert_eq!(at(&store), None);
+    store.undo_reminder_change(&removed).unwrap();
+    assert_eq!(at(&store), Some(90_000));
+}
+
+#[test]
+fn a_forward_answers_nobody() {
+    for (subject, answers) in [
+        ("Re: Message 1", true),
+        ("Fwd: Message 1", false),
+        ("WG: Message 1", false),
+    ] {
+        let (mut store, account) = store_with_account();
+        let id = new_id(
+            store
+                .add_incoming(&incoming(account, 1, "a@x.com"), false)
+                .unwrap(),
+        );
+        store.remind_about(id, 5_000, true, 1_500).unwrap();
+        let me = store.accounts().unwrap()[0].email.clone();
+        let sent = Incoming {
+            in_reply_to: Some("<1@example.com>".into()),
+            subject: subject.into(),
+            date: 2_000,
+            ..incoming(account, 2, &me)
+        };
+        store.add_incoming(&sent, false).unwrap();
+        store.wake_reminders(3_000, &HashMap::new()).unwrap();
+        assert_eq!(store.reminders().unwrap().is_empty(), answers, "{subject}");
+    }
 }
 
 #[test]

@@ -847,9 +847,10 @@ export function patched(message: Message, patch: MessagePatch): Message {
   const next = { ...message };
   if (patch.state !== undefined) {
     next.state = patch.state;
-    if (patch.state !== "snoozed") delete next.snoozedUntil;
+    // Snoozed without a time in the patch is until someday.
+    delete next.snoozedUntil;
     if (patch.state !== "aside") delete next.asideAt;
-    else if (message.state !== "aside") next.asideAt = Date.now();
+    else if (message.state !== "aside") next.asideAt = patch.asideAt ?? Date.now();
     // Out of its folder, e.g. to the Archive or back to the Inbox.
     if (patch.state !== "filed" && message.folder !== undefined) {
       next.folders = message.folders?.filter((id) => id !== message.folder);
@@ -1517,7 +1518,7 @@ function wakeSnoozed(now = Date.now()) {
     browserMailbox[browserMailbox.indexOf(m)] = {
       ...patched(m, { state: "inbox" }),
       unread: m.unread || newest,
-      returnedAt: m.snoozedUntil,
+      returnedAt: now,
     };
   }
 }

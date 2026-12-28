@@ -83,7 +83,7 @@ function MessageRow({
 }) {
   const done = m.state === "done";
   const deleted = m.state === "deleted";
-  const snoozed = m.state === "snoozed" && m.snoozedUntil !== undefined;
+  const snoozed = m.state === "snoozed";
   /** Back from Snooze since it arrived: it shows when it came back, as it sorts. */
   const returned = m.state === "inbox" && m.returnedAt !== undefined && m.returnedAt > m.timestamp;
   const reminder = useReminder(m);
@@ -148,10 +148,10 @@ function MessageRow({
           )}
           <span
             data-tip={
-              snoozed
-                ? `Snoozed until ${formatLater(m.snoozedUntil!)}`
-                : reminded
-                  ? `${reminder ? reminderText(reminder) : "Reminder"}. Done takes it out of the Inbox`
+              reminded
+                ? `${reminder ? reminderText(reminder) : "Reminder"}. Done takes it out of the Inbox`
+                : snoozed
+                  ? `Snoozed until ${m.snoozedUntil === undefined ? "someday" : formatLater(m.snoozedUntil)}`
                   : returned
                     ? "Back in the Inbox"
                     : aside !== undefined
@@ -170,7 +170,7 @@ function MessageRow({
             ) : snoozed ? (
               <>
                 <Clock size={12} />
-                {formatLaterShort(m.snoozedUntil!)}
+                {m.snoozedUntil === undefined ? "Someday" : formatLaterShort(m.snoozedUntil)}
               </>
             ) : returned ? (
               <>

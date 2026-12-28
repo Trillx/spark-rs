@@ -2063,11 +2063,11 @@ export default function App() {
   const remindedIn = (m: Message) => threadOf(m).filter((x) => x.reminder);
   /**
    * What leaves the Inbox when the user acts on `m`'s row. With a due reminder that's the conversation's emails in
-   * the Inbox or Set Aside, whichever `m` is: one the reminder brought back from Sent or a folder stays kept there.
+   * the Inbox, Set Aside or Snoozed, whichever `m` is: one the reminder brought back from Sent or a folder stays kept there.
    */
   const leaving = (m: Message) =>
     remindedIn(m).length
-      ? threadOf(m).filter((x) => (x.state === "inbox" && !x.screening) || x.state === "aside")
+      ? threadOf(m).filter((x) => (x.state === "inbox" && !x.screening) || x.state === "aside" || x.state === "snoozed")
       : together(m);
   /** `m` as stored, not a row's copy with the conversation's flags, so undo puts back its own. */
   const own = (m: Message) => messages.find((x) => x.id === m.id) ?? m;
@@ -2090,12 +2090,12 @@ export default function App() {
     const rows = leaving(m);
     return (rows.length ? rows : together(m)).filter((x) => x.state !== "aside");
   };
-  /** What Trash moves with `m`: the email a reminder brought back too, if nothing else is in the Inbox. */
-  const trashedWith = (m: Message) => {
+  /** What Trash and Someday move with `m`: the email a reminder brought back too, if nothing else is in the Inbox. */
+  const movedWith = (m: Message) => {
     const rows = leaving(m);
     return rows.length ? rows : together(m);
   };
-  /** Out of Set Aside: on top of the Inbox, rather than down at the email's date. */
+  /** Out of Set Aside or Snoozed: on top of the Inbox, rather than down at the email's date. */
   const backOnTop = (): MessagePatch => ({ state: "inbox", returnedAt: Date.now() });
 
   const actions = {
@@ -2110,7 +2110,7 @@ export default function App() {
     trash: (m: Message) => {
       if (isDraft(m, folders)) discardListed([m]);
       else if (m.state === "deleted") deleteForeverAsk(together(m));
-      else act(trashedWith(m), { state: "deleted" }, "Moved to Trash", ICONS.trash, remindedIn(m));
+      else act(movedWith(m), { state: "deleted" }, "Moved to Trash", ICONS.trash, remindedIn(m));
     },
     /** Just this email of its conversation, from its card's menu. */
     trashOne: (m: Message) => {
@@ -2159,6 +2159,7 @@ export default function App() {
         : act(asideWith(m), { state: "aside" }, "Set aside", ICONS.aside, remindedIn(m)),
     snooze: (m: Message, p: LaterPreset) => snoozeUntil([m], laterTime(p), p.label.toLowerCase()),
     snoozeCustom: (m: Message) => askSnoozeTime([m]),
+    snoozeSomeday: (m: Message) => snoozeSomeday([m]),
     remind: (m: Message) => remindMenu([m]),
     sendAgain,
     sendDraft: (m: Message) => void track(sendDraftNow(m)),
@@ -2172,7 +2173,7 @@ export default function App() {
       domainGrouped: grouped.domains.includes(decidableDomain(m.address) ?? ""),
     }),
     /** Spark's Discard Snooze: back in the Inbox now. */
-    unsnooze: (m: Message) => act(together(m), { state: "inbox" }, "Snooze discarded", ICONS.inbox),
+    unsnooze: (m: Message) => act(together(m), backOnTop(), "Snooze discarded", ICONS.inbox),
     mute,
     unsubscribe: unsubscribeFrom,
     // A conversation's own window has no list: the main window searches.
@@ -2359,7 +2360,7 @@ export default function App() {
       batch((rows) => {
         if (rows.every((m) => m.state === "deleted")) return deleteForeverAsk(rows.flatMap(together));
         const drafts = rows.filter((m) => isDraft(m, folders)).map((m) => m.id);
-        const mail = rows.filter((m) => !isDraft(m, folders) && m.state !== "deleted").flatMap(trashedWith);
+        const mail = rows.filter((m) => !isDraft(m, folders) && m.state !== "deleted").flatMap(movedWith);
         const due = new Map(rows.flatMap(remindedIn).map((m) => [m, null]));
         const undo = mail.length ? apply(mail, () => ({ state: "deleted" }), due) : undefined;
         const text = `${conversationCount(rows)} moved to Trash`;
@@ -2412,10 +2413,11 @@ export default function App() {
       ),
     snooze: (p) => batch((rows) => snoozeRows(rows, p)),
     snoozeCustom: () => askSnoozeTime(batchRows),
+    snoozeSomeday: () => batch(snoozeSomeday),
     remind: () => remindMenu(batchRows),
     unsnooze: () =>
       batch((rows) =>
-        act(rows.flatMap(together), { state: "inbox" }, `${conversationCount(rows)} back in the Inbox`, ICONS.inbox),
+        act(rows.flatMap(together), backOnTop(), `${conversationCount(rows)} back in the Inbox`, ICONS.inbox),
       ),
     spam: () => batch(spam),
     move: () => openMove(batchRows),
@@ -2442,6 +2444,15 @@ export default function App() {
     const undo = apply(mail.flatMap(leaving), () => ({ state: "snoozed", snoozedUntil: at }), ending);
     const what = rows.length === 1 ? "Snoozed" : `${conversationCount(rows)} snoozed`;
     showToast(`${what} until ${until}`, undo, ICONS.snooze);
+  }
+
+  /** Snoozes conversations with no time to come back: they wait in Snoozed, or for a reply. */
+  function snoozeSomeday(rows: Message[]) {
+    const ending = new Map(rows.flatMap(remindedIn).map((m) => [m, null] as const));
+    // Also one that's only here for a reminder: there's no time to move that to.
+    const undo = apply(rows.flatMap(movedWith), () => ({ state: "snoozed" }), ending);
+    const what = rows.length === 1 ? "Snoozed" : `${conversationCount(rows)} snoozed`;
+    showToast(`${what} until someday`, undo, ICONS.snooze);
   }
 
   /** Whether the user wrote last in `m`'s conversation: a reminder on it waits for someone else's answer, else theirs. */
@@ -4410,7 +4421,7 @@ export default function App() {
                 label: "Discard Snooze",
                 Icon: Inbox,
                 run: () =>
-                  batch((rows) => act(rows.flatMap(together), { state: "inbox" }, "Snooze discarded", ICONS.inbox), snoozeTargets),
+                  batch((rows) => act(rows.flatMap(together), backOnTop(), "Snooze discarded", ICONS.inbox), snoozeTargets),
               },
             ]
           : []),
@@ -4421,6 +4432,13 @@ export default function App() {
           detail: presetDetail(p),
           run: () => batch((rows) => snoozeRows(rows, p), snoozeTargets),
         })),
+        {
+          id: "someday",
+          label: "Someday",
+          keywords: "later whenever no date",
+          Icon: Clock,
+          run: () => batch(snoozeSomeday, snoozeTargets),
+        },
         {
           id: "custom",
           label: "Pick date & time…",
@@ -5186,6 +5204,7 @@ function previousValues(m: Message, patch: MessagePatch): MessagePatch {
     else delete previous.folder;
   }
   if (moves && m.state === "snoozed") previous.snoozedUntil = m.snoozedUntil;
+  if (moves && m.state === "aside") previous.asideAt = m.asideAt;
   return previous;
 }
 

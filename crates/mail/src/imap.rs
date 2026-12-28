@@ -2977,6 +2977,19 @@ fn internal_date(date: &str) -> Option<i64> {
     date.is_valid().then(|| date.to_timestamp() * 1000)
 }
 
+/// `ms` as APPEND takes when a message arrived.
+pub(crate) fn date_time(ms: i64) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let d = mail_parser::DateTime::from_timestamp(ms / 1000);
+    let month = MONTHS[usize::from(d.month.clamp(1, 12)) - 1];
+    format!(
+        "\"{:02}-{month}-{} {:02}:{:02}:{:02} +0000\"",
+        d.day, d.year, d.hour, d.minute, d.second
+    )
+}
+
 /// FETCH by sequence numbers, read as `run_fetch` reads it.
 async fn fetch(
     session: &mut Session,
@@ -3584,6 +3597,10 @@ mod tests {
             Some(1_791_280_800_000)
         );
         assert_eq!(internal_date("yesterday"), None);
+        assert_eq!(
+            date_time(1_792_825_200_000),
+            "\"24-Oct-2026 07:00:00 +0000\""
+        );
     }
 
     #[tokio::test]

@@ -27,6 +27,7 @@ mod gatekeeper;
 mod priority;
 mod reminders;
 mod search;
+mod sent_copies;
 mod signatures;
 mod templates;
 
@@ -45,7 +46,8 @@ pub use gatekeeper::{
     Change, Decision, GatekeeperMode, Screen, SenderStatus, domain_of, is_public_domain,
 };
 pub use priority::PriorityUndo;
-pub use reminders::{NewReminder, Reminder, ReminderChange, RemovedReminder, Woken};
+pub use sent_copies::SentCopy;
+pub use reminders::{is_forward, NewReminder, Reminder, ReminderChange, RemovedReminder, Woken};
 pub use rusqlite::Error;
 pub use search::{Query, Term};
 pub use signatures::{DefaultSignature, Signature};
@@ -199,6 +201,8 @@ pub struct Incoming {
     /// The one-time code it carries for signing in, as the user would type
     /// it (`spark_mail::sign_in_code`).
     pub sign_in_code: Option<String>,
+    /// It says it's an automatic reply, such as a vacation notice.
+    pub auto_reply: bool,
     /// How much of the message the fetch brought: only a whole one fills in
     /// the body of one stored without it.
     pub body: Body,
@@ -392,6 +396,9 @@ pub struct Patch {
     /// Puts it in the Inbox at this time rather than at its date
     /// (`Message::returned_at`).
     pub returned_at: Option<i64>,
+    /// With `state` Aside, since when: undo puts it back where it was in
+    /// the list (`Message::aside_at`). Else since now.
+    pub aside_at: Option<i64>,
 }
 
 /// A local change the server hasn't seen yet.
@@ -718,7 +725,7 @@ static WAKE_SNOOZED: LazyLock<String> = LazyLock::new(|| {
         "UPDATE messages SET
             state = CASE WHEN {blocked} THEN 'blocked' ELSE 'inbox' END,
             screening = CASE WHEN {blocked} THEN 0 ELSE screening END,
-            returned_at = CASE WHEN {blocked} THEN NULL ELSE snoozed_until END,
+            returned_at = CASE WHEN {blocked} THEN NULL ELSE ?1 END,
             snoozed_until = NULL,
             changed_at = CASE WHEN {blocked} THEN ?1 ELSE changed_at END
          WHERE state = 'snoozed' AND snoozed_until IS NOT NULL AND snoozed_until <= ?1
@@ -755,7 +762,7 @@ const MESSAGE_COLUMNS: &str = "id, account_id, category, state, snoozed_until, u
      CASE WHEN state = 'filed' THEN home_folder_id END, to_list, COALESCE(conversation, id), reply_to_list, \
      returned_at, EXISTS (SELECT 1 FROM muted WHERE muted.conversation = COALESCE(messages.conversation, messages.id)), \
      (SELECT id FROM reminders WHERE message_row = messages.id AND state = 'due' ORDER BY remind_at LIMIT 1), \
-     (SELECT remind_at FROM reminders WHERE message_row = messages.id AND state = 'due' ORDER BY remind_at LIMIT 1), \
+     (SELECT COALESCE(due_at, remind_at) FROM reminders WHERE message_row = messages.id AND state = 'due' ORDER BY remind_at LIMIT 1), \
      json_extract(invite, '$.kind'), \
      (SELECT label FROM auto_labels WHERE message_id = messages.id), \
      (SELECT draft_id FROM auto_drafts WHERE message_id = messages.id ORDER BY created_at DESC, draft_id DESC LIMIT 1), \
@@ -1001,6 +1008,13 @@ impl Store {
             let tx = conn.unchecked_transaction()?;
             tx.execute_batch(reminders::SCHEMA_ON_RECEIVED)?;
             tx.pragma_update(None, "user_version", 31)?;
+            tx.commit()?;
+        }
+        if version < 32 {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(reminders::SCHEMA_CAME_DUE)?;
+            tx.execute_batch(sent_copies::SCHEMA_SENT_COPIES)?;
+            tx.pragma_update(None, "user_version", 32)?;
             tx.commit()?;
         }
         conn.execute_batch(contacts::WATCH_CONTACTS)?;
@@ -1593,14 +1607,13 @@ impl Store {
         }
         if let Some(state) = state {
             m.state = state;
-            if state != MessageState::Snoozed {
-                m.snoozed_until = None;
-            }
+            // Snoozed without a time (`patch.snoozed_until`) is until someday.
+            m.snoozed_until = None;
         }
         if m.state != MessageState::Aside {
             m.aside_at = None;
         } else if before.state != MessageState::Aside {
-            m.aside_at = Some(now);
+            m.aside_at = patch.aside_at.or(Some(now));
         }
         // Filed without a folder (an older undo): back where it was kept,
         // else wherever the server has it.
@@ -2509,8 +2522,15 @@ fn add_incoming_in(conn: &Connection, m: &Incoming, screen_new_senders: bool) ->
 /// New mail arrived in the inbox as message `id`: if its conversation was
 /// snoozed or set aside, all of it comes back with it, instead of being left
 /// behind there or coming back again later. Not for mail waiting in the
-/// Gatekeeper, the user's own, or older mail a sync finds late.
+/// Gatekeeper, the user's own, automatic replies, or older mail a sync finds
+/// late.
 fn unpark_conversation(conn: &Connection, id: i64) -> Result<()> {
+    let (from, subject, auto_reply): (String, String, bool) = conn
+        .prepare_cached("SELECT from_address, subject, auto_reply FROM messages WHERE id = ?1")?
+        .query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    if auto_reply || reminders::is_automatic(&from, &subject) {
+        return Ok(());
+    }
     conn.prepare_cached(
         "UPDATE messages SET state = 'inbox', snoozed_until = NULL, aside_at = NULL
          FROM (SELECT id, account_id, conversation, date FROM messages
@@ -2880,12 +2900,12 @@ fn insert_message(
             from_name, from_address, to_list, cc_list, subject, snippet, date,
             text_body, html_body, attachments, category, state, unread, pinned, screening,
             remote_place, remote_unread, remote_pinned, bcc_list, invite, reply_to_list,
-            auto_category, body_missing, unsubscribe, sign_in_code)
+            auto_category, body_missing, unsubscribe, sign_in_code, auto_reply)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
                  ?16, ?17, ?18,
                  -- The sender's category if the user chose one, else what its headers say.
                  COALESCE((SELECT category FROM sender_categories WHERE address = ?10), ?19),
-                 ?20, ?21, ?22, ?23, ?24, ?21, ?22, ?25, ?26, ?27, ?19, ?28, ?29, ?30)",
+                 ?20, ?21, ?22, ?23, ?24, ?21, ?22, ?25, ?26, ?27, ?19, ?28, ?29, ?30, ?31)",
     )?
     .execute(params![
         m.account_id,
@@ -2918,6 +2938,7 @@ fn insert_message(
         m.body == Body::Missing,
         m.unsubscribe,
         m.sign_in_code,
+        m.auto_reply,
     ])?;
     let id = conn.last_insert_rowid();
     let threading = conversations::Threading {
