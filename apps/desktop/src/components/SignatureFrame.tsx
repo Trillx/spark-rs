@@ -1,16 +1,18 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { backdropColor, cssColor, darkColors, type Rgb } from "../lib/darkColors";
+import { EDITOR_SANDBOX, pastedPictures } from "../lib/editorFrame";
 import { fitImage, resetFonts, undoDarkMode } from "../lib/signatures";
 import { TERMINAL_FONT, TERMINAL_FONT_FACE, useTerminalPrefs } from "../lib/terminal";
 import { useDarkTheme, useTerminalTheme } from "../lib/theme";
 
 // A signature is HTML the user pasted from anywhere, so it's shown and
-// edited like an email: in a frame sandboxed without `allow-scripts`, under
-// its own CSP. `allow-same-origin` lets this side size the frame, read what's
-// typed and run the editing commands; with scripts off, the signature can't
-// use it. It takes the app's colors, like the body above it; in the dark
-// theme the colors it sets itself are adapted the way the reader adapts mail
-// (`adapt`). What's kept and sent has them as they are.
+// edited like an email: in a sandboxed frame (`EDITOR_SANDBOX` when it's
+// edited) under its own CSP, which allows no scripts. `allow-same-origin`
+// lets this side size the frame, read what's typed and run the editing
+// commands; with scripts off, the signature can't use it. It takes the app's
+// colors, like the body above it; in the dark theme the colors it sets itself
+// are adapted the way the reader adapts mail (`adapt`). What's kept and sent
+// has them as they are.
 
 const FRAME_CSS = `
 html, body { margin: 0; background: transparent; }
@@ -233,10 +235,18 @@ const SignatureFrame = forwardRef<
         emit();
       };
       const onPaste = (e: ClipboardEvent) => {
-        const image = [...(e.clipboardData?.files ?? [])].find((f) => f.type.startsWith("image/"));
-        if (!image) return;
+        const pasted = e.clipboardData && pastedPictures(e.clipboardData, d.defaultView!);
+        if (!pasted) return;
         e.preventDefault();
-        insertImage(image).catch((error: Error) => latest.current.onError?.(error.message));
+        pasted.files
+          .then(([image]) => {
+            if (image) return insertImage(image).then(() => {});
+            if (!pasted.html) return;
+            original(d);
+            d.execCommand("insertHTML", false, pasted.html);
+            emit();
+          })
+          .catch((error: Error) => latest.current.onError?.(error.message));
       };
       d.addEventListener("load", measure, true);
       d.addEventListener("error", measure, true);
@@ -283,7 +293,7 @@ const SignatureFrame = forwardRef<
     <iframe
       ref={frameRef}
       title={title}
-      sandbox="allow-same-origin"
+      sandbox={editable ? EDITOR_SANDBOX : "allow-same-origin"}
       referrerPolicy="no-referrer"
       srcDoc={srcDoc}
       className="block w-full border-0"

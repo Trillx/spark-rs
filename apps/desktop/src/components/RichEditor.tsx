@@ -29,6 +29,7 @@ import {
   type RefObject,
 } from "react";
 import { mentionAt } from "../lib/addresses";
+import { EDITOR_SANDBOX, pastedPictures } from "../lib/editorFrame";
 import {
   COLORS,
   DEFAULT_FONT_SIZE,
@@ -37,6 +38,7 @@ import {
   bodyText,
   escapeHtml,
   fitImage,
+  htmlText,
   linkUrl,
   loadRecentFonts,
   noteFont,
@@ -53,11 +55,12 @@ import { AiEditPanel, type AiEdit } from "./AiMenu";
 import AiMark from "./AiMark";
 
 // The body is HTML anyone may have pasted from anywhere, so like a
-// signature it's edited in a frame sandboxed without `allow-scripts`, under
-// its own CSP. `allow-same-origin` lets this side size it, read what's typed
-// and run the editing commands; with scripts off, the content can't use it.
-// It takes the app's colors, and unlike a signature's, its own colors aren't
-// adapted: what's typed has none, so the recipient reads it in theirs.
+// signature it's edited in a sandboxed frame (`EDITOR_SANDBOX`) under its own
+// CSP, which allows no scripts. `allow-same-origin` lets this side size it,
+// read what's typed and run the editing commands; with scripts off, the
+// content can't use it. It takes the app's colors, and unlike a signature's,
+// its own colors aren't adapted: what's typed has none, so the recipient
+// reads it in theirs.
 
 /** Shortcuts the editor keeps; other ones with Ctrl/Cmd, and Esc, go to the app. */
 const EDITING_KEYS = new Set(["a", "b", "c", "i", "u", "v", "x", "y", "z"]);
@@ -785,18 +788,20 @@ const RichEditor = forwardRef<
         plainPaste.current = false;
         const data = e.clipboardData;
         if (!data) return;
-        const images = [...data.files].filter((f) => f.type.startsWith("image/"));
-        if (images.length && !plain) {
+        const pasted = plain ? null : pastedPictures(data, view);
+        if (pasted) {
           e.preventDefault();
-          Promise.all(images.map(fileUrl))
-            .then((urls) => insertImages(urls))
+          pasted.files
+            .then((files) => Promise.all(files.map(fileUrl)))
+            .then((urls) => (urls.length ? insertImages(urls) : pasted.html ? run("insertHTML", pasted.html) : undefined))
             .catch((error: Error) => latest.current.onError?.(error.message));
           return;
         }
         // Paste and Match Style: the text alone, in the body's own style.
         if (plain) {
           e.preventDefault();
-          d.execCommand("insertText", false, data.getData("text/plain"));
+          // The web view on Linux leaves the text out when there's a picture of it too.
+          d.execCommand("insertText", false, data.getData("text/plain") || htmlText(data.getData("text/html")));
         }
       };
       // Below the text is still the body's; and a link would open in the frame.
@@ -925,7 +930,7 @@ const RichEditor = forwardRef<
       <iframe
         ref={frameRef}
         title="Message"
-        sandbox="allow-same-origin"
+        sandbox={EDITOR_SANDBOX}
         referrerPolicy="no-referrer"
         srcDoc={SRC_DOC}
         className="block w-full border-0"
