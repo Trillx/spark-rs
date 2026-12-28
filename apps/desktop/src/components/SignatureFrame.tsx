@@ -1,13 +1,15 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { backdropColor, cssColor, darkColors, type Rgb } from "../lib/darkColors";
-import { EDITOR_SANDBOX, pastedPictures } from "../lib/editorFrame";
+import { pastedPictures } from "../lib/editorFrame";
+import { FRAME_SANDBOX } from "../lib/frameSandbox";
 import { fitImage, resetFonts, undoDarkMode } from "../lib/signatures";
 import { TERMINAL_FONT, TERMINAL_FONT_FACE, useTerminalPrefs } from "../lib/terminal";
 import { useDarkTheme, useTerminalTheme } from "../lib/theme";
+import { undoOnKey } from "../lib/undoKeys";
 
 // A signature is HTML the user pasted from anywhere, so it's shown and
-// edited like an email: in a sandboxed frame (`EDITOR_SANDBOX` when it's
-// edited) under its own CSP, which allows no scripts. `allow-same-origin`
+// edited like an email: in a sandboxed frame (`FRAME_SANDBOX`) under its
+// own CSP, which allows no scripts. `allow-same-origin`
 // lets this side size the frame, read what's typed and run the editing
 // commands; with scripts off, the signature can't use it. It takes the app's
 // colors, like the body above it; in the dark theme the colors it sets itself
@@ -206,6 +208,7 @@ const SignatureFrame = forwardRef<
       measure();
       const host = frameEl!;
       const onKey = (e: KeyboardEvent) => {
+        if (undoOnKey(e)) return;
         const mod = e.ctrlKey || e.metaKey;
         if (e.key !== "Escape" && !(mod && !EDITING_KEYS.has(e.key.toLowerCase()))) return;
         const forwarded = new KeyboardEvent("keydown", {
@@ -293,7 +296,7 @@ const SignatureFrame = forwardRef<
     <iframe
       ref={frameRef}
       title={title}
-      sandbox={editable ? EDITOR_SANDBOX : "allow-same-origin"}
+      sandbox={FRAME_SANDBOX}
       referrerPolicy="no-referrer"
       srcDoc={srcDoc}
       className="block w-full border-0"

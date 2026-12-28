@@ -1,6 +1,7 @@
 import { Ellipsis, ImageOff } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { cardColor, cssColor, darkColors, type Rgb } from "../lib/darkColors";
+import { disarm, FRAME_SANDBOX } from "../lib/frameSandbox";
 import { findLinks, MAYBE_LINK } from "../lib/linkify";
 import { openLink } from "../lib/links";
 import { cssIsRemote, isRemoteUrl, srcsetIsRemote } from "../lib/remoteImages";
@@ -11,9 +12,9 @@ import { forwardWheelZoom } from "../lib/wheelZoom";
 import type { InlineImages } from "../types";
 import { ImageViewer, type ViewedImage } from "./ImageViewer";
 
-// Email HTML is untrusted. It renders in an iframe sandboxed without
-// `allow-scripts` (so nothing in it runs, submits or opens windows) under its
-// own CSP that blocks every fetch except inline images, and remote ones when
+// Email HTML is untrusted. It renders in a sandboxed iframe (`FRAME_SANDBOX`, so
+// nothing in it submits or opens windows) under its own CSP, which allows no
+// scripts and blocks every fetch except inline images, and remote ones when
 // they're allowed (`remoteImages.ts`); tracking pixels are gone by then.
 // `allow-same-origin` only lets this side size the frame and catch link
 // clicks; with scripts off, the email itself can't use it.
@@ -325,7 +326,7 @@ export function HtmlBody({
           key={remoteImages ? "remote" : "blocked"}
           ref={frameRef}
           title="Email content"
-          sandbox="allow-same-origin"
+          sandbox={FRAME_SANDBOX}
           referrerPolicy="no-referrer"
           srcDoc={frame.srcDoc}
           className="block w-full border-0"
@@ -395,6 +396,7 @@ function frameDocument(
   for (const el of doc.querySelectorAll("script, meta[http-equiv], base, link, iframe, frame, frameset, object, embed")) {
     el.remove();
   }
+  disarm(doc);
   if (inlineImages) {
     for (const img of doc.querySelectorAll("img[src]")) {
       const src = img.getAttribute("src")!;
@@ -650,7 +652,7 @@ function viewable(img: HTMLImageElement) {
  * Sizes the frame to its document and routes its clicks and keys to the app,
  * and a double-clicked picture to `openImage` with the others it shows.
  * Returns [measure, unwire]. Listeners added from here run even though the
- * frame can't run scripts of its own.
+ * email can't run scripts of its own (`FRAME_SANDBOX`).
  */
 function wireFrame(
   doc: Document,
@@ -672,10 +674,12 @@ function wireFrame(
 
   const onClick = (e: MouseEvent) => {
     if (e.button > 1) return;
-    const link = (e.target as Element | null)?.closest?.("a[href]");
-    if (!link) return;
+    // In a picture's map (<area>) or a drawing (`xlink:href`) too.
+    const link = (e.target as Element | null)?.closest?.("a, area");
+    const href = link?.getAttribute("href") ?? link?.getAttributeNS("http://www.w3.org/1999/xlink", "href");
+    if (href == null) return;
     e.preventDefault();
-    openLink(link.getAttribute("href"));
+    openLink(href);
   };
   // Keys typed while the email has focus still drive the app (E for Done, Esc, …).
   const onKey = (e: KeyboardEvent) => {

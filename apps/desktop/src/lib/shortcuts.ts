@@ -151,6 +151,16 @@ export function isModShortcut(e: KeyboardEvent) {
   return IS_MAC ? e.metaKey : e.ctrlKey;
 }
 
+/** What Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y ask for; null for other keys. */
+export function undoCommand(
+  e: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">,
+): "undo" | "redo" | null {
+  if (!e.ctrlKey || e.metaKey || e.altKey) return null;
+  const key = e.key.toLowerCase();
+  if (key === "z") return e.shiftKey ? "redo" : "undo";
+  return key === "y" && !e.shiftKey ? "redo" : null;
+}
+
 const KEY_NAMES: Record<string, string> = {
   ArrowDown: "↓",
   ArrowUp: "↑",

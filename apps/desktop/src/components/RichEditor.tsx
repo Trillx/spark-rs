@@ -29,7 +29,8 @@ import {
   type RefObject,
 } from "react";
 import { mentionAt } from "../lib/addresses";
-import { EDITOR_SANDBOX, pastedPictures } from "../lib/editorFrame";
+import { pastedPictures } from "../lib/editorFrame";
+import { FRAME_SANDBOX } from "../lib/frameSandbox";
 import {
   COLORS,
   DEFAULT_FONT_SIZE,
@@ -50,12 +51,13 @@ import { undoDarkMode } from "../lib/signatures";
 import { TERMINAL_FONT, TERMINAL_FONT_FACE, contrast, useTerminalPrefs } from "../lib/terminal";
 import { useDarkTheme, useTerminalTheme } from "../lib/theme";
 import { tipAttrs, type Tip } from "../lib/tooltip";
+import { undoOnKey } from "../lib/undoKeys";
 import { forwardWheelZoom } from "../lib/wheelZoom";
 import { AiEditPanel, type AiEdit } from "./AiMenu";
 import AiMark from "./AiMark";
 
 // The body is HTML anyone may have pasted from anywhere, so like a
-// signature it's edited in a sandboxed frame (`EDITOR_SANDBOX`) under its own
+// signature it's edited in a sandboxed frame (`FRAME_SANDBOX`) under its own
 // CSP, which allows no scripts. `allow-same-origin` lets this side size it,
 // read what's typed and run the editing commands; with scripts off, the
 // content can't use it. It takes the app's colors, and unlike a signature's,
@@ -750,6 +752,7 @@ const RichEditor = forwardRef<
           setTimeout(() => (plainPaste.current = false));
           return;
         }
+        if (undoOnKey(e)) return;
         // Undo and redo stay; the composer's own shortcuts (Send, Cc, Bcc, Attach…) go to it.
         const kept = e.shiftKey ? key === "z" : EDITING_KEYS.has(key);
         if (e.key !== "Escape" && !(mod && !kept)) return;
@@ -930,7 +933,7 @@ const RichEditor = forwardRef<
       <iframe
         ref={frameRef}
         title="Message"
-        sandbox={EDITOR_SANDBOX}
+        sandbox={FRAME_SANDBOX}
         referrerPolicy="no-referrer"
         srcDoc={SRC_DOC}
         className="block w-full border-0"

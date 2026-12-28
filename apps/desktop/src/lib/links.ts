@@ -35,6 +35,11 @@ export function linkVerdict(href: string | null | undefined): { verdict: LinkVer
   return { verdict, url: url.href, scheme };
 }
 
+/** Whether it's a `javascript:` address, which can have spaces and control characters in it. */
+export function isScriptUrl(value: string) {
+  return /^javascript:/i.test(value.replace(/[\x00-\x20]+/g, ""));
+}
+
 /** Where links go: `mailto:` to a new email here, others out of the app, an odd scheme past a question. */
 export interface LinkHandlers {
   mailto: (url: string) => void;

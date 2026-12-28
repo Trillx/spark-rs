@@ -2,14 +2,6 @@ import { copiedPictures } from "./clipboard";
 import { escapeHtml } from "./richText";
 import { IS_LINUX } from "./shortcuts";
 
-/**
- * The sandbox of a frame the user writes in (an email's body, a signature). Nothing in its HTML
- * runs: the frame's CSP allows no scripts, and on Windows the sandbox doesn't either. WebKitGTK,
- * the web view on Linux, holds back this side's listeners too in a frame without `allow-scripts`,
- * and with them everything that's typed, so there it's the CSP that keeps scripts out.
- */
-export const EDITOR_SANDBOX = IS_LINUX ? "allow-same-origin allow-scripts" : "allow-same-origin";
-
 /** A paste that's pictures, for the editor to put in itself. */
 export interface PastedPictures {
   files: Promise<File[]>;
