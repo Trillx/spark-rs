@@ -4843,11 +4843,12 @@ fn graph_mail_keyed_anew_is_stored_once() {
         "busy has a change to push"
     );
 
-    // A rule sorted the search's copy.
+    // A rule sorted the search's copy, and AI was asked about its labels.
     store
         .conn
         .execute_batch(&format!(
             "INSERT INTO rules_checked (message_id, checked_at) VALUES ({twin}, 10);
+             INSERT INTO label_checked (message_id, checked_at) VALUES ({twin}, 10);
              INSERT INTO rule_runs (rule_name, message_id, at, did, undo)
              VALUES ('Bills', {twin}, 10, '[]', '{{}}');"
         ))
@@ -4871,7 +4872,7 @@ fn graph_mail_keyed_anew_is_stored_once() {
         )
         .unwrap();
     assert_eq!(reply_to, Some(synced));
-    for table in ["rules_checked", "rule_runs"] {
+    for table in ["rules_checked", "label_checked", "rule_runs"] {
         let on: i64 = store
             .conn
             .query_row(&format!("SELECT message_id FROM {table}"), [], |r| r.get(0))

@@ -1250,10 +1250,11 @@ impl Store {
                     params![twin, id],
                 )?;
                 // The other's own labels, changes queued for them, and whether
-                // rules looked at it, stand.
+                // rules and AI looked at it, stand.
                 for table in [
                     "message_labels",
                     "label_pushes",
+                    "label_checked",
                     "rules_checked",
                     "rule_runs",
                 ] {

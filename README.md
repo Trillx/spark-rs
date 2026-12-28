@@ -67,6 +67,9 @@ Created in [T3 Code](https://t3.codes).
   inbox when you ask. Turn on Auto-Labels and Auto-Drafts and new mail is
   sorted under To respond, FYI and the like, with replies waiting in Drafts
   for the mail that needs one.
+- **Rules and labels of your own.** Sort new mail into folders in every kind of
+  account, with rules you build, describe in your own words, or make from an
+  email, and undo what they did. Labels go to Gmail and Outlook too.
 - **Calendar.** Microsoft 365 calendars by day, week or month, invitations you
   answer from the email, event alerts with Snooze, and a pop-up before
   meetings, with Join for Teams, Zoom and Meet calls.
@@ -457,6 +460,13 @@ labels on it, mark it Priority, pin it, mark it as read, or mute its
 conversation. It can't delete, forward or answer mail, so whatever a rule
 does can be undone.
 
+Make one from scratch, from an example, or from an email you have: right-click
+it and choose **Create Rule from This Email…**. Or say what you want in your
+own words, like "Move invoices from acme.com to Finance and mark them as
+Priority", and AI fills in the rule for you to check before you save it. It's
+sent what you typed and the names of your accounts, folders and labels, and
+nothing of your email.
+
 - **When they run.** As mail arrives, while spark-rs is open or in the
   notification area. What came while it was closed is sorted when it starts.
   A new rule, or one you turn back on, sorts mail that arrives from then on;
@@ -470,7 +480,7 @@ does can be undone.
   for a label runs when the label goes on, whether AI, you or another rule put
   it there. It won't move mail that you or another rule moved meanwhile. AI
   only looks at mail in the Inbox, so an email a rule moved out of it gets no
-  Auto-Label and no Auto-Draft.
+  Auto-Label, none of your labels from AI, and no Auto-Draft.
 - **New senders.** Mail from a sender waiting in the Gatekeeper is sorted once
   you accept them.
 - **Notifications.** Mail a rule moves out of the Inbox doesn't notify, unless
@@ -597,6 +607,11 @@ and PDFs the assistant opened in them; the 50 most recent are kept.
 You can make labels of your own, each with a name and a color, and put as many
 on an email as you like, beside its Auto-Label. A label never moves an email.
 When you take one off, nothing puts it back but you.
+
+You put them on by hand, a rule can, and so can AI: describe what mail a label
+is for, turn on **Let AI add it to new mail**, and AI puts it on new Inbox mail
+that fits. That works with Auto-Labels on or off, on the same AI model. Mail
+that came before you turned it on stays as it is.
 
 Where your labels go depends on the account:
 
