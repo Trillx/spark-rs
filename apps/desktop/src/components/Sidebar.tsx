@@ -3,6 +3,7 @@ import {
   ChevronRight,
   CircleAlert,
   Ellipsis,
+  FolderPlus,
   House,
   Inbox,
   Menu,
@@ -22,11 +23,14 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { DEMO_FOLDERS } from "../api";
 import type { AccountId, AccountView, FolderView, Message } from "../types";
 import { useAccounts } from "../lib/accounts";
 import { dropAttrs, trackDrag, useMessageDrag, useMessageDrop, type DropTarget } from "../lib/drag";
 import type { AccountFilter, SidebarCounts } from "../lib/layout";
 import { SIDEBAR_DEFAULT, SIDEBAR_MAX, SIDEBAR_MIN, clamp, startHorizontalDrag } from "../lib/panes";
+import { canHaveIcon, listIcon } from "../lib/listIcons";
+import { usePopupAt, type PopupPoint } from "../lib/popupAt";
 import { hint, shortcutLabel } from "../lib/shortcuts";
 import {
   FOLDER_COLORS,
@@ -36,17 +40,20 @@ import {
   addToSidebar,
   autoLabelOf,
   dropPatch,
+  editSmartFolder,
   folderIdOf,
   folderKey,
   hasAccountRows,
   inSidebar,
   isSystemList,
+  isUserFolder,
   listInfo,
   moveInSidebar,
   pinToTop,
   removeFromSidebar,
   removeFromTop,
   setColor,
+  setIcon,
   smartIdOf,
   subfolders,
   toggleBadge,
@@ -60,8 +67,11 @@ import { tipAttrs, tipLabel, type Tip } from "../lib/tooltip";
 import AccountMark from "./AccountMark";
 import AccountTile from "./AccountTile";
 import CalendarIcon from "./CalendarIcon";
-import { ConfirmDialog, PromptDialog } from "./Dialog";
+import { ChoiceDialog, ConfirmDialog, PromptDialog } from "./Dialog";
 import FolderPicker from "./FolderPicker";
+import IconPicker from "./IconPicker";
+import ListIcon from "./ListIcon";
+import NewFolderDialog from "./NewFolderDialog";
 import OverlayScroll from "./OverlayScroll";
 
 export type SidebarMode = "rail" | "overlay" | "locked";
@@ -111,7 +121,7 @@ interface Props {
   syncing: boolean;
   updateAvailable: boolean;
   pickerOpen: boolean;
-  /** Only the demo accounts: their folders can't be changed. */
+  /** Only the demo accounts: their folders can't be changed, and trying says so. */
   demo: boolean;
   /** The calendar shows in place of the lists: no list is current. */
   calendarOpen: boolean;
@@ -122,9 +132,12 @@ interface Props {
 
 /** Where a row is; `other` is a subfolder under its parent, or the open list on the rail when it's in no section. */
 type Section = SidebarSection | "recents" | "other";
-type RowMenuState = { key: ListKey; section: Section; x: number; y: number };
+/** What was right-clicked: a list, or the Folders heading when there's no `list`. */
+type MenuState = PopupPoint & { list?: { key: ListKey; section: Section } };
 type DialogState =
-  | { kind: "create"; account: AccountId; parent?: number }
+  /** `account`: the one to start with. */
+  | { kind: "create"; account?: AccountId; parent?: number }
+  | { kind: "query"; key: ListKey; name: string; query: string }
   | { kind: "rename"; key: ListKey; name: string }
   | { kind: "delete"; key: ListKey; name: string };
 
@@ -135,15 +148,24 @@ type DialogState =
  */
 export default function Sidebar(props: Props) {
   const { mode, width, pickerOpen, actions } = props;
-  const [menu, setMenu] = useState<RowMenuState | null>(null);
+  const [menu, setMenu] = useState<MenuState | null>(null);
+  const [picking, setPicking] = useState<(PopupPoint & { key: ListKey }) | null>(null);
   const [dialog, setDialog] = useState<DialogState | null>(null);
-  const openMenu = (key: ListKey, section: Section, e: MouseEvent) => {
+  const pointOf = (e: MouseEvent): PopupPoint => {
     e.preventDefault();
-    setMenu({ key, section, x: e.clientX, y: e.clientY });
+    return { x: e.clientX, y: e.clientY, opener: e.currentTarget as HTMLElement };
   };
+  const openMenu = (key: ListKey, section: Section, e: MouseEvent) => setMenu({ ...pointOf(e), list: { key, section } });
+  const newFolder = (account?: AccountId, parent?: number) => setDialog({ kind: "create", account, parent });
   // While the calendar or the Home Screen shows, no list is current.
   const elsewhere = props.calendarOpen || props.home?.open;
-  const view = { ...props, current: elsewhere ? NO_LIST : props.current, onMenu: openMenu };
+  const view = {
+    ...props,
+    current: elsewhere ? NO_LIST : props.current,
+    onMenu: openMenu,
+    onFoldersMenu: (e: MouseEvent) => setMenu(pointOf(e)),
+    onNewFolder: () => newFolder(),
+  };
   useMessageDrop((m, target) => actions.drop(m, target.key, target.account));
 
   return (
@@ -162,22 +184,48 @@ export default function Sidebar(props: Props) {
           left={width}
           layout={props.layout}
           folders={props.folders}
-          demo={props.demo}
           onPick={actions.pick}
           onRemove={(key) => actions.layout((l) => removeFromSidebar(l, key))}
           onNewSmartFolder={actions.newSmartFolder}
-          onNewFolder={(account, parent) => setDialog({ kind: "create", account, parent })}
+          onNewFolder={newFolder}
+          onMenu={(key, e) => openMenu(key, sectionOf(props.layout, key), e)}
           onHideTip={() => actions.layout((l) => ({ ...l, tipHidden: true }))}
           onClose={actions.close}
         />
       )}
-      {menu && <RowMenu {...props} menu={menu} onDialog={setDialog} onClose={() => setMenu(null)} />}
+      {menu?.list && (
+        <RowMenu
+          {...props}
+          listKey={menu.list.key}
+          section={menu.list.section}
+          at={menu}
+          onDialog={setDialog}
+          onIcon={(key) => setPicking({ ...menu, key })}
+          onClose={() => setMenu(null)}
+        />
+      )}
+      {menu && !menu.list && (
+        <MenuShell at={menu} label="Folders options" onClose={() => setMenu(null)}>
+          <ShellItem label="New Folder…" onSelect={() => newFolder()} />
+          <ShellItem label="New Smart Folder" onSelect={actions.newSmartFolder} />
+        </MenuShell>
+      )}
+      {picking && <ListIconPicker {...props} at={picking} listKey={picking.key} onClose={() => setPicking(null)} />}
       {dialog && <SidebarDialog {...props} dialog={dialog} onClose={() => setDialog(null)} />}
     </>
   );
 }
 
-type ViewProps = Props & { onMenu: (key: ListKey, section: Section, e: MouseEvent) => void };
+type ViewProps = Props & {
+  onMenu: (key: ListKey, section: Section, e: MouseEvent) => void;
+  /** Right-click on the Folders heading. */
+  onFoldersMenu: (e: MouseEvent) => void;
+  onNewFolder: () => void;
+};
+
+/** The section of the sidebar a list is in; "other" when it's in none. */
+const sectionOf = (layout: SidebarLayout, key: ListKey): Section =>
+  (["favorites", "folders", "labels", "recents"] as const).find((s) => layout[s].includes(key)) ?? "other";
 
 /** `current` while the calendar or Home Screen is open: a smart folder that can't exist, so nothing matches it. */
 const NO_LIST: ListKey = "smart:";
@@ -201,10 +249,15 @@ const DROP_OVER = "bg-primary/30 text-white ring-1 ring-inset ring-primary";
 function railKeys(layout: SidebarLayout, current: ListKey): [ListKey, Section][] {
   const keys: [ListKey, Section][] = layout.favorites.map((k) => [k, "favorites"]);
   if (current !== "inbox" && current !== NO_LIST && !layout.favorites.includes(current)) {
-    const section = (["folders", "labels", "recents"] as const).find((s) => layout[s].includes(current));
-    keys.push([current, section ?? "other"]);
+    keys.push([current, sectionOf(layout, current)]);
   }
   return keys;
+}
+
+/** A list's name, and under it what the name leaves out: "Projects / Q4 · Work", or just "Work" for a top folder. */
+function railTip({ label, detail }: ListInfo): Tip {
+  const more = detail === label ? undefined : detail?.startsWith(`${label} · `) ? detail.slice(label.length + 3) : detail;
+  return more ? { label, detail: more } : label;
 }
 
 function Rail(props: ViewProps) {
@@ -233,13 +286,13 @@ function Rail(props: ViewProps) {
           return (
             <RailButton
               key={key}
-              title={i.detail ? { label: i.label, detail: i.detail } : i.label}
+              title={railTip(i)}
               active={current === key}
               drop={drop(key)}
               onClick={() => actions.select(key)}
               onContextMenu={(e) => onMenu(key, section, e)}
             >
-              <ListIcon info={i} color={layout.colors[key] ?? i.color} abbreviate />
+              <ListIcon look={listIcon(key, layout, i)} name={i.folder || i.smart ? i.label : undefined} />
               {current === key && narrowed && <NarrowedMark account={narrowed} />}
             </RailButton>
           );
@@ -631,21 +684,10 @@ function RailButton({
   );
 }
 
-/** A list's icon; on the rail, server folders show the first three letters of their name instead. */
-function ListIcon({ info, color, abbreviate = false }: { info: ListInfo; color?: string; abbreviate?: boolean }) {
-  if (abbreviate && info.folder) {
-    return (
-      <span className="text-[11px] font-semibold leading-none" style={color ? { color } : undefined}>
-        {[...info.label].slice(0, 3).join("")}
-      </span>
-    );
-  }
-  return <info.Icon size={18} style={color ? { color } : undefined} />;
-}
-
 function useListInfo(folders: FolderView[], layout: SidebarLayout) {
   const accounts = useAccounts();
-  const label = (id: AccountId) => accounts.find((a) => a.id === id)?.label ?? "";
+  // With one account, naming it says nothing.
+  const label = (id: AccountId) => (accounts.length > 1 && accounts.find((a) => a.id === id)?.label) || "";
   return (key: ListKey) => listInfo(key, folders, layout.smartFolders, label);
 }
 
@@ -726,7 +768,7 @@ function Expanded(props: ViewProps) {
       <Fragment key={key}>
         <SidebarRow
           level={level}
-          icon={<ListIcon info={i} color={layout.colors[key]} />}
+          icon={<ListIcon look={listIcon(key, layout, i)} />}
           label={i.label}
           title={i.detail}
           count={hidden(key) ? 0 : (counts.lists[key] ?? 0)}
@@ -756,7 +798,7 @@ function Expanded(props: ViewProps) {
       <div key={key} data-item={index} className={`relative ${moving?.key === key ? "opacity-50" : ""}`}>
         {line(section, index, "top")}
         <SidebarRow
-          icon={<ListIcon info={i} color={layout.colors[key] ?? i.color} />}
+          icon={<ListIcon look={listIcon(key, layout, i)} />}
           label={i.label}
           title={i.detail}
           count={hidden(key) ? 0 : (counts.lists[key] ?? 0)}
@@ -834,7 +876,7 @@ function Expanded(props: ViewProps) {
 
         {sectionRows("favorites", "mt-2")}
 
-        <SectionLabel>Folders</SectionLabel>
+        <SectionLabel onContextMenu={props.onFoldersMenu}>Folders</SectionLabel>
         {sectionRows("folders")}
         <SidebarRow
           icon={<Ellipsis size={18} />}
@@ -842,6 +884,13 @@ function Expanded(props: ViewProps) {
           count={0}
           active={pickerOpen}
           onClick={actions.togglePicker}
+        />
+        <SidebarRow
+          icon={<FolderPlus size={18} />}
+          label="New Folder"
+          count={0}
+          active={false}
+          onClick={props.onNewFolder}
         />
 
         {layout.labels.length > 0 && (
@@ -907,12 +956,14 @@ function SectionLabel({
   open,
   onToggle,
   action,
+  onContextMenu,
 }: {
   children: ReactNode;
   /** Collapsible when given. */
   open?: boolean;
   onToggle?: () => void;
   action?: ReactNode;
+  onContextMenu?: (e: MouseEvent) => void;
 }) {
   const label = (
     <>
@@ -925,7 +976,10 @@ function SectionLabel({
     </>
   );
   return (
-    <div className="group relative mb-px mt-5 flex min-h-[22px] items-center gap-1 pl-2 pr-1 text-[13px] leading-[22px]">
+    <div
+      className="group relative mb-px mt-5 flex min-h-[22px] items-center gap-1 pl-2 pr-1 text-[13px] leading-[22px]"
+      onContextMenu={onContextMenu}
+    >
       {onToggle ? (
         <button className="flex min-w-0 flex-1 items-center gap-1 text-left opacity-50 hover:opacity-80" aria-expanded={open} onClick={onToggle}>
           {label}
@@ -1072,19 +1126,89 @@ function SidebarIconButton({ title, onClick, children }: { title: string; onClic
   );
 }
 
-/** Right-click on a sidebar list: where it sits, its badge and color, and renaming or deleting it. */
+/** A right-click menu. Choosing something closes it; the arrow keys move through it. */
+function MenuShell({
+  at,
+  label,
+  onClose,
+  children,
+}: {
+  at: PopupPoint;
+  label: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const [ref, position] = usePopupAt<HTMLUListElement>(at, onClose);
+  // Focus moves in, for the keyboard, without marking an item.
+  useEffect(() => ref.current?.focus({ preventScroll: true }), []);
+
+  function onKeyDown(e: ReactKeyboardEvent<HTMLUListElement>) {
+    // The mail's single-key shortcuts don't act behind the menu.
+    if (!e.ctrlKey && !e.metaKey) e.stopPropagation();
+    const items = [...e.currentTarget.querySelectorAll<HTMLElement>("[role^='menuitem']")];
+    const from = items.indexOf(document.activeElement as HTMLElement);
+    const to: Record<string, number> = {
+      ArrowDown: from + 1,
+      ArrowUp: from < 0 ? -1 : from - 1,
+      Home: 0,
+      End: -1,
+    };
+    if (!(e.key in to)) return;
+    e.preventDefault();
+    items.at(to[e.key] % items.length)?.focus();
+  }
+
+  return (
+    <ul
+      ref={ref}
+      role="menu"
+      aria-label={label}
+      tabIndex={-1}
+      className="menu menu-sm fixed z-[2020] w-52 gap-0.5 rounded-box border border-hairline bg-popover p-1 text-[13px] text-base-content shadow-popup outline-none"
+      style={position}
+      onKeyDown={onKeyDown}
+      onClick={(e) => {
+        if ((e.target as Element).closest("[role^='menuitem']")) onClose();
+      }}
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      {children}
+    </ul>
+  );
+}
+
+function ShellItem({ label, danger = false, onSelect }: { label: string; danger?: boolean; onSelect: () => void }) {
+  return (
+    <li role="none">
+      <button role="menuitem" className={`rounded-md ${danger ? "text-error" : ""}`} onClick={onSelect}>
+        {label}
+      </button>
+    </li>
+  );
+}
+
+/**
+ * Right-click on a list: where it sits, its badge, icon and color, new folders beside or in it, and editing or
+ * deleting it.
+ */
 function RowMenu({
-  menu,
+  at,
+  listKey: key,
+  section,
   layout,
   folders,
-  demo,
   actions,
   onDialog,
+  onIcon,
   onClose,
-}: Props & { menu: RowMenuState; onDialog: (d: DialogState) => void; onClose: () => void }) {
-  const ref = useRef<HTMLUListElement>(null);
-  const [position, setPosition] = useState({ left: menu.x, top: menu.y });
-  const { key, section } = menu;
+}: Props & {
+  at: PopupPoint;
+  listKey: ListKey;
+  section: Section;
+  onDialog: (d: DialogState) => void;
+  onIcon: (key: ListKey) => void;
+  onClose: () => void;
+}) {
   const folder = folders.find((f) => f.id === folderIdOf(key));
   const smart = layout.smartFolders.find((f) => f.id === smartIdOf(key));
   const name = folder?.name ?? smart?.name ?? "";
@@ -1096,61 +1220,13 @@ function RowMenu({
     folder !== undefined ||
     autoLabelOf(key) !== undefined;
 
-  const close = useRef(onClose);
-  close.current = onClose;
-
-  // Kept inside the window.
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    setPosition({
-      left: Math.min(menu.x, window.innerWidth - el.offsetWidth - 8),
-      top: Math.min(menu.y, window.innerHeight - el.offsetHeight - 8),
-    });
-  }, [menu]);
-
-  useEffect(() => {
-    const onPointer = (e: PointerEvent) => {
-      if (!ref.current?.contains(e.target as Node)) close.current();
-    };
-    // Capture phase, so Esc closes the menu and nothing behind it.
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      e.stopPropagation();
-      close.current();
-    };
-    window.addEventListener("pointerdown", onPointer);
-    window.addEventListener("keydown", onKey, true);
-    return () => {
-      window.removeEventListener("pointerdown", onPointer);
-      window.removeEventListener("keydown", onKey, true);
-    };
-  }, []);
-
   const item = (label: string, run: () => void, danger = false) => (
-    <li role="none">
-      <button
-        role="menuitem"
-        className={`rounded-md ${danger ? "text-error" : ""}`}
-        onClick={() => {
-          onClose();
-          run();
-        }}
-      >
-        {label}
-      </button>
-    </li>
+    <ShellItem label={label} danger={danger} onSelect={run} />
   );
   const change = (f: (l: SidebarLayout) => SidebarLayout) => () => actions.layout(f);
 
   return (
-    <ul
-      ref={ref}
-      role="menu"
-      aria-label={`${name || "List"} options`}
-      className="menu menu-sm fixed z-[2020] w-52 gap-0.5 rounded-box border border-hairline bg-popover p-1 text-[13px] text-base-content shadow-popup"
-      style={position}
-    >
+    <MenuShell at={at} label={`${name || "List"} options`} onClose={onClose}>
       {section === "favorites"
         ? item("Remove from the top", change((l) => removeFromTop(l, key)))
         : item("Pin to the top", change((l) => pinToTop(l, key)))}
@@ -1161,6 +1237,7 @@ function RowMenu({
       {key !== "drafts" && item("Mark All as Read", () => actions.markAllRead(key))}
       {actions.canEmpty(key) &&
         item(`Empty ${name || (isSystemList(key) ? SYSTEM_LISTS[key].label : "Folder")}…`, () => actions.empty(key), true)}
+      {canHaveIcon(key) && item("Icon…", () => onIcon(key))}
       {(folder || smart) && (
         <li role="none" className="menu-title px-2 pb-1 pt-2 text-xs font-normal">
           <span className="p-0">Color</span>
@@ -1173,10 +1250,7 @@ function RowMenu({
                 aria-label={color ? `Color ${color}` : "No color"}
                 className="grid size-5 place-items-center rounded-full border border-hairline"
                 style={{ backgroundColor: color }}
-                onClick={() => {
-                  onClose();
-                  actions.layout((l) => setColor(l, key, color));
-                }}
+                onClick={() => actions.layout((l) => setColor(l, key, color))}
               >
                 {layout.colors[key] === color && <Check size={12} className={color ? "text-white" : ""} />}
               </button>
@@ -1184,36 +1258,94 @@ function RowMenu({
           </div>
         </li>
       )}
-      {((folder && !demo) || smart) && (
+      {folder && isUserFolder(folder) && item("New Subfolder…", () => onDialog({ kind: "create", account: folder.account, parent: folder.id }))}
+      {folder && item("New Folder…", () => onDialog({ kind: "create", account: folder.account }))}
+      {smart && item("Edit Search…", () => onDialog({ kind: "query", key, name, query: smart.query }))}
+      {(folder || smart) && (
         <>
           {item("Rename…", () => onDialog({ kind: "rename", key, name }))}
           {item("Delete…", () => onDialog({ kind: "delete", key, name }), true)}
         </>
       )}
-    </ul>
+    </MenuShell>
   );
 }
+
+function ListIconPicker({
+  at,
+  listKey: key,
+  layout,
+  folders,
+  actions,
+  onClose,
+}: Props & { at: PopupPoint; listKey: ListKey; onClose: () => void }) {
+  const info = useListInfo(folders, layout)(key);
+  if (!info) return null;
+  return (
+    <IconPicker
+      at={at}
+      name={info.label}
+      look={listIcon(key, layout, info)}
+      icon={layout.icons[key]}
+      color={layout.colors[key]}
+      onIcon={(icon) => actions.layout((l) => setIcon(l, key, icon))}
+      onColor={(color) => actions.layout((l) => setColor(l, key, color))}
+      onClose={onClose}
+    />
+  );
+}
+
+/** Whether a dialog changes a folder on the server, which demo folders don't have. */
+const changesServer = (d: DialogState) => d.kind === "create" || (d.kind !== "query" && folderIdOf(d.key) !== undefined);
+
+const DEMO_TITLES = { create: "New Folder", rename: "Rename Folder", delete: "Delete Folder", query: "" };
 
 function SidebarDialog({
   dialog,
   folders,
+  account,
+  demo,
   actions,
   onClose,
 }: Props & { dialog: DialogState; onClose: () => void }) {
   const accounts = useAccounts();
+  if (demo && changesServer(dialog)) {
+    return (
+      <ChoiceDialog
+        title={DEMO_TITLES[dialog.kind]}
+        message={DEMO_FOLDERS}
+        choices={[{ label: "OK", value: true, primary: true }]}
+        onChoose={onClose}
+      />
+    );
+  }
   switch (dialog.kind) {
-    case "create": {
-      const account = accounts.find((a) => a.id === dialog.account);
-      const parent = folders.find((f) => f.id === dialog.parent);
+    case "create":
       return (
-        <PromptDialog
-          title={parent ? "New Subfolder" : "New Folder"}
-          label={parent ? `In ${parent.name} (${account?.label ?? ""})` : `In ${account?.label ?? "the account"}`}
-          placeholder="Folder name"
-          confirmLabel="Create"
-          onSubmit={(name) => actions.createFolder(dialog.account, dialog.parent, name)}
+        <NewFolderDialog
+          account={dialog.account ?? (account === "all" ? undefined : account)}
+          parent={folders.find((f) => f.id === dialog.parent)}
+          onCreate={(to, name) => actions.createFolder(to, dialog.parent, name)}
           onClose={onClose}
         />
+      );
+    case "query": {
+      const id = smartIdOf(dialog.key);
+      return (
+        <PromptDialog
+          title="Edit Search"
+          label={`“${dialog.name}” shows the emails this search finds, from all your accounts.`}
+          initial={dialog.query}
+          confirmLabel="Save"
+          onSubmit={(query) => {
+            if (id !== undefined) actions.layout((l) => editSmartFolder(l, id, query));
+          }}
+          onClose={onClose}
+        >
+          <p className="mt-2 text-xs text-text-2">
+            Words, or from:, has:attachment, is:unread and date:today, as in the search field.
+          </p>
+        </PromptDialog>
       );
     }
     case "rename":

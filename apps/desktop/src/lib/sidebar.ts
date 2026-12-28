@@ -19,6 +19,7 @@ import {
 import type { AccountId, AutoLabel, FolderRole, FolderView, Message, MessagePatch } from "../types";
 import { AUTO_LABELS } from "./autoLabels";
 import { isDraft } from "./drafts";
+import { loadIcons } from "./listIcons";
 import { SIDEBAR_DEFAULT } from "./panes";
 
 // What the sidebar holds, like Spark's: a top section without a label, a
@@ -89,6 +90,8 @@ export interface SidebarLayout {
   hiddenBadges: ListKey[];
   /** Icon colors chosen for folders and smart folders. */
   colors: Partial<Record<ListKey, string>>;
+  /** Icons chosen for folders, smart folders and Auto-Labels' lists: "icon:truck" or "emoji:📦" (lib/listIcons.ts). */
+  icons: Partial<Record<ListKey, string>>;
   /** Lists showing what's under them: a row per account, or a folder's subfolders. The Inbox at first. */
   expanded: ListKey[];
   recentsOpen: boolean;
@@ -118,6 +121,7 @@ export const DEFAULT_LAYOUT: SidebarLayout = {
   ],
   hiddenBadges: [],
   colors: {},
+  icons: {},
   expanded: ["inbox"],
   recentsOpen: true,
   labelsOpen: true,
@@ -154,6 +158,7 @@ export function loadLayout(): SidebarLayout {
       hiddenBadges: keys(saved.hiddenBadges, []),
       smartFolders: Array.isArray(saved.smartFolders) ? saved.smartFolders : DEFAULT_LAYOUT.smartFolders,
       colors: saved.colors && typeof saved.colors === "object" ? saved.colors : {},
+      icons: loadIcons(saved.icons),
       autoOffered: Array.isArray(saved.autoOffered) ? saved.autoOffered.filter((l) => l in AUTO_LABELS) : [],
     };
   } catch {
@@ -300,6 +305,14 @@ export function setColor(layout: SidebarLayout, key: ListKey, color: string | un
   return { ...layout, colors };
 }
 
+/** `icon` as saved in the layout; none goes back to the list's own. */
+export function setIcon(layout: SidebarLayout, key: ListKey, icon: string | undefined): SidebarLayout {
+  const icons = { ...layout.icons };
+  if (icon) icons[key] = icon;
+  else delete icons[key];
+  return { ...layout, icons };
+}
+
 /** Saves a search as a smart folder in the Folders section. Returns its key too. */
 export function addSmartFolder(layout: SidebarLayout, name: string, query: string): [SidebarLayout, ListKey] {
   const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
@@ -310,6 +323,11 @@ export function addSmartFolder(layout: SidebarLayout, name: string, query: strin
 
 export function renameSmartFolder(layout: SidebarLayout, id: string, name: string): SidebarLayout {
   return { ...layout, smartFolders: layout.smartFolders.map((f) => (f.id === id ? { ...f, name } : f)) };
+}
+
+/** Changes the search a smart folder shows. */
+export function editSmartFolder(layout: SidebarLayout, id: string, query: string): SidebarLayout {
+  return { ...layout, smartFolders: layout.smartFolders.map((f) => (f.id === id ? { ...f, query } : f)) };
 }
 
 export function removeSmartFolder(layout: SidebarLayout, id: string): SidebarLayout {
@@ -323,8 +341,10 @@ export function removeSmartFolder(layout: SidebarLayout, id: string): SidebarLay
 /** Drops server folders that no longer exist (deleted, or their account removed). */
 export function pruneLayout(layout: SidebarLayout, folders: FolderView[]): SidebarLayout {
   const exists = new Set(folders.map((f) => folderKey(f.id)));
+  // A folder can have a color or an icon without being in the sidebar.
+  const styled = [...Object.keys(layout.colors), ...Object.keys(layout.icons)] as ListKey[];
   const gone = new Set(
-    [...sidebarKeys(layout), ...layout.expanded].filter((k) => k.startsWith("folder:") && !exists.has(k)),
+    [...sidebarKeys(layout), ...layout.expanded, ...styled].filter((k) => k.startsWith("folder:") && !exists.has(k)),
   );
   return gone.size ? forget(layout, gone) : layout;
 }
@@ -332,7 +352,11 @@ export function pruneLayout(layout: SidebarLayout, folders: FolderView[]): Sideb
 function forget(layout: SidebarLayout, keys: Set<ListKey>): SidebarLayout {
   const keep = (list: ListKey[]) => list.filter((k) => !keys.has(k));
   const colors = { ...layout.colors };
-  for (const key of keys) delete colors[key];
+  const icons = { ...layout.icons };
+  for (const key of keys) {
+    delete colors[key];
+    delete icons[key];
+  }
   return {
     ...layout,
     favorites: keep(layout.favorites),
@@ -342,6 +366,7 @@ function forget(layout: SidebarLayout, keys: Set<ListKey>): SidebarLayout {
     hiddenBadges: keep(layout.hiddenBadges),
     expanded: keep(layout.expanded),
     colors,
+    icons,
   };
 }
 

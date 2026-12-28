@@ -17,6 +17,7 @@ import {
   FileText,
   Folder,
   FolderInput,
+  FolderOpen,
   FolderPlus,
   FolderSearch,
   Forward,
@@ -168,6 +169,7 @@ import type { RowActions } from "./components/MessageRow";
 import Settings, { type SettingsPage } from "./components/Settings";
 import type { TemplateDraft } from "./components/TemplatesPage";
 import { useUpdates } from "./lib/updates";
+import ListIcon from "./components/ListIcon";
 import Sidebar, { type SidebarActions, type SidebarMode } from "./components/Sidebar";
 import { reduceSummary, startSummary, type SummaryState } from "./components/SummaryCard";
 import ThreadView, { type ThreadActions } from "./components/ThreadView";
@@ -309,6 +311,7 @@ import {
   type ActionId,
 } from "./lib/shortcuts";
 import { setLinkHandlers } from "./lib/links";
+import { listIcon } from "./lib/listIcons";
 import { THREAD_THEN, THREAD_WINDOW, loadPopOut, savePopOut, summaryStyle } from "./lib/threadWindow";
 import { messageMarkdown, type MarkdownHeader } from "./lib/markdown";
 import { printEmails } from "./lib/print";
@@ -2431,6 +2434,7 @@ export default function App() {
         label: folderPath(f, folders),
         keywords: f.name,
         Icon: Folder,
+        mark: <ListIcon look={listIcon(folderKey(f.id), layout, { Icon: Folder })} size={16} />,
         detail: recent.includes(f.id) ? "Recent" : undefined,
         run: () => moveTo(targets, f),
       })),
@@ -4200,7 +4204,7 @@ export default function App() {
         .flatMap((key) => {
           const info = listInfo(key, folders, layout.smartFolders, (id) => accounts.find((a) => a.id === id)?.label ?? "");
           return info
-            ? [{ id: `go-${key}`, label: `Go to ${info.label}`, keywords: "folder label smart", Icon: info.Icon, detail: info.detail, run: () => selectList(key) }]
+            ? [{ id: `go-${key}`, label: `Go to ${info.label}`, keywords: "folder label smart", Icon: info.Icon, mark: <ListIcon look={listIcon(key, layout, info)} size={16} />, detail: info.detail, run: () => selectList(key) }]
             : [];
         }),
       {
@@ -4745,6 +4749,7 @@ export default function App() {
                   onDoneAll={doneAll}
                   onShowAll={(key) => changeView({ sub: { kind: "card", key } }, true)}
                   onOpenFolder={(key) => selectList(key)}
+                  folderLook={(key) => listIcon(key, layout, { Icon: FolderOpen })}
                   onReadAll={(items) => {
                     const unread = items.flatMap(together).filter((m) => m.unread);
                     act(unread, { unread: false }, `${plural(unread.length, "email")} marked as read`, ICONS.read);

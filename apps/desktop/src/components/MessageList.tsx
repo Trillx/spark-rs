@@ -57,6 +57,7 @@ import Dropdown, { MenuItem } from "./Dropdown";
 import MessageRow, { ROW_HEIGHT, type RowActions } from "./MessageRow";
 import OverlayScroll from "./OverlayScroll";
 import { FolderCard, GatekeeperCard, GroupRow, SmartInboxCard, type CardSettings } from "./SmartInboxCard";
+import type { ListLook } from "../lib/listIcons";
 import { tipAttrs } from "../lib/tooltip";
 
 export interface GatekeeperActions {
@@ -81,6 +82,8 @@ interface Props {
   onShowAll: (key: CardKey) => void;
   /** A starred folder's card: "Show all" opens the folder. */
   onOpenFolder: (key: ListKey) => void;
+  /** A starred folder's card: its icon and color. */
+  folderLook: (key: ListKey) => ListLook;
   /** A starred folder's card: marks its emails read, which takes them off the card. */
   onReadAll: (items: Message[]) => void;
   onOpenGroup: (key: GroupKey) => void;
@@ -191,6 +194,7 @@ export default function MessageList(props: Props) {
           `folder:${b.key}`,
           <FolderCard
             label={b.label}
+            look={props.folderLook(b.key)}
             detail={b.detail}
             items={b.items}
             shown={b.shown}

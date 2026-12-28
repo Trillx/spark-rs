@@ -1,11 +1,13 @@
 import { Command as CommandIcon, type LucideIcon } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { IS_MAC } from "../lib/shortcuts";
 
 export interface Command {
   id: string;
   label: string;
   Icon: LucideIcon;
+  /** Drawn in place of `Icon`: a folder's own icon. */
+  mark?: ReactNode;
   /** Extra words that match, e.g. "archive" for Done. */
   keywords?: string;
   shortcut?: string;
@@ -102,7 +104,7 @@ export default function CommandCenter({
                 i === active ? "bg-command-row" : ""
               }`}
             >
-              <c.Icon size={16} className="shrink-0 opacity-80" />
+              {c.mark ?? <c.Icon size={16} className="shrink-0 opacity-80" />}
               <span className="flex-1 truncate">{c.label}</span>
               {c.shortcut ? (
                 <kbd className="kbd kbd-xs border-white/20 bg-white/10 font-sans text-[11px] text-white">{c.shortcut}</kbd>

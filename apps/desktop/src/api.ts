@@ -1253,7 +1253,7 @@ export const onMeetingPopupChanged = (handler: (meetings: PopupMeeting[]) => voi
 
 const DESKTOP_ONLY = "Run the desktop app to add accounts.";
 const DEMO_FILES = "This is demo mail: its attachments are only names.";
-const DEMO_FOLDERS = "These are demo folders: add an account to manage your own.";
+export const DEMO_FOLDERS = "These are demo folders: add an account to manage your own.";
 
 /** Same as the Rust side's demo accounts. */
 const BROWSER_ACCOUNTS: AccountView[] = [

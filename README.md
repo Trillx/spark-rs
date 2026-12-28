@@ -402,10 +402,23 @@ section shows in the narrow strip.
 More opens every list you can add: shared lists like Snoozed, Spam, Blocked
 and Recently Seen, smart folders (saved searches), and each account's own
 folders and Gmail labels. Clicking one opens it and keeps it under Recents;
-Ctrl-click or the star adds it to the sidebar. Right-click a sidebar entry to
-move it to the top, hide its counter, color it, or rename or delete a folder.
-The + buttons create folders on the server, and the search field's Save
-button turns a search into a smart folder.
+Ctrl-click or the star adds it to the sidebar. Right-click an entry, there or
+in the sidebar, to move it to the top, hide its counter, give it an icon or a
+color, or rename or delete a folder.
+
+"Icon…" in that menu gives a folder, smart folder or Auto-Label one of about
+50 icons (search them by name) or any emoji, typed, pasted or picked, and a
+color. It shows wherever the folder does: the sidebar, More, the Move picker
+and a starred folder's Inbox card. In the narrow strip, a folder without an
+icon of its own shows a folder with the first letters of its name, and its
+tooltip has the full name, and the account when there are several.
+
+New Folder is in the sidebar's Folders section, under each account's folders
+in More, and in the right-click menus of a folder (New Subfolder too) and of
+the Folders heading. It creates the folder on the server, in the account you
+pick when there are several, and adds it to the sidebar. The search field's
+Save button turns a search into a smart folder, and Edit Search… in the smart
+folder's right-click menu changes it later.
 
 Drag entries in the open sidebar to reorder them or move them between the top
 section and Folders; Recents can be dragged into either. Drag an email from

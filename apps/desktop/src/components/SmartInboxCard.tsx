@@ -1,9 +1,11 @@
-import { Check, CheckCheck, ChevronRight, Ellipsis, FolderOpen, Mail, Minus, Plus, ThumbsDown, ThumbsUp, Zap } from "lucide-react";
+import { Check, CheckCheck, ChevronRight, Ellipsis, Mail, Minus, Plus, ThumbsDown, ThumbsUp, Zap } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import type { Message } from "../types";
 import { CARDS, GATEKEEPER, groupInfo, type CardKey, type GroupKey } from "../lib/layout";
+import type { ListLook } from "../lib/listIcons";
 import Avatar from "./Avatar";
 import Dropdown, { MenuItem } from "./Dropdown";
+import ListIcon from "./ListIcon";
 
 /** Smart Inbox card: icon header, complete-all, the first `shown` rows, "Show all (N)". */
 /** Rows a card can show before "Show all", in its menu. */
@@ -144,6 +146,7 @@ function PriorityCard({
  */
 export function FolderCard({
   label,
+  look,
   detail,
   items,
   shown,
@@ -153,6 +156,8 @@ export function FolderCard({
   onShowAll,
 }: {
   label: string;
+  /** Its icon: white on its color, or an emoji on none. */
+  look: ListLook;
   detail?: string;
   items: Message[];
   shown: number;
@@ -164,8 +169,11 @@ export function FolderCard({
   return (
     <section aria-label={`${label} folder`} className="mb-2.5 rounded-2xl border border-hairline">
       <header className="flex h-[52px] items-center gap-2.5 pl-3.5 pr-2.5">
-        <span className="grid size-6 shrink-0 place-items-center rounded-full bg-[#3d8bff] text-white">
-          <FolderOpen size={14} strokeWidth={2} />
+        <span
+          className="grid size-6 shrink-0 place-items-center rounded-full text-white"
+          style={look.emoji ? undefined : { backgroundColor: look.color ?? "#3d8bff" }}
+        >
+          {look.emoji ? <ListIcon look={look} size={20} /> : <look.Icon size={14} strokeWidth={2} />}
         </span>
         <h3 data-tip={detail} className="min-w-0 flex-1 truncate text-[13px] font-medium leading-[18px]">
           {label}

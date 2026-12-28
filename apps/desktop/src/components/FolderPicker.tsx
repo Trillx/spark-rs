@@ -1,8 +1,9 @@
-import { Folder, FolderSearch, Plus, Star, Tag, X } from "lucide-react";
+import { Folder, FolderPlus, FolderSearch, Plus, Star, Tag, X } from "lucide-react";
 import { useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import type { AccountId, AccountView, FolderView } from "../types";
 import { useAccounts } from "../lib/accounts";
 import { AUTO_LABELS, AUTO_LABEL_ORDER } from "../lib/autoLabels";
+import { listIcon } from "../lib/listIcons";
 import { IS_MAC } from "../lib/shortcuts";
 import {
   SYSTEM_LISTS,
@@ -17,6 +18,7 @@ import {
   type SidebarLayout,
 } from "../lib/sidebar";
 import AccountMark from "./AccountMark";
+import ListIcon from "./ListIcon";
 import OverlayScroll from "./OverlayScroll";
 
 interface Props {
@@ -24,13 +26,13 @@ interface Props {
   left: number;
   layout: SidebarLayout;
   folders: FolderView[];
-  /** Demo folders can't be changed. */
-  demo: boolean;
   /** `add`: Ctrl/Cmd-click or the star, which adds without opening. */
   onPick: (key: ListKey, add: boolean) => void;
   onRemove: (key: ListKey) => void;
   onNewSmartFolder: () => void;
   onNewFolder: (account: AccountId, parent?: number) => void;
+  /** Right-click on a folder, smart folder or Auto-Label. */
+  onMenu: (key: ListKey, e: MouseEvent) => void;
   onHideTip: () => void;
   onClose: () => void;
 }
@@ -104,12 +106,13 @@ export default function FolderPicker(props: Props) {
             return (
               <li key={f.id}>
                 <Row
-                  icon={<FolderSearch size={16} style={colorStyle(layout, key)} />}
+                  icon={<ListIcon look={listIcon(key, layout, { Icon: FolderSearch })} size={16} />}
                   label={f.name}
                   title={f.query}
                   added={added(key)}
                   onPick={(add) => props.onPick(key, add)}
                   onStar={() => star(key)}
+                  onContextMenu={(e) => props.onMenu(key, e)}
                 />
               </li>
             );
@@ -126,11 +129,12 @@ export default function FolderPicker(props: Props) {
                 return (
                   <li key={label}>
                     <Row
-                      icon={<Tag size={16} style={{ color: layout.colors[key] ?? color }} />}
+                      icon={<ListIcon look={listIcon(key, layout, { Icon: Tag, color })} size={16} />}
                       label={name}
                       added={added(key)}
                       onPick={(add) => props.onPick(key, add)}
                       onStar={() => star(key)}
+                      onContextMenu={(e) => props.onMenu(key, e)}
                     />
                   </li>
                 );
@@ -167,9 +171,9 @@ function AccountSection({
   account,
   folders,
   layout,
-  demo,
   onPick,
   onNewFolder,
+  onMenu,
   added,
   star,
 }: Props & { account: AccountView; added: (key: ListKey) => boolean; star: (key: ListKey) => void }) {
@@ -185,7 +189,7 @@ function AccountSection({
       return [
         <li key={f.id}>
           <Row
-            icon={<Folder size={16} style={colorStyle(layout, key)} />}
+            icon={<ListIcon look={listIcon(key, layout, { Icon: Folder })} size={16} />}
             label={f.name}
             title={folderPath(f, folders)}
             level={level}
@@ -193,7 +197,9 @@ function AccountSection({
             disabled={!f.selectable}
             onPick={(add) => onPick(key, add)}
             onStar={() => star(key)}
-            onAdd={demo ? undefined : () => onNewFolder(account.id, f.id)}
+            onAdd={() => onNewFolder(account.id, f.id)}
+            // A folder that only holds folders has nothing to open or put in the sidebar.
+            onContextMenu={f.selectable ? (e) => onMenu(key, e) : undefined}
           />
         </li>,
         ...tree(f.id, level + 1),
@@ -202,24 +208,24 @@ function AccountSection({
 
   return (
     <section aria-label={account.label} className="mt-4">
-      <div className="group flex h-[30px] items-center gap-2 px-1.5 text-[13px] text-[#66707e]">
+      <div className="flex h-[30px] items-center gap-2 px-1.5 text-[13px] text-[#66707e]">
         <AccountMark color={account.color} />
         <span className="min-w-0 flex-1 truncate" title={account.email}>
           {account.label}
         </span>
-        {!demo && (
-          <button
-            data-tip="New Folder"
-            aria-label={`New folder in ${account.label}`}
-            className="grid size-5 place-items-center rounded opacity-0 hover:text-neutral-content group-hover:opacity-100"
-            onClick={() => onNewFolder(account.id)}
-          >
-            <Plus size={14} />
-          </button>
-        )}
       </div>
       <ul>{tree(undefined, 0)}</ul>
       {own.length === 0 && <p className="px-1.5 text-xs leading-[30px] text-[#66707e]">No folders yet</p>}
+      <button
+        aria-label={`New folder in ${account.label}`}
+        className="flex h-[30px] w-full items-center gap-2 rounded pl-1.5 pr-1 text-left text-[13px] outline-none hover:bg-white/10 focus-visible:bg-white/10"
+        onClick={() => onNewFolder(account.id)}
+      >
+        <span className="grid w-5 shrink-0 place-items-center">
+          <FolderPlus size={16} />
+        </span>
+        New Folder
+      </button>
     </section>
   );
 }
@@ -243,6 +249,7 @@ function Row({
   onPick,
   onStar,
   onAdd,
+  onContextMenu,
 }: {
   icon: ReactNode;
   label: string;
@@ -254,6 +261,7 @@ function Row({
   onPick: (add: boolean) => void;
   onStar: () => void;
   onAdd?: () => void;
+  onContextMenu?: (e: MouseEvent) => void;
 }) {
   const pick = (e: MouseEvent | KeyboardEvent) => {
     if (!disabled) onPick(IS_MAC ? e.metaKey : e.ctrlKey);
@@ -271,6 +279,7 @@ function Row({
       } ${disabled ? "opacity-50" : ""}`}
       style={{ paddingLeft: 6 + 10 * Math.min(level, 10) }}
       onClick={pick}
+      onContextMenu={onContextMenu}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
@@ -310,9 +319,4 @@ function Row({
       )}
     </div>
   );
-}
-
-function colorStyle(layout: SidebarLayout, key: ListKey) {
-  const color = layout.colors[key];
-  return color ? { color } : undefined;
 }

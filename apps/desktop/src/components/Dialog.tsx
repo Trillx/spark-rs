@@ -53,6 +53,7 @@ export function PromptDialog({
   initial = "",
   placeholder,
   confirmLabel,
+  children,
   onSubmit,
   onClose,
 }: {
@@ -62,6 +63,8 @@ export function PromptDialog({
   initial?: string;
   placeholder?: string;
   confirmLabel: string;
+  /** More to choose or read, under the field. */
+  children?: ReactNode;
   onSubmit: (value: string) => Promise<void> | void;
   onClose: () => void;
 }) {
@@ -88,6 +91,7 @@ export function PromptDialog({
           spellCheck={false}
           onChange={(e) => setValue(e.target.value)}
         />
+        {children}
         {error && <p className="mt-2 text-[13px] text-error">{error}</p>}
         <div className="mt-5 flex justify-end gap-2">
           <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>
