@@ -182,7 +182,7 @@ export default function CommandCenter({
                     {c.shortcut ? (
                       <kbd className="kbd kbd-xs border-white/20 bg-white/10 font-sans text-[11px] text-white">{c.shortcut}</kbd>
                     ) : (
-                      c.detail && <span className="text-xs text-white/75">{c.detail}</span>
+                      c.detail && <span className="text-xs text-white/85">{c.detail}</span>
                     )}
                   </li>
                 );

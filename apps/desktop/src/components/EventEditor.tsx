@@ -309,7 +309,7 @@ export default function EventEditor({
               />
               All day
             </label>
-            {zone && <span className="min-w-0 flex-1 truncate text-right text-xs text-text-3">{zone}</span>}
+            {zone && <span className="min-w-0 flex-1 truncate text-right text-xs text-text-2">{zone}</span>}
           </div>
 
           <div className="mt-2 space-y-1.5">

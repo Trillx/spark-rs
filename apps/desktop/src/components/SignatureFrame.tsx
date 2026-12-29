@@ -19,7 +19,7 @@ import { undoOnKey } from "../lib/undoKeys";
 const FRAME_CSS = `
 html, body { margin: 0; background: transparent; }
 body { padding: 0; min-height: 1.5em; font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, sans-serif; overflow-wrap: break-word; outline: none; }
-body[contenteditable]:empty::before { content: attr(data-placeholder); color: #9aa3ad; pointer-events: none; }
+body[contenteditable]:empty::before { content: attr(data-placeholder); color: light-dark(#68717e, #868e9a); pointer-events: none; }
 img { max-width: 100%; height: auto; }
 p { margin: 0; }
 `;

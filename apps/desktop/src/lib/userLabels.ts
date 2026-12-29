@@ -204,7 +204,7 @@ export const chipFill = (color: string, behind: string) => toHex(mix(channels(be
  */
 export const CHIP_BACKDROPS = {
   light: ["#ffffff", "#f5f6f8", "#e5f2ff", "#fff4e5", "#ffe2bf"],
-  dark: ["#1f2124", "#282a2e", "#2f3237", "#193350", "#332e27", "#0c0c0c", "#0f2a0d", "#221d0b"],
+  dark: ["#1f2124", "#282a2e", "#2f3237", "#193350", "#332e27", "#473b23", "#0c0c0c", "#0f2a0d", "#221d0b"],
 };
 
 /** `color`, moved toward black or white only as far as it takes to read on every one of `backdrops`. */

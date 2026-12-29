@@ -26,8 +26,8 @@ const GAP = 8;
 const TOP = 40;
 
 const ATTENDING: { answer: InviteAnswer; label: string; Icon: LucideIcon; tone: string }[] = [
-  { answer: "accepted", label: "Yes", Icon: Check, tone: "bg-success/15 text-success" },
-  { answer: "tentative", label: "Maybe", Icon: CircleHelp, tone: "bg-warning/15 text-warning" },
+  { answer: "accepted", label: "Yes", Icon: Check, tone: "bg-success/10 text-success" },
+  { answer: "tentative", label: "Maybe", Icon: CircleHelp, tone: "bg-warning/10 text-warning" },
   { answer: "declined", label: "No", Icon: X, tone: "bg-error/12 text-error" },
 ];
 

@@ -24,7 +24,7 @@
     --color-base-content: #141414;
 
     /* Spark's blue, green and red, darkened until they read as text (4.5:1) on the page, a selected row and
-       their own tints, and white reads on them (lib/lightTheme.test.ts). */
+       their own tints, and white reads on them (lib/themeColors.test.ts). */
     --color-primary: #0062cc;
     --color-primary-content: #ffffff;
     --color-secondary: #5451e6;
@@ -60,22 +60,22 @@
       --color-base-300: #2f3237;
       --color-base-content: #dee3eb;
 
-      --color-primary: #439fff;
+      --color-primary: #62aeff;
       --color-primary-content: #ffffff;
-      --color-secondary: #8c8aff;
+      --color-secondary: #9c9aff;
       --color-secondary-content: #141414;
-      --color-accent: #6b5cf6;
-      --color-accent-content: #ffffff;
+      --color-accent: #9d92fa;
+      --color-accent-content: #141414;
       --color-neutral: #282a2e;
       --color-neutral-content: #aeb8c5;
 
-      --color-info: #46a2ff;
+      --color-info: #62aeff;
       --color-info-content: #141414;
       --color-success: #42be20;
       --color-success-content: #141414;
       --color-warning: #ff8a00;
       --color-warning-content: #141414;
-      --color-error: #e04242;
+      --color-error: #ff7b7b;
       --color-error-content: #ffffff;
 
       --radius-selector: 0.375rem;
@@ -95,22 +95,22 @@
     --color-base-300: #2f3237;
     --color-base-content: #dee3eb;
 
-    --color-primary: #439fff;
+    --color-primary: #62aeff;
     --color-primary-content: #ffffff;
-    --color-secondary: #8c8aff;
+    --color-secondary: #9c9aff;
     --color-secondary-content: #141414;
-    --color-accent: #6b5cf6;
-    --color-accent-content: #ffffff;
+    --color-accent: #9d92fa;
+    --color-accent-content: #141414;
     --color-neutral: #282a2e;
     --color-neutral-content: #aeb8c5;
 
-    --color-info: #46a2ff;
+    --color-info: #62aeff;
     --color-info-content: #141414;
     --color-success: #42be20;
     --color-success-content: #141414;
     --color-warning: #ff8a00;
     --color-warning-content: #141414;
-    --color-error: #e04242;
+    --color-error: #ff7b7b;
     --color-error-content: #ffffff;
 
     --radius-selector: 0.375rem;
@@ -159,8 +159,8 @@
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="spark-light"]) {
-    --spark-text-2: #868d97;
-    --spark-text-3: #66707e;
+    --spark-text-2: #a6adb7;
+    --spark-text-3: #868e9a;
     --spark-hairline: rgba(255, 255, 255, 0.1);
     --spark-splitter: rgba(255, 255, 255, 0.14);
     --spark-row-selected: #193350;
@@ -180,13 +180,13 @@
     --spark-priority-ink: #ff8a00;
     --spark-pin-ink: #ffaa3b;
     --spark-chip: #2f3237;
-    --spark-ai-time: #b471fa;
+    --spark-ai-time: #bf86fb;
     --spark-email-inset: 10px;
   }
 }
 [data-theme="spark-dark"] {
-  --spark-text-2: #868d97;
-  --spark-text-3: #66707e;
+  --spark-text-2: #a6adb7;
+  --spark-text-3: #868e9a;
   --spark-hairline: rgba(255, 255, 255, 0.1);
   --spark-splitter: rgba(255, 255, 255, 0.14);
   --spark-row-selected: #193350;
@@ -200,7 +200,7 @@
   --spark-sidebar-active: #0053cf; /* rail */
   --spark-sidebar-selected: #0053cf; /* expanded rows */
   --spark-command-bg: #145190;
-  --spark-command-row: #276cb6;
+  --spark-command-row: #2263a9;
   --spark-tooltip: #f0f6ff;
   --spark-tooltip-text: #141414;
   --spark-tooltip-key: rgba(0, 8, 30, 0.08);
@@ -211,7 +211,7 @@
   --spark-priority-ink: #ff8a00;
   --spark-pin-ink: #ffaa3b;
   --spark-chip: #2f3237;
-  --spark-ai-time: #b471fa;
+  --spark-ai-time: #bf86fb;
   --spark-email-inset: 10px;
 }
 
@@ -289,13 +289,37 @@
   }
 }
 
+/* The dark theme's blue and red are light, to read as words. Under white words (a button, today's date)
+   they're deeper. */
+[data-theme="spark-dark"] :is(.btn-primary, .text-primary-content) {
+  --color-primary: #0a6ddb;
+}
+[data-theme="spark-dark"] :is(.btn-error, .text-error-content) {
+  --color-error: #c93636;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) :is(.btn-primary, .text-primary-content) {
+    --color-primary: #0a6ddb;
+  }
+  :root:not([data-theme]) :is(.btn-error, .text-error-content) {
+    --color-error: #c93636;
+  }
+}
+
+/* daisyUI's menu headings are at 40%, too faint at this size. */
+@layer utilities {
+  .menu-title {
+    color: var(--spark-text-2);
+  }
+}
+
 @utility bg-ai-tint {
   background-image: var(--spark-ai-tint);
 }
 
 /* The "+ai" mark: blue to purple text (accentBlue → purple100). */
 @utility text-ai {
-  background-image: linear-gradient(90deg, light-dark(#0062cc, #157efb), light-dark(#8038e6, #9453ef));
+  background-image: linear-gradient(90deg, light-dark(#0062cc, #4f9dfb), light-dark(#8038e6, #b07af8));
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;

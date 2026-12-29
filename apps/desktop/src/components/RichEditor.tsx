@@ -977,7 +977,7 @@ const SRC_DOC =
 html, body { margin: 0; background: transparent; }
 body { font: 14px/1.57 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, sans-serif; overflow-wrap: break-word; }
 #body { position: relative; padding: 12px 16px 8px; min-height: 1.57em; outline: none; }
-#body[data-empty]::before { content: attr(data-placeholder); position: absolute; opacity: .45; pointer-events: none; }
+#body[data-empty]::before { content: attr(data-placeholder); position: absolute; opacity: .6; pointer-events: none; }
 img { max-width: 100%; height: auto; }
 p { margin: 0; }
 ul, ol { margin: 0; padding-left: 25px; }
