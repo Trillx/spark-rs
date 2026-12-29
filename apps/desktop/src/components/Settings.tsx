@@ -145,13 +145,16 @@ import { CertificateDialog } from "./Dialog";
 import type { Updates } from "../lib/updates";
 import Dropdown, { MenuItem } from "./Dropdown";
 import ModelPicker from "./ModelPicker";
+import { SettingsResults, SettingsSearchField, useSettingsSearch, useShowSetting } from "./SettingsSearch";
 import SignatureFrame, { type SignatureFrameHandle } from "./SignatureFrame";
 import TemplatesPage, { type TemplateDraft } from "./TemplatesPage";
 import InboxAutomationPage from "./InboxAutomationPage";
 import RulesPage from "./RulesPage";
 import LabelsPage from "./LabelsPage";
+import { matchShortcut } from "../lib/shortcuts";
 import { tipAttrs } from "../lib/tooltip";
 import { HINTS, type HintText } from "../lib/settingsHints";
+import type { SettingEntry } from "../lib/settingsSearch";
 import Hint from "./Hint";
 
 export type SettingsPage =
@@ -200,7 +203,8 @@ const PAGES = NAV.flat();
 /**
  * The Settings modal: 900px wide, viewport height − 80px, a 280px
  * nav that shrinks to an icon rail on narrow windows. Clicking outside
- * doesn't close it; Esc does. Changes apply as they're made.
+ * doesn't close it; Esc does. Changes apply as they're made. The search finds
+ * a setting on any page (lib/settingsSearch.ts) and takes you to it.
  */
 export default function Settings({
   page,
@@ -260,25 +264,48 @@ export default function Settings({
 }) {
   const tabRefs = useRef<Partial<Record<SettingsPage, HTMLButtonElement | null>>>({});
   const title = PAGES.find((p) => p.key === page)!.label;
+  const pageRef = useRef<HTMLDivElement>(null);
+  /** The setting a search led to; a new object each time, so finding it again shows it again. */
+  const [found, setFound] = useState<SettingEntry | null>(null);
+  const search = useSettingsSearch(PAGES, ({ page, setting }) => {
+    openPage(page.key);
+    if (setting) setFound({ ...setting });
+    else tabRefs.current[page.key]?.focus();
+  });
+  useShowSetting(pageRef, found);
+
+  function openPage(next: SettingsPage) {
+    search.type("");
+    setFound(null);
+    onPage(next);
+  }
 
   useEffect(() => {
     tabRefs.current[page]?.focus();
     function onKey(e: globalThis.KeyboardEvent) {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (e.defaultPrevented) return;
+      if (matchShortcut(e) === "search") {
+        e.preventDefault();
+        search.input.current?.select();
+        return;
+      }
+      if (e.key !== "Escape") return;
       e.preventDefault();
       onClose();
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-    // Only on open: focus the tab and listen for Esc.
+    // Only on open: focus the tab and listen for Esc and Ctrl+F.
   }, []);
 
   function onNavKey(e: KeyboardEvent) {
+    // Typing on the list of pages searches: the letter goes to the field that has the focus by then.
+    if (e.key.length === 1 && e.key !== " " && !e.ctrlKey && !e.metaKey && !e.altKey) return search.input.current?.focus();
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     e.preventDefault();
     const i = PAGES.findIndex((p) => p.key === page);
     const next = PAGES[(i + (e.key === "ArrowDown" ? 1 : -1) + PAGES.length) % PAGES.length].key;
-    onPage(next);
+    openPage(next);
     tabRefs.current[next]?.focus();
   }
 
@@ -305,12 +332,12 @@ export default function Settings({
                       aria-selected={page === key}
                       tabIndex={page === key ? 0 : -1}
                       data-tip={label}
-                      onClick={() => onPage(key)}
+                      onClick={() => openPage(key)}
                       className={`flex h-9 w-full items-center justify-center gap-3 rounded-lg px-3 text-[13px] md:justify-start ${
-                        page === key ? "bg-row-selected font-medium" : "hover:bg-base-content/5"
+                        page === key && !search.searching ? "bg-row-selected font-medium" : "hover:bg-base-content/5"
                       }`}
                     >
-                      <Icon size={17} className={page === key ? "text-primary" : "text-text-2"} />
+                      <Icon size={17} className={page === key && !search.searching ? "text-primary" : "text-text-2"} />
                       <span className="hidden md:inline">{label}</span>
                     </button>
                   </li>
@@ -320,11 +347,12 @@ export default function Settings({
           </div>
         </nav>
 
-        <section role="tabpanel" aria-label={title} className="flex min-h-0 flex-col">
-          <header className="flex h-16 shrink-0 items-center px-8">
-            <h2 className="text-lg font-semibold">{title}</h2>
+        <section role="tabpanel" aria-label={title} className="flex min-h-0 min-w-0 flex-col">
+          <header className="flex h-16 shrink-0 items-center gap-3 pl-8 pr-6">
+            <h2 className="mr-auto shrink-0 text-lg font-semibold">{search.searching ? "Search" : title}</h2>
+            <SettingsSearchField search={search} />
             <button
-              className="btn btn-circle btn-ghost btn-sm ml-auto text-text-2"
+              className="btn btn-circle btn-ghost btn-sm shrink-0 text-text-2"
               {...tipAttrs({ label: "Close", keys: "Esc" })}
               aria-label="Close settings"
               onClick={onClose}
@@ -332,17 +360,24 @@ export default function Settings({
               <X size={18} />
             </button>
           </header>
-          <div className="min-h-0 flex-1 overflow-y-auto px-8 pb-10">
+          {search.searching && <SettingsResults search={search} />}
+          {/* Only hidden while searching, so what's being written on it (a signature, a template) stays. */}
+          <div
+            key={page}
+            ref={pageRef}
+            hidden={search.searching}
+            className="min-h-0 flex-1 overflow-y-auto px-8 pb-10"
+          >
             <div className="max-w-[560px]">
               {page === "accounts" && <AccountsPage onChanged={onAccountsChanged} />}
               {page === "composer" && <ComposerPage />}
               {page === "signatures" && <SignaturesPage />}
               {page === "templates" && <TemplatesPage start={newTemplate} onStarted={onNewTemplateTaken} />}
               {page === "ai" && <AiPage />}
-              {page === "automation" && <InboxAutomationPage onOpenAi={() => onPage("ai")} />}
+              {page === "automation" && <InboxAutomationPage onOpenAi={() => openPage("ai")} />}
               {page === "rules" && <RulesPage />}
-              {page === "labels" && <LabelsPage onOpenAi={() => onPage("ai")} />}
-              {page === "agents" && <AgentsPage onAddAccount={() => onPage("accounts")} />}
+              {page === "labels" && <LabelsPage onOpenAi={() => openPage("ai")} />}
+              {page === "agents" && <AgentsPage onAddAccount={() => openPage("accounts")} />}
               {page === "about" && <About updates={updates} />}
               {page === "home" && <HomeScreenPage settings={home} onChange={onHome} />}
               {page === "inbox" && <InboxPage cards={cards} onCards={onCards} />}
@@ -401,7 +436,7 @@ export function Group({
   hint?: HintText;
 }) {
   return (
-    <section className="mb-7">
+    <section className="mb-7" data-setting={title}>
       {title && <GroupTitle title={title} hint={hint} />}
       <div className="divide-y divide-hairline rounded-2xl border border-hairline">{children}</div>
       {note && <p className="mt-2 px-1 text-xs leading-[18px] text-text-2">{note}</p>}
@@ -424,7 +459,7 @@ export function Row({
   hint?: HintText;
 }) {
   return (
-    <div className="flex min-h-[52px] flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5">
+    <div data-setting={label} className="flex min-h-[52px] flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5">
       <div className="min-w-0 flex-1">
         {hint ? (
           // Inline, so the icon follows a long label's last word.
@@ -506,19 +541,21 @@ function AccountsPage({ onChanged }: { onChanged: () => void }) {
 
   return (
     <>
-      <Group note={demo ? "These are demo mailboxes. They go away once you add an account of your own." : undefined}>
-        {accounts.map((a) => (
-          <AccountRow key={a.id} account={a} now={now} onChanged={onChanged} />
-        ))}
-      </Group>
+      <div data-setting="Your accounts">
+        <Group note={demo ? "These are demo mailboxes. They go away once you add an account of your own." : undefined}>
+          {accounts.map((a) => (
+            <AccountRow key={a.id} account={a} now={now} onChanged={onChanged} />
+          ))}
+        </Group>
+      </div>
 
       {adding === null && !demo && (
-        <button className="btn btn-sm h-8 rounded-lg" onClick={() => setAdding("choose")}>
+        <button data-setting="Add an account" className="btn btn-sm h-8 rounded-lg" onClick={() => setAdding("choose")}>
           <Plus size={14} /> Add account
         </button>
       )}
       {choosing && (
-        <section className="mb-7">
+        <section className="mb-7" data-setting="Add an account">
           <div className="mb-2 flex items-center px-1">
             <h3 className="text-[13px] font-semibold text-text-2">Add an account</h3>
             {!demo && (
@@ -1328,7 +1365,7 @@ function AgentActivityGroup() {
 
   return (
     <>
-      <div className="mb-2 flex items-center justify-between px-1">
+      <div data-setting="Agent activity" className="mb-2 flex items-center justify-between px-1">
         <div className="flex items-center gap-1">
           <h3 className="text-[13px] font-semibold text-text-2">Agent activity</h3>
           <Hint {...HINTS.agents.activity} about="Agent activity" />
@@ -1473,7 +1510,7 @@ const GATEKEEPER_CHOICES: { key: GatekeeperMode; label: string; detail: string }
 
 function GatekeeperPage({ mode, onMode }: { mode: GatekeeperMode; onMode: (mode: GatekeeperMode) => void }) {
   return (
-    <section className="mb-7">
+    <section data-setting="Screen new senders" className="mb-7">
       <p className="mb-4 px-1 text-[13px] leading-5 text-text-2">
         The Gatekeeper keeps unwanted mail out of your Inbox: the first time someone writes, you accept or block them.{" "}
         <Hint {...HINTS.gatekeeper.mode} about="the Gatekeeper" />
@@ -1696,7 +1733,7 @@ function HomeScreenPage({ settings, onChange }: { settings: HomeSettings; onChan
         >
           <Switch id="home-enabled" on={on} onToggle={() => set({ enabled: !on })} />
         </Row>
-        <div className="flex min-h-[52px] items-center gap-4 px-4 py-2.5">
+        <div data-setting="Show Home Screen after" className="flex min-h-[52px] items-center gap-4 px-4 py-2.5">
           <div className="min-w-0 flex-1">
             <div className={`flex flex-wrap items-baseline gap-x-2 text-[13px] font-medium leading-8 ${on ? "" : "opacity-40"}`}>
               <label htmlFor="home-timeout-on">Show Home Screen after</label>
@@ -1840,7 +1877,7 @@ function NotificationsPage() {
 
   return (
     <>
-      <section className="mb-7">
+      <section data-setting="Notify me about new mail" className="mb-7">
         <GroupTitle title="Notify me about new mail" hint={HINTS.notifications.newMail} />
         <div role="radiogroup" aria-label="Notify me about new mail" className="grid grid-cols-4 gap-3">
           {NOTIFY_CHOICES.map((c) => (
@@ -2384,7 +2421,7 @@ function AppearancePage({
   const remoteImages = useLoadRemoteImages();
   return (
     <>
-      <section className="mb-7">
+      <section data-setting="Theme" className="mb-7">
         <h3 className="mb-2 px-1 text-[13px] font-semibold text-text-2">Theme</h3>
         <div role="radiogroup" aria-label="Theme" className="grid grid-cols-4 gap-3">
           {THEMES.map(({ key, label, Icon }) => (
@@ -2721,7 +2758,11 @@ function SignaturesPage() {
           Your signature goes below what you write, above the email you're replying to. You can change, edit or hide it
           in each email.
         </p>
-        <button className="btn btn-primary btn-sm gap-1.5" onClick={() => setEditing({ id: null, html: "" })}>
+        <button
+          data-setting="Create signature"
+          className="btn btn-primary btn-sm gap-1.5"
+          onClick={() => setEditing({ id: null, html: "" })}
+        >
           <Plus size={14} />
           Create signature
         </button>
@@ -3142,7 +3183,7 @@ function AiPage() {
         servers, because there aren't any.
       </p>
 
-      <section className="mb-7">
+      <section data-setting="Provider" className="mb-7">
         <GroupTitle title="Provider" hint={HINTS.ai.provider} />
         <div role="radiogroup" aria-label="Provider" className="grid grid-cols-3 gap-3">
           {PRESETS.map((p) => (
@@ -3311,7 +3352,7 @@ function AiPage() {
         )}
       </Group>
 
-      <div className="mb-8 flex flex-wrap items-center gap-3">
+      <div data-setting="Test connection" className="mb-8 flex flex-wrap items-center gap-3">
         <button className="btn btn-primary btn-sm h-8 rounded-lg px-4" disabled={status.kind === "busy"} onClick={() => void test()}>
           {status.kind === "busy" && <LoaderCircle size={14} className="animate-spin" />}
           Test connection

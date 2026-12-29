@@ -1,4 +1,5 @@
 // Which commands the Command Center shows for what's typed, best first, and the ones used lately.
+// Settings' search ranks with it too.
 
 /** What ranking reads of a command. */
 export interface Rankable {
@@ -19,7 +20,9 @@ export const RECENT_SHOWN = 4;
 const NOT_RECENT =
   /^(?:trash|delete-forever|empty|spam|unsubscribe.*|block-.*|accept-all|mark-all-.*|send-.*|draft-.*|priority-senders)$/;
 
-const wordsOf = (text: string) => text.toLowerCase().match(/[\p{L}\p{N}+@.-]+/gu) ?? [];
+/** The words in a text; one with a hyphen counts by its parts too, so "drafts" starts one in Auto-Drafts. */
+const wordsOf = (text: string) =>
+  (text.toLowerCase().match(/[\p{L}\p{N}+@.-]+/gu) ?? []).flatMap((w) => (w.includes("-") ? [w, ...w.split("-").filter(Boolean)] : [w]));
 
 /** How well a command fits: 0 is best, null not at all. */
 function fit(c: Rankable, query: string, typed: string[]): number | null {

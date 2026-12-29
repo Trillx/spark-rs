@@ -77,6 +77,7 @@ export default function TemplatesPage({ start, onStarted }: { start?: TemplateDr
           the recipient's name and yours.
         </p>
         <button
+          data-setting="Create template"
           className="btn btn-primary btn-sm gap-1.5"
           onClick={() => setEditing({ id: null, name: "", subject: "", html: "" })}
         >

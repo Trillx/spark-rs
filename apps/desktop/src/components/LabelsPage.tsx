@@ -36,7 +36,7 @@ export default function LabelsPage({ onOpenAi }: { onOpenAi: () => void }) {
           Your own labels, like “PO” or “Family”. An email can have as many as you like, beside its Auto-Label. Press L
           on an email to add one, or drag the email onto a label in the sidebar.
         </p>
-        <button className="btn btn-primary btn-sm gap-1.5" onClick={() => setEditing("new")}>
+        <button data-setting="New label" className="btn btn-primary btn-sm gap-1.5" onClick={() => setEditing("new")}>
           <Plus size={14} />
           New label
         </button>

@@ -23,7 +23,7 @@ export default function About({ updates }: { updates: Updates }) {
             : "Loading version…"}
         </p>
       </div>
-      <section className="rounded-2xl border border-hairline p-4" aria-label="Updates">
+      <section data-setting="Updates" className="rounded-2xl border border-hairline p-4" aria-label="Updates">
         <div className="flex items-center gap-1">
           <div className="flex items-center gap-2 text-[13px] font-semibold" role="status">
             {busy ? (

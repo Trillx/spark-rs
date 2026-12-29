@@ -182,11 +182,12 @@ export default function RulesPage() {
       <div className="mb-6">
         <DescribeRule key={described} onDescribe={(describe) => setBuilding({ describe })} />
         <div className="mt-3 flex flex-wrap gap-2">
-          <button className="btn btn-primary btn-sm h-8 gap-1.5 rounded-lg" onClick={() => setBuilding({})}>
+          <button data-setting="New rule" className="btn btn-primary btn-sm h-8 gap-1.5 rounded-lg" onClick={() => setBuilding({})}>
             <Plus size={14} /> New rule
           </button>
           {rules !== null && rules.length > 0 && (
             <button
+              data-setting={examples ? undefined : "Start from an example"}
               className="btn btn-sm h-8 rounded-lg"
               aria-expanded={examples}
               onClick={() => setExamples((on) => !on)}
@@ -198,7 +199,7 @@ export default function RulesPage() {
       </div>
 
       {gallery && (
-        <section className="mb-7">
+        <section className="mb-7" data-setting="Start from an example">
           <h3 className="mb-2 px-1 text-[13px] font-semibold text-text-2">Start from an example</h3>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             {RULE_EXAMPLES.map((example) => {
@@ -228,7 +229,7 @@ export default function RulesPage() {
       )}
 
       {ready && rules.length > 0 && (
-        <section className="mb-7">
+        <section className="mb-7" data-setting="Your rules">
           <h3 className="mb-2 flex items-center gap-1 px-1 text-[13px] font-semibold text-text-2">
             Your rules
             <Hint
@@ -477,7 +478,7 @@ function Activity({ rules, changed }: { rules: Rule[]; changed: number }) {
   }
 
   return (
-    <section className="mb-7">
+    <section className="mb-7" data-setting="Activity">
       <div className="mb-2 flex min-h-8 items-center gap-1 px-1">
         <h3 className="text-[13px] font-semibold text-text-2">Activity</h3>
         <Hint

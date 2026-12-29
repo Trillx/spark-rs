@@ -190,7 +190,9 @@ my mail data and saved passwords** in the uninstaller to remove them too.
 
 Settings (`Ctrl+,`) → Accounts → Add an account. Until the first account is
 added the app shows a demo mailbox. Throughout Settings, the small info icon
-after an option says what it does, with an example.
+after an option says what it does, with an example. To find a setting, start
+typing, or press `Ctrl+F`: other words for it work too, such as "startup" for
+Open at sign-in. `Enter` opens its page and lights it up.
 
 Mail is stored in `mail.sqlite` in the app's local data folder
 (`%LOCALAPPDATA%\dev.sparkrs.desktop` on Windows). Passwords and Microsoft
