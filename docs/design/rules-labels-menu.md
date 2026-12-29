@@ -31,7 +31,7 @@ and argument names those two TypeScript files call.
 ## Labels
 
 - One Auto-Label at most on an email, as before, and any number of the user's.
-  A list row shows the first two of the user's and "+1"; the open email all.
+  A list row shows the first two of the user's and "+1", or in a narrow list one label and "+2"; the open email all.
 - Put on by hand, by a rule, or by AI going by the label's description. One the
   user takes off isn't put back by AI or a rule.
 - AI is asked about an email's labels once, in the same request as its

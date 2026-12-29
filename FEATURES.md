@@ -33,7 +33,7 @@ Last full check: 2026-10-26.
 | Snooze | ✅ | Spark's presets, Someday, a time typed in words ("fri 3pm") or picked, and Discard Snooze; Snoozed lists mail by when it comes back, and the conversation returns to the top of the Inbox with a notification, or sooner if someone replies |
 | Set Aside | ✅ | Listed by when you set it aside; a new reply brings the conversation back to the Inbox |
 | Reminders | ✅ | On an email you send or any you have (H), at a preset, typed or picked time: only if it isn't answered, by them or by you, or either way. A forward or a vacation reply doesn't count as an answer (on Microsoft 365, a vacation reply is known only by its subject or sender). The email comes back to the top of the Inbox with a notification, and the Reminders list moves or removes them |
-| Mark as Done | ✅ | Done archives on the server, with six seconds to undo |
+| Mark as Done | ✅ | Done archives on the server; Undo in the toast, or `Ctrl+Z` for a minute, back through several |
 | Swipe Actions | ➖ | An iOS feature in Spark; spark-rs is a desktop app |
 | Command Center | ✅ | `Ctrl+K` lists every action with its shortcut |
 | Quick Replies | ➖ | An iOS feature in Spark; the +AI quick replies below work |

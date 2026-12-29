@@ -67,10 +67,20 @@ export function assistantSuggestions(open: { subject: string; attachment?: strin
 
 /**
  * The floating "Ask me anything..." button at the bottom right of the mail. Hovering it raises
- * a few questions to ask; clicking one asks it.
+ * a few questions to ask; clicking one asks it. `small`, over mail, it's only its icon until it's
+ * hovered, to cover as little of the mail as it can.
  */
-export function AssistantPill({ suggestions, onAsk }: { suggestions: string[]; onAsk: (question?: string) => void }) {
+export function AssistantPill({
+  suggestions,
+  small,
+  onAsk,
+}: {
+  suggestions: string[];
+  small: boolean;
+  onAsk: (question?: string) => void;
+}) {
   const [hover, setHover] = useState(false);
+  const folded = small && !hover;
   return (
     <div
       className="absolute bottom-[18px] right-[18px] z-30 flex flex-col items-end gap-3"
@@ -97,13 +107,13 @@ export function AssistantPill({ suggestions, onAsk }: { suggestions: string[]; o
       <button
         aria-label="Open AI Assistant"
         className={`rounded-3xl p-px shadow-[0_4px_15px_rgba(0,0,0,0.1)] transition-[width] duration-150 ease-linear ${
-          hover ? "w-[300px] bg-ai-gradient" : "w-[240px] bg-ai-gradient-soft"
+          hover ? "w-[300px] bg-ai-gradient" : `${small ? "w-[42px]" : "w-[240px]"} bg-ai-gradient-soft`
         }`}
         onClick={() => onAsk()}
       >
-        <span className="flex h-10 items-center gap-2 rounded-3xl bg-base-100 pl-3 pr-2 text-sm text-text-2">
+        <span className="flex h-10 items-center gap-2 overflow-hidden whitespace-nowrap rounded-3xl bg-base-100 pl-[11px] pr-2 text-sm text-text-2">
           <Sparkles size={18} className="shrink-0 text-secondary" />
-          Ask me anything...
+          {!folded && "Ask me anything..."}
         </span>
       </button>
     </div>

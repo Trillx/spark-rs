@@ -37,7 +37,8 @@ use crate::unsubscribe::{self, Unsubscribed};
 use crate::{Error, OLDER_STEP, Result, Service, parse, search, smtp};
 
 /// How long a local change waits before it's pushed: longer than the UI's
-/// undo window, so an undone change never reaches the server.
+/// Undo toast, so a change undone from it never reaches the server. One
+/// undone later, with Ctrl+Z, is pushed as a change of its own.
 pub const SETTLE_MS: i64 = 6_000;
 /// A send that failed on the network is retried after this long.
 const SEND_RETRY_MS: i64 = 60_000;

@@ -158,7 +158,7 @@ function MessageRow({
       <span className={done ? "opacity-50" : ""}>
         <Avatar name={to?.first ?? m.from} account={m.account} />
       </span>
-      <div className={`min-w-0 pl-2.5 ${done ? "text-text-2" : ""}`}>
+      <div className={`@container min-w-0 pl-2.5 ${done ? "text-text-2" : ""}`}>
         <div className="flex h-5 items-center gap-1">
           {to ? (
             <span className="flex min-w-0 items-center gap-1 text-sm leading-5" data-tip={m.to?.join(", ")}>

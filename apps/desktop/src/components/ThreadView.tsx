@@ -302,6 +302,7 @@ export default function ThreadView({
   // Spark's pin to the bottom: read to the end, a new email in the conversation comes into
   // view as it arrives. The user's own reply does from wherever they sent it.
   const atEnd = useRef(false);
+  const readToEnd = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight < END_SLACK;
   const count = useRef(conversation.length);
   useEffect(() => {
     // Measured as it opens, and again whenever bodies load or cards open: a conversation that
@@ -309,7 +310,7 @@ export default function ThreadView({
     // A new email's own growth comes after the effect below has looked.
     const el = scrollRef.current;
     if (!el) return;
-    const measure = () => (atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24);
+    const measure = () => (atEnd.current = readToEnd(el));
     measure();
     const resized = new ResizeObserver(measure);
     resized.observe(el);
@@ -477,11 +478,11 @@ export default function ThreadView({
       {finding && <FindBar root={scrollRef} focus={findFocus} onClose={() => setFinding(false)} />}
       <OverlayScroll
         className="min-h-0 flex-1"
-        viewportClassName="px-3 pb-8"
+        viewportClassName="px-3 pb-[72px]"
         viewportRef={scrollRef}
         onScroll={(e) => {
           const el = e.currentTarget;
-          atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+          atEnd.current = readToEnd(el);
           // Once shrunk, it stays so until the top; it only shrinks when there's
           // more to scroll than it gives back, so it can't flicker.
           setScrolled((was) => el.scrollTop > 0 && (was || el.scrollHeight - el.clientHeight > HEADER_SLACK));
@@ -542,6 +543,12 @@ export default function ThreadView({
     </>
   );
 }
+
+/**
+ * This close to its end, a conversation is read. Most of it is the space (72px) that lets the last
+ * email's Reply scroll clear of the assistant's pill, which floats over the bottom right.
+ */
+const END_SLACK = 64;
 
 /** More than the subject gives back when it shrinks to a line. */
 const HEADER_SLACK = 48;

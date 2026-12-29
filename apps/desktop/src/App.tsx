@@ -57,6 +57,7 @@ import {
   ThumbsDown,
   ThumbsUp,
   Trash2,
+  Undo2,
   UserPlus,
   Zap,
   ZoomIn,
@@ -199,6 +200,7 @@ import ListIcon from "./components/ListIcon";
 import Sidebar, { type SidebarActions, type SidebarMode } from "./components/Sidebar";
 import { reduceSummary, startSummary, type SummaryState } from "./components/SummaryCard";
 import ThreadView, { type ThreadActions } from "./components/ThreadView";
+import { UNDO_MS, undoHistory } from "./lib/undoHistory";
 import UndoToast, { TOAST_MS, type ToastData, type ToastIcon } from "./components/UndoToast";
 import { CaptionButtons, DragStrip } from "./components/WindowChrome";
 import AssistantPanel, {
@@ -300,6 +302,8 @@ import {
   SIDEBAR_RAIL,
   clamp,
   effectiveListWidth,
+  loadListWidth,
+  saveListWidth,
   useTwoColumns,
   useWindowWidth,
 } from "./lib/panes";
@@ -553,6 +557,7 @@ const ICONS = {
   unsubscribe: { Icon: MailX, className: "text-primary" },
   zoom: { Icon: ZoomIn, className: "text-primary" },
   agent: { Icon: Bot, className: "text-primary" },
+  undo: { Icon: Undo2, className: "text-primary" },
 } satisfies Record<string, ToastIcon>;
 
 /** How often the Home Screen's timers run: the inactivity timeout, focus times, a new day. */
@@ -580,6 +585,9 @@ const LIST_KEYS = new Set<ActionId>([
   "acceptAll",
   "blockAll",
 ]);
+
+/** Which list a view shows, to tell whether two show the same one. */
+const placeOf = (v: ListView) => JSON.stringify([v.folder, v.account, v.sub, v.search]);
 
 /** Failures stay up longer than undo toasts. */
 const ERROR_TOAST_MS = 10_000;
@@ -616,6 +624,9 @@ export default function App() {
     ),
   );
   const [view, setView] = useState<ListView>(() => ({ ...INITIAL_VIEW, mode: loadInboxMode("all") }));
+  /** The view as it is now, for an undo made renders ago. */
+  const viewNow = useRef(view);
+  viewNow.current = view;
   /**
    * Messages read during this visit to the list. They keep their place until the list changes, as
    * in Spark: their Smart Inbox card, an `is:unread` search or smart folder, the Home Screen feed.
@@ -660,7 +671,7 @@ export default function App() {
   const [seen, setSeen] = useState<number[]>(loadSeen);
   /** A search being saved as a smart folder, while its name is asked for. */
   const [savingSearch, setSavingSearch] = useState<string | null>(null);
-  const [listWidth, setListWidth] = useState(LIST_MIN);
+  const [listWidth, setListWidth] = useState(loadListWidth);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [composerKey, setComposerKey] = useState(0);
   const [composerFull, setComposerFull] = useState(false);
@@ -751,6 +762,9 @@ export default function App() {
   const [toast, setToast] = useState<ToastData | null>(null);
   const toastNow = useRef<ToastData | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
+  const toastId = useRef(0);
+  /** What Ctrl+Z steps back through, once a change's toast is gone too. */
+  const [undoSteps] = useState(undoHistory);
   const updates = useUpdates((build) => showToast(`Updated to build ${build}`));
   const searchRef = useRef<HTMLInputElement>(null);
   /** The list's and the reader's scrolling elements, for Page Up/Down, Home and End. */
@@ -1476,6 +1490,7 @@ export default function App() {
         const exists = (id: number) => loaded.some((a) => a.id === id);
         clearContent();
         sendings.clear();
+        undoSteps.clear();
         setSummaries(new Map());
         setSticky(new Set());
         setView((v) => (v.account !== "all" && !exists(v.account) ? { ...v, account: "all", sub: null } : v));
@@ -1625,7 +1640,8 @@ export default function App() {
           (error) => showToast(`Couldn't stop it: ${String(error)}`, undefined, ICONS.error),
         ),
       ICONS.agent,
-      { duration: Math.max(e.sendAt - Date.now(), TOAST_MS) },
+      // Only from its toast: stepping back through one's own changes mustn't stop an agent's email.
+      { duration: Math.max(e.sendAt - Date.now(), TOAST_MS), undoFor: 0 },
     );
   }
 
@@ -1636,15 +1652,21 @@ export default function App() {
     );
   }
 
-  /** `options.actionLabel` replaces Undo, e.g. "Edit"; such toasts don't answer Ctrl+Z. */
+  /**
+   * `options.actionLabel` replaces Undo, e.g. "Edit"; such toasts don't answer Ctrl+Z. An Undo does, for `undoFor`
+   * ms: for as long as a toast with a `duration` of its own shows, as a send is final then, else for UNDO_MS.
+   */
   function showToast(
     text: string,
     undo?: () => unknown,
     icon?: ToastIcon,
-    options: Pick<ToastData, "actionLabel" | "duration"> = {},
+    { undoFor, ...options }: Pick<ToastData, "actionLabel" | "duration"> & { undoFor?: number } = {},
   ) {
     window.clearTimeout(toastTimer.current);
-    const next = { id: Date.now(), text, undo, icon, ...options };
+    const next = { id: ++toastId.current, text, undo, icon, ...options };
+    if (undo && !options.actionLabel) {
+      undoSteps.add({ id: next.id, text, undo, until: Date.now() + (undoFor ?? options.duration ?? UNDO_MS) });
+    }
     setToast(next);
     // At once, for a window deciding whether it can close (an Undo keeps it open).
     toastNow.current = next;
@@ -1662,14 +1684,15 @@ export default function App() {
     toastNow.current = null;
   }
 
-  function undoToast() {
-    window.clearTimeout(toastTimer.current);
+  /** Undoes a change: the one the toast shows, or with Ctrl+Z an earlier one, which a toast then names. */
+  function undoStep(step: Pick<ToastData, "id" | "text" | "undo">) {
+    undoSteps.drop(step.id);
+    if (toastNow.current?.id === step.id) closeToast(step.id);
+    else showToast(`Undone: ${step.text}`, undefined, ICONS.undo);
     // Undo that's still putting things back (a send cancelled, its draft reopened) keeps a
     // conversation's own window open till it's done.
-    const work = toast?.undo?.();
+    const work = step.undo?.();
     if (work instanceof Promise) void track(work);
-    setToast(null);
-    toastNow.current = null;
     // A conversation's own window, undoing what took it off its conversation, shows it again.
     if (THREAD_WINDOW !== null) setOpenId((id) => id ?? THREAD_WINDOW);
   }
@@ -1734,9 +1757,11 @@ export default function App() {
         ? movedOn(after, changed)
         : (changed ?? [...before]).filter((id) => before.has(id) && !remaining.has(id));
     const cursor = { selectedId, openId };
+    const place = placeOf(view);
     moveOffMessages(leaving);
     return () => {
-      if (leaving.length) {
+      // Undone from another list, the one that's open keeps its own cursor.
+      if (leaving.length && placeOf(viewNow.current) === place) {
         setSelectedId(cursor.selectedId);
         setOpenId(cursor.openId);
       }
@@ -3341,8 +3366,8 @@ export default function App() {
   }
 
   /**
-   * Deletes a saved draft once the Undo toast is gone (sooner if another toast
-   * replaces it); until then it's out of the lists. `undo` also runs on Undo.
+   * Deletes a saved draft once the time to undo it is over; until then it's out of
+   * the lists. `undo` also runs on Undo.
    */
   function discardLater(ids: number[], undo?: () => unknown, text = "Draft discarded") {
     if (!ids.length) {
@@ -3375,6 +3400,7 @@ export default function App() {
         return undo?.();
       },
       ICONS.trash,
+      { undoFor: TOAST_MS },
     );
   }
 
@@ -4031,9 +4057,13 @@ export default function App() {
       if (palette || settingsPage || (isInsideOverlay(e.target) && !inAssistant)) return;
       const typing = isTypingTarget(e.target) || inAssistant;
       if (isModShortcut(e) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "z") {
-        if (!typing && toast?.undo && !toast.actionLabel) {
+        if (typing) return;
+        // With the mail out of sight, only what a toast says: anything else would change unseen.
+        const step =
+          toast?.undo && !toast.actionLabel ? toast : calendarOpen || homeShown ? undefined : undoSteps.newest(Date.now());
+        if (step) {
           e.preventDefault();
-          undoToast();
+          undoStep(step);
         }
         return;
       }
@@ -5508,7 +5538,11 @@ export default function App() {
               {twoColumns && (
                 <Splitter
                   width={listWidthUsed}
-                  onResize={(w) => setListWidth(clamp(w, LIST_MIN, Math.min(LIST_MAX, container - READER_MIN)))}
+                  onResize={(w) => {
+                    const width = clamp(w, LIST_MIN, Math.min(LIST_MAX, container - READER_MIN));
+                    setListWidth(width);
+                    saveListWidth(width);
+                  }}
                 />
               )}
             </section>
@@ -5542,7 +5576,7 @@ export default function App() {
             </section>
           )}
           {!assistantOpen && !draft && !homeShown && !calendarOpen && !pickedRows.length && windowWidth >= ASSISTANT_MIN_WIDTH && (
-            <AssistantPill suggestions={assistantSuggestions(openMessage)} onAsk={(q) => openAssistant(q)} />
+            <AssistantPill small={!twoColumns || openMessage !== null} suggestions={assistantSuggestions(openMessage)} onAsk={(q) => openAssistant(q)} />
           )}
           <AssistantPanel
             open={assistantOpen}
@@ -5778,7 +5812,7 @@ export default function App() {
           />
         )}
 
-        {toast && <UndoToast toast={toast} left={THREAD_WINDOW !== null ? 16 : sidebarSpace + 16} onUndo={undoToast} />}
+        {toast && <UndoToast toast={toast} left={THREAD_WINDOW !== null ? 16 : sidebarSpace + 16} onUndo={() => undoStep(toast)} />}
       </div>
       </RemindersContext>
     </AccountsContext>

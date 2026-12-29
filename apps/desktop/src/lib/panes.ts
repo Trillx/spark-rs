@@ -6,13 +6,25 @@ export const SIDEBAR_DEFAULT = 240;
 export const SIDEBAR_MIN = 150;
 export const SIDEBAR_MAX = 335;
 export const LIST_MIN = 362;
-export const LIST_MAX = 464;
+export const LIST_MAX = 720;
 export const READER_MIN = 590;
 /** Two columns drop to one below this reader width (10px hysteresis against READER_MIN). */
 export const READER_COLLAPSE = 580;
 
 export function clamp(value: number, min: number, max: number) {
   return Math.max(min, Math.min(max, value));
+}
+
+const LIST_KEY = "spark-rs:list-width";
+
+/** The message list's width as last dragged, kept on this machine like the theme. */
+export function loadListWidth() {
+  const saved = Number(localStorage.getItem(LIST_KEY));
+  return Number.isFinite(saved) ? clamp(saved, LIST_MIN, LIST_MAX) : LIST_MIN;
+}
+
+export function saveListWidth(width: number) {
+  localStorage.setItem(LIST_KEY, String(width));
 }
 
 export function useWindowWidth() {

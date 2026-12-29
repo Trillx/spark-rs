@@ -58,8 +58,8 @@ Created in [T3 Code](https://t3.codes).
   Gmail with an app password, and any IMAP server, in one inbox.
 - **Fast triage.** Done, snooze, pin, Set Aside, Remind Me and Priority on
   single keys, snooze and reminder times typed in words ("fri 3pm"),
-  Ctrl+K for every command, and six seconds to undo Done, Delete or a move
-  before the server sees it.
+  Ctrl+K for every command, and Ctrl+Z to step back through what you did in
+  the last minute.
 - **+AI on your own key.** Summaries, quick replies, and writing and rewriting
   in the composer, through Anthropic, OpenAI, or an OpenAI-compatible server
   such as Ollama on your own computer. The AI Assistant answers questions
@@ -244,6 +244,15 @@ window; Done archives (All Mail on Gmail). Snooze, Set Aside, reminders,
 Priority and new-sender screening stay on this computer. On other IMAP
 servers, spark-rs saves a copy of what you send to the Sent folder if the
 server doesn't.
+
+Ctrl+Z undoes your last change, and pressed again, the ones before it, each for
+a minute. After the 6 seconds the server is told to put the mail back too. A
+sent email can be undone only until it goes out, and a deleted draft for 5
+seconds.
+
+Drag the line between the list and the open email to make the list wider or
+narrower. It stays that way on this computer; double-click the line to reset
+it. A narrow list shows one label per email and how many more there are.
 
 On IMAP servers, moving mail requires MOVE or UIDPLUS, and removing old
 server drafts requires UIDPLUS. The app reports an error when safe removal
@@ -578,8 +587,9 @@ kept in Windows Credential Manager, not in a settings file.
 ### AI Assistant
 
 **Ask me anything...** at the bottom right of the mail (or `Ctrl+Shift+C`, or
-AI Assistant in `Ctrl+K`) opens a chat beside your mail. Hover over the button
-for a few questions to start with. The assistant searches and reads your
+AI Assistant in `Ctrl+K`) opens a chat beside your mail. While an email is
+open, the button is only its icon. Hover over it for a few questions to start
+with. The assistant searches and reads your
 email and looks at your calendar to answer. Each email it relies on is a
 small number in the answer, listed under Sources, and clicking one opens
 that email. "This email" means the one open in the reader.
