@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>spark-rs</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#f5f6f8" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#1f2124" media="(prefers-color-scheme: dark)" />
+    <link rel="manifest" href="/app.webmanifest" />
+    <link rel="icon" href="/icon.png" />
+    <link rel="apple-touch-icon" href="/icon.png" />
+    <link rel="stylesheet" href="/app.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <img src="/icon.png" alt="" width="40" height="40" />
+        <h1>spark-rs</h1>
+      </header>
+
+      <p id="problem" role="alert" hidden></p>
+
+      <section id="install" hidden>
+        <h2>Add spark-rs to your Home Screen</h2>
+        <p>iPhone and iPad allow notifications only from apps on the Home Screen.</p>
+        <ol>
+          <li>Tap Share in Safari.</li>
+          <li>Tap Add to Home Screen, then Add.</li>
+          <li>Open spark-rs from the Home Screen.</li>
+        </ol>
+      </section>
+
+      <form id="pair" hidden>
+        <h2>Pair this device</h2>
+        <p>On your server, run <code>spark-server pair</code> and enter the code it prints.</p>
+        <label for="code">Pairing code</label>
+        <input id="code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX" required />
+        <label for="name">Name of this device</label>
+        <input id="name" maxlength="40" required />
+        <button class="primary">Pair</button>
+      </form>
+
+      <div id="home" hidden>
+        <section>
+          <h2>Notifications</h2>
+          <p id="push-state"></p>
+          <div class="buttons">
+            <button id="push-on" class="primary" hidden>Turn on notifications</button>
+            <button id="test" hidden>Send a test</button>
+            <button id="push-off" hidden>Turn off</button>
+          </div>
+          <label for="notify">Notify all my devices about</label>
+          <select id="notify">
+            <option value="people">Mail from people</option>
+            <option value="priority">Priority mail</option>
+            <option value="all">All new mail</option>
+            <option value="off">Nothing</option>
+          </select>
+        </section>
+
+        <section>
+          <h2>Recent</h2>
+          <ul id="recent"></ul>
+          <p id="no-recent">New mail that notifies you shows here.</p>
+        </section>
+
+        <section>
+          <h2>Accounts</h2>
+          <ul id="accounts"></ul>
+        </section>
+
+        <section>
+          <h2>Devices</h2>
+          <ul id="devices"></ul>
+        </section>
+      </div>
+    </main>
+    <template id="row">
+      <li>
+        <div>
+          <strong></strong>
+          <span></span>
+        </div>
+        <time></time>
+      </li>
+    </template>
+  </body>
+</html>

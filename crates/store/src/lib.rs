@@ -14,7 +14,7 @@ use std::path::Path;
 use std::sync::LazyLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
 mod automation;
@@ -797,6 +797,42 @@ impl Store {
 
     pub fn open_in_memory() -> Result<Self> {
         Self::configure(Connection::open_in_memory()?)
+    }
+
+    /// Copies the mailbox file `from`, which stays as it is, to `to`, which
+    /// mustn't exist yet, for another computer to go on from. What waited to
+    /// go out stays with the original (`forget_outgoing`). `None` if a newer
+    /// spark-rs wrote it than this one can read.
+    pub fn copy(from: &Path, to: &Path) -> Result<Option<Self>> {
+        let version = |conn: &Connection| -> Result<i64> {
+            conn.query_row("PRAGMA user_version", [], |row| row.get(0))
+        };
+        let source = Connection::open_with_flags(
+            from,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        if version(&source)? > version(&Self::open_in_memory()?.conn)? {
+            return Ok(None);
+        }
+        source.execute("VACUUM INTO ?1", [to.to_string_lossy()])?;
+        let copy = Self::open(to)?;
+        copy.forget_outgoing()?;
+        Ok(Some(copy))
+    }
+
+    /// Drops everything waiting to go to the mail servers: queued mail,
+    /// changes to emails, drafts and labels. The emails stay as they are here.
+    fn forget_outgoing(&self) -> Result<()> {
+        self.conn.execute_batch(
+            "BEGIN;
+             DELETE FROM outbox;
+             DELETE FROM sent_copies;
+             DELETE FROM draft_uploads;
+             DELETE FROM draft_removals;
+             DELETE FROM label_pushes;
+             UPDATE messages SET changed_at = 0 WHERE changed_at != 0;
+             COMMIT;",
+        )
     }
 
     fn configure(conn: Connection) -> Result<Self> {

@@ -5408,3 +5408,54 @@ fn idle_reminder_checks_dont_scan_the_mailbox() {
     );
     assert_eq!(store.conn.total_changes(), writes);
 }
+
+#[test]
+fn a_copied_mailbox_leaves_what_waits_to_go_out_behind() {
+    let dir = std::env::temp_dir().join(format!("spark-store-copy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (from, to) = (dir.join("mail.sqlite"), dir.join("copy.sqlite"));
+    let mut store = Store::open(&from).unwrap();
+    let account = store
+        .add_account(&NewAccount {
+            kind: AccountKind::Imap,
+            email: "me@example.com",
+            name: "Me",
+            label: "Me",
+            config: "{}",
+        })
+        .unwrap()
+        .id;
+    let Added::New(id) = store
+        .add_incoming(&incoming(account, 1, "ana@example.com"), false)
+        .unwrap()
+    else {
+        panic!("not stored");
+    };
+    let done = Patch {
+        state: Some(MessageState::Done),
+        ..Default::default()
+    };
+    store.update(id, &done, 1_000).unwrap();
+    store.queue_send(account, "{}", 1_000, &[]).unwrap();
+
+    let copy = Store::copy(&from, &to).unwrap().unwrap();
+    assert_eq!(copy.message(id).unwrap().unwrap().state, MessageState::Done);
+    assert!(copy.due_sends(account, 5_000).unwrap().is_empty());
+    assert!(copy.pending(account, 5_000, 0).unwrap().is_empty());
+    // The original still sends and pushes them.
+    assert_eq!(store.due_sends(account, 5_000).unwrap().len(), 1);
+    assert_eq!(store.pending(account, 5_000, 0).unwrap().len(), 1);
+
+    // One from a newer spark-rs isn't touched, nor a copy written over.
+    assert!(Store::copy(&from, &to).is_err());
+    store
+        .conn
+        .pragma_update(None, "user_version", 9_999)
+        .unwrap();
+    let newer = dir.join("newer.sqlite");
+    assert!(Store::copy(&from, &newer).unwrap().is_none());
+    assert!(!newer.exists());
+    drop((store, copy));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

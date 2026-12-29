@@ -16,22 +16,9 @@ use crate::agents::Access;
 use crate::alerts::Alerts;
 use crate::background;
 use crate::meetings::Meetings;
+pub use spark_alerts::NotifyFor;
 
 const FILE_NAME: &str = "prefs.json";
-
-/// Which new mail shows a notification.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum NotifyFor {
-    /// Spark's smart notifications: mail from people, not notifications or
-    /// newsletters.
-    #[default]
-    People,
-    All,
-    /// Only Priority mail: from Priority senders, or in Priority conversations.
-    Priority,
-    Off,
-}
 
 /// What copying an email's sign-in code does to the email.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,7 +64,7 @@ pub struct Prefs {
     /// A notification when snoozed mail comes back.
     pub snooze_alert: bool,
     /// New mail with a sign-in code notifies, with a button that copies the
-    /// code, even from senders `notify` leaves out (`notify::alerts`).
+    /// code, even from senders `notify` leaves out (`spark_alerts::alerts`).
     pub code_alerts: bool,
     /// What copying a sign-in code does to its email.
     pub after_code_copy: AfterCodeCopy,

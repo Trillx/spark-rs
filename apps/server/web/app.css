@@ -1,0 +1,189 @@
+/* The desktop app's light and dark colors (apps/desktop/src/styles.css). */
+:root {
+  color-scheme: light dark;
+  --back: light-dark(#f5f6f8, #1f2124);
+  --card: light-dark(#ffffff, #282a2e);
+  --line: light-dark(#dfe2e7, #3a3e44);
+  --text: light-dark(#141414, #dee3eb);
+  --quiet: light-dark(#5d6470, #9aa3b0);
+  --primary: light-dark(#006ce0, #439fff);
+  --on-primary: light-dark(#ffffff, #0d1420);
+  --error: light-dark(#c42525, #ff8080);
+}
+
+* {
+  box-sizing: border-box;
+  min-width: 0;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+body {
+  margin: 0;
+  background: var(--back);
+  color: var(--text);
+  font: 16px/1.45 system-ui, sans-serif;
+}
+
+main {
+  max-width: 560px;
+  margin: 0 auto;
+  padding: calc(16px + env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
+    calc(32px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+}
+
+header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+h1 {
+  margin: 0;
+  font-size: 22px;
+}
+
+h2 {
+  margin: 0 0 8px;
+  font-size: 17px;
+}
+
+section,
+form {
+  margin-bottom: 16px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--card);
+}
+
+p,
+ol {
+  margin: 0 0 12px;
+}
+
+ol {
+  padding-left: 22px;
+}
+
+#problem {
+  color: var(--error);
+}
+
+label {
+  display: block;
+  margin: 12px 0 4px;
+  color: var(--quiet);
+  font-size: 14px;
+}
+
+input,
+select,
+button {
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--back);
+  color: inherit;
+  font: inherit;
+}
+
+input,
+select {
+  width: 100%;
+}
+
+#code {
+  font-family: ui-monospace, monospace;
+  text-transform: uppercase;
+}
+
+button.primary {
+  border-color: transparent;
+  background: var(--primary);
+  color: var(--on-primary);
+  font-weight: 600;
+}
+
+form button {
+  width: 100%;
+  margin-top: 16px;
+}
+
+button:disabled {
+  opacity: 0.6;
+}
+
+:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+}
+
+ul li + li {
+  border-top: 1px solid var(--line);
+}
+
+ol li {
+  display: list-item;
+  padding: 2px 0;
+}
+
+li div {
+  flex: 1;
+}
+
+li strong,
+li span {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+li span,
+time,
+#no-recent {
+  color: var(--quiet);
+  font-size: 14px;
+}
+
+li span {
+  white-space: pre-line;
+}
+
+#recent span {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+time {
+  flex: none;
+  align-self: flex-start;
+}
+
+li.bad span {
+  color: var(--error);
+}

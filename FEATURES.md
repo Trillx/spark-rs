@@ -24,7 +24,7 @@ Last full check: 2026-10-26.
 | Feature | spark-rs | Notes |
 |---|:-:|---|
 | Unlimited Email Accounts | ✅ | Microsoft 365 through Microsoft Graph, Gmail, and any IMAP server |
-| Cross-Device Sync | ➖ | There's no sync server. Mail, read, Done, pins and folders go through your mail servers, so every device sees them, and so do your own labels in Gmail and Microsoft 365 accounts; snooze, Set Aside, reminders, rules, Priority and Gatekeeper decisions stay on the computer you set them on |
+| Cross-Device Sync | 🟡 | Mail, read, Done, pins and folders go through your mail servers, so every device sees them, and so do your own labels in Gmail and Microsoft 365 accounts. `spark-server`, on a Linux computer of your own that's always on, notifies your phone of new mail (not yet tried with a real account or phone). Missing: mail in the phone's web app, and syncing snooze, Set Aside, reminders, rules, Priority and Gatekeeper decisions, which stay on the computer you set them on |
 | Smart Inbox | ✅ | Priority, Pins, Invitations, People, Responses, Notifications and Newsletters as cards (each can be turned off or show more), or as one focused list; a sender can be moved to another category; a starred folder's unread mail shows as a card of its own, unless Settings → Inbox turns that off |
 | Unified Inbox | ✅ | Every account in one inbox, with a row per account to see one alone; Set Aside, Reminders and the other lists then show only that account's mail too |
 | Smart Search | 🟡 | Full-text search on your computer and on each mail server, in every account or just the one you're in, with `from:`, `has:attachment`, `is:unread` and `date:today`, search by sender and recent searches; no plain-language searches such as "PDFs from Anna last week" |

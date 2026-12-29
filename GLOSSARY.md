@@ -1,7 +1,8 @@
 # spark-rs
 
 Spark-style email for Windows. These terms cover how a copy of spark-rs gets
-onto a computer and stays current.
+onto a computer and stays current, how it sorts mail, and how other devices
+reach it.
 
 ## Language
 
@@ -58,3 +59,17 @@ _Avoid_: Label, mailbox
 **Smart folder**:
 A saved search, shown as a list. No email is kept in it.
 _Avoid_: Virtual folder, saved search
+
+### Other devices
+
+**Server**:
+A Linux computer of the user's own that's always on and runs `spark-server`.
+_Avoid_: Cloud, relay, sync server
+
+**Device**:
+A phone or computer the server lets in, through its web app.
+_Avoid_: Client, session
+
+**Pairing code**:
+The code the server prints that lets one device in, once, for ten minutes.
+_Avoid_: Password, PIN, token

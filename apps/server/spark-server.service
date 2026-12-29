@@ -1,0 +1,13 @@
+# systemd user unit. See "Your phone" in the README.
+[Unit]
+Description=spark-rs server
+
+[Service]
+ExecStart=%h/.cargo/bin/spark-server run
+Restart=always
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

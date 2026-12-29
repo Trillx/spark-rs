@@ -29,11 +29,11 @@ and the +AI tools, rebuilt as a Windows app with a Rust core. Windows on ARM
 (`aarch64-pc-windows-msvc`) was the first target, and Windows x64 works too.
 
 It differs from Spark on purpose in a few places. AI runs on your own
-Anthropic, OpenAI or OpenAI-compatible account. There's no sync server: the
-app talks to your mail servers itself, so snooze, Set Aside, reminders,
-Priority and new-sender screening stay on the computer you set them on. Gmail
-signs in with an app password. Nothing goes through spark-rs's servers, because there aren't
-any.
+Anthropic, OpenAI or OpenAI-compatible account. The app talks to your mail
+servers itself, so snooze, Set Aside, reminders, Priority and new-sender
+screening stay on the computer you set them on. Gmail signs in with an app
+password. Nothing goes through spark-rs's servers, because there aren't any;
+notifications on your phone come from [a server of your own](#your-phone).
 
 Created in [T3 Code](https://t3.codes).
 
@@ -418,6 +418,73 @@ when you sign in to Windows.
 
 Starting spark-rs again while it runs brings the running window forward.
 
+## Your phone
+
+`spark-server` runs on a Linux computer that's always on, and notifies your
+phone of new mail, with your PC off too. So far it only does that: reading and
+answering mail on the phone comes next. The desktop app stays in charge of your
+mailbox, and the server changes nothing in it: it never sends, moves or marks
+mail. Your rules don't run on it yet, so mail a rule files away notifies too.
+
+You need [Tailscale](https://tailscale.com) on the server and on the phone, with
+[HTTPS turned on](https://tailscale.com/kb/1153/enabling-https): it gives the
+server an address only your own devices can open.
+
+1. On the server, with Rust and a C compiler (`build-essential` on Ubuntu)
+   installed:
+
+   ```sh
+   git clone https://git.cafe/michael/spark-rs && cd spark-rs
+   cargo install --locked --path apps/server
+   ```
+
+2. Quit spark-rs on your PC from its icon in the notification area, and send its
+   mailbox to the server. In PowerShell, with your server's name:
+
+   ```powershell
+   tailscale file cp (Get-Item "$env:LOCALAPPDATA\dev.sparkrs.desktop\mail.sqlite*") my-server:
+   ```
+
+   You can open spark-rs again right after.
+
+3. On the server, bring the mailbox in, and sign in to each account it lists.
+   Passwords don't come along with the mailbox. For Gmail, use an app password;
+   for Microsoft 365, it gives you an address to open on any computer:
+
+   ```sh
+   mkdir mailbox && sudo tailscale file get mailbox && sudo chown -R "$USER" mailbox
+   spark-server import mailbox/mail.sqlite && rm -r mailbox
+   spark-server sign-in you@example.com
+   ```
+
+4. Keep it running, also while you're signed out, and share it with your devices:
+
+   ```sh
+   mkdir -p ~/.config/systemd/user
+   cp apps/server/spark-server.service ~/.config/systemd/user/
+   systemctl --user enable --now spark-server
+   sudo loginctl enable-linger "$USER"
+   tailscale serve status
+   sudo tailscale serve --bg --https=8446 http://127.0.0.1:8377
+   ```
+
+   If `tailscale serve status` already lists port 8446, pick another: serving on a
+   port that's taken replaces what's there.
+
+5. Open the address `tailscale serve` prints on your phone. On an iPhone or iPad
+   (iOS 16.4 or later), add it to the Home Screen and open it from there. Enter
+   the code that `spark-server pair` prints, and tap **Turn on notifications**.
+
+The page picks what notifies (mail from people, Priority mail, all or nothing),
+and lists recent notifications, your accounts and the devices that are let in.
+`spark-server devices` and `spark-server forget <number>` do that on the server.
+The browser maker's push service (Apple's or Google's, for example) carries each
+notification encrypted for your phone, so it sees when one goes, not what it says.
+
+Your mailbox's copy is in `~/.local/share/spark-server`, and so are the sign-ins,
+encrypted with the key in `~/.config/spark-server`. Whoever has both can read your
+mail, so keep them apart in backups.
+
 ## Sidebar and folders
 
 The sidebar starts as a narrow strip of icons. `/` or the ≡ button opens it
@@ -765,10 +832,12 @@ crates/store              SQLite storage: accounts, messages, folders, outbox, d
 crates/mail               IMAP/SMTP and Microsoft Graph: sync, sending, Microsoft sign-in
 crates/ai                 bring-your-own-key AI client (Anthropic, OpenAI-compatible)
 crates/documents          reads attachments for the AI Assistant: pictures, PDFs, Office files, text
+crates/alerts             which new mail notifies, and what the notification says
 crates/agent              how spark-cli reaches the running app (loopback port + token)
 apps/cli                  spark-cli: the command line and MCP server for AI agents, plus headless dev checks
 apps/desktop              desktop app UI: React + Tailwind + daisyUI (Vite)
 apps/desktop/src-tauri    desktop app shell (Tauri 2): accounts, sync workers, demo mailbox
+apps/server               spark-server: notifies phones of new mail from an always-on Linux computer, with its web app
 tools/cross               Docker image for building Windows binaries on Linux
 ```
 

@@ -1,0 +1,29 @@
+# One always-on server in charge of the mailbox
+
+Status: accepted, 2026-12-29
+
+Phones can't fetch mail in the background from a web app, so notifying them
+takes a computer that's always on. Mail itself already syncs through the mail
+servers. What only spark-rs knows (snooze, Set Aside, reminders, rules,
+Priority, Gatekeeper decisions) lives in one computer's `mail.sqlite`.
+
+**Decision.** The user can run `spark-server` on a Linux computer of their
+own. In the end it's in charge: it fetches, runs rules and Auto-Drafts, and
+keeps what only spark-rs knows. The desktop app and phones are its clients,
+the desktop app with a full copy that works offline and sends its changes when
+it's back. Without a server, the desktop app stays as it is, in charge of
+itself.
+
+- **Not two equals.** Two computers both running rules and Auto-Drafts would
+  write drafts twice and disagree about snoozes.
+- **Not end-to-end encrypted from the server.** It signs in to the mail
+  accounts and reads new mail to say what's in a notification, so it can't be
+  kept from reading it. Saved sign-ins are encrypted with a key kept in
+  another folder, and backups will be encrypted with a phrase of the user's.
+- **Not public.** It listens on localhost, and `tailscale serve` puts it on
+  the user's own devices. Each is let in with a one-time code as well.
+
+**On the way there.** Until the desktop app can be a client, it stays in
+charge, and the server's engine is read-only (`Engine::read_only`): it brings
+mail in and never sends, moves or labels. The copy it starts from leaves
+behind what was queued to go out (`Store::copy`).

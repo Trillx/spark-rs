@@ -1,0 +1,11 @@
+{
+  "name": "spark-rs",
+  "short_name": "spark-rs",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#1f2124",
+  "theme_color": "#1f2124",
+  "icons": [{ "src": "/icon.png", "sizes": "512x512", "type": "image/png" }]
+}

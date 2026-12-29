@@ -419,6 +419,8 @@ fn reconcile_every(older: usize) -> Duration {
 pub struct Engine {
     store: Arc<Mutex<Store>>,
     secrets: Arc<dyn Secrets>,
+    /// Its rounds only fetch (`read_only`).
+    read_only: bool,
     /// Microsoft access tokens and their expiry (Unix ms), in memory only.
     tokens: Mutex<HashMap<i64, (String, i64)>>,
     /// How each account's last calendar refresh went.
@@ -462,6 +464,7 @@ impl Engine {
         Self {
             store,
             secrets,
+            read_only: false,
             tokens: Mutex::new(HashMap::new()),
             calendars: Mutex::new(HashMap::new()),
             turns: Mutex::new(HashMap::new()),
@@ -476,6 +479,14 @@ impl Engine {
             send_ends: Mutex::new(HashMap::new()),
             sent_lately: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Rounds only bring mail in: they push no changes, drafts or labels,
+    /// and nothing is sent or filed in Sent. For a second copy of a mailbox,
+    /// where another one is in charge.
+    pub fn read_only(mut self) -> Self {
+        self.read_only = true;
+        self
     }
 
     /// Keeps downloaded attachments in `dir` (see `cache`), taking out
@@ -833,11 +844,15 @@ impl Engine {
     async fn round(&self, account_id: i64, round: &Round, report: &mut Report) -> Result<()> {
         let account = self.account(account_id)?;
         let now = now_ms();
-        let pending = self.store().pending(account_id, now, SETTLE_MS)?;
+        let pending = if self.read_only {
+            Vec::new()
+        } else {
+            self.store().pending(account_id, now, SETTLE_MS)?
+        };
         // Saves settle like other changes, so a burst of them goes up once.
         let settled = now - SETTLE_MS;
-        let draft_work = self.store().has_draft_work(account_id, settled)?;
-        let label_work = self.store().has_label_work(account_id)?;
+        let draft_work = !self.read_only && self.store().has_draft_work(account_id, settled)?;
+        let label_work = !self.read_only && self.store().has_label_work(account_id)?;
         let removals: HashSet<i64> = if draft_work {
             let removals = self.store().draft_removals(account_id)?;
             removals.iter().map(|r| r.id).collect()
@@ -1457,6 +1472,9 @@ impl Engine {
     /// Returns its stored id if that added any, for it to sync. Mail that
     /// can't be put there for `SENT_COPY_KEPT_MS` is given up on.
     pub async fn file_sent_copies(&self, account_id: i64, before: i64) -> Result<Option<i64>> {
+        if self.read_only {
+            return Ok(None);
+        }
         let copies = {
             let store = self.store();
             let mut copies = Vec::new();
@@ -2151,6 +2169,9 @@ impl Engine {
         mut trying: impl FnMut(i64),
         mut tell: impl FnMut(SendOutcome),
     ) -> Result<()> {
+        if self.read_only {
+            return Ok(());
+        }
         let due = self.store().due_sends(account_id, now_ms())?;
         for id in due {
             // Taken back or put off meanwhile.
@@ -6396,6 +6417,39 @@ mod tests {
         assert_eq!(bodyless(), [1], "the newest first");
         assert_eq!(engine.search_server(account.id, "zebra").await.unwrap(), 1);
         assert!(bodyless().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_read_only_engine_pushes_and_sends_nothing() {
+        let raw = b"Message-ID: <1@x>\r\nFrom: ana@x.com\r\n\r\nHello\r\n";
+        let server = ImapStandIn::start(7, vec![(1, raw.to_vec())]).await;
+        let mut store = Store::open_in_memory().unwrap();
+        let account = imap_account(&store, &server.server, 7);
+        let done = store_imap(&mut store, account.id, "INBOX", 1, raw);
+        let patch = spark_store::Patch {
+            state: Some(spark_store::MessageState::Done),
+            ..Default::default()
+        };
+        store.update(done, &patch, now_ms() - 60_000).unwrap();
+        store
+            .queue_send(account.id, "{}", now_ms() - 1, &[])
+            .unwrap();
+        let engine = Engine::new(Arc::new(Mutex::new(store)), Arc::new(TestSecrets)).read_only();
+
+        // With a change and a send due, there's still nothing to do.
+        engine.run(account.id, false).await.unwrap();
+        assert!(engine.send_due(account.id).await.unwrap().is_empty());
+        assert_eq!(
+            engine.file_sent_copies(account.id, now_ms()).await.unwrap(),
+            None
+        );
+        assert_eq!(server.counts().0, 0, "didn't even connect");
+
+        // A fetch leaves them be too.
+        let report = engine.run(account.id, true).await.unwrap();
+        assert_eq!((server.counts().0, report.pushed), (1, 0));
+        let waiting = engine.store().pending(account.id, now_ms(), 0).unwrap();
+        assert_eq!(waiting.len(), 1, "the change is still only here");
     }
 
     #[tokio::test]
