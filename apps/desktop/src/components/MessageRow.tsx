@@ -55,14 +55,21 @@ export const ROW_HEIGHT = 70;
  * Hover shows a Done circle in the leading column and swaps the date for the
  * row actions. Rows picked for a batch action show a check there instead.
  * The list scrolls the cursor's row into view.
+ * A Priority or pinned conversation with unread mail is lit until it's read,
+ * with how many are new; it breathes a few times when one arrives.
  * Memoized: most of the list's renders change none of its rows.
  */
 export default memo(MessageRow);
+
+/** New emails whose rows have breathed: scrolling or switching lists renders a row anew, but it stays still. */
+const breathed = new Set<number>();
 
 function MessageRow({
   message: m,
   count = 1,
   names,
+  freshCount = 0,
+  freshId,
   selected,
   picked = false,
   actions,
@@ -74,6 +81,9 @@ function MessageRow({
   count?: number;
   /** Who wrote in the conversation, in place of the sender. */
   names?: string;
+  /** Unread emails in a Priority or pinned conversation (see `freshIn`), and the newest one's id. */
+  freshCount?: number;
+  freshId?: number;
   selected: boolean;
   /** In the selection for a batch action. */
   picked?: boolean;
@@ -96,6 +106,8 @@ function MessageRow({
   const hover = inPriorityCard ? "hover:bg-priority-line/60" : "hover:bg-row-hover";
   const to = recipients ? recipientNames(m.to) : null;
   const weight = m.unread ? "font-semibold" : "font-medium";
+  const fresh = freshId !== undefined && !recipients;
+  const freshText = m.priority ? "text-priority" : "text-pin";
   const code = rowCode(m);
   useCodeExpiry(code ? m.timestamp : undefined);
   return (
@@ -111,10 +123,18 @@ function MessageRow({
       // Onto a sidebar list: a folder, Inbox, Archive, Trash, Spam or Pins.
       onPointerDown={(e) => dragMessage(e, m)}
       style={{ height: ROW_HEIGHT }}
-      className={`group grid cursor-default grid-cols-[28px_26px_minmax(0,1fr)] rounded-lg py-[5px] pr-2.5 ${
+      className={`group relative isolate grid cursor-default grid-cols-[28px_26px_minmax(0,1fr)] rounded-lg py-[5px] pr-2.5 ${
         selected || picked ? "bg-row-selected" : hover
       }`}
     >
+      {fresh && (
+        <span
+          key={freshId}
+          aria-hidden
+          onAnimationEnd={() => breathed.add(freshId)}
+          className={`fresh-glow ${freshText} ${breathed.has(freshId) ? "" : "fresh-breathe"}`}
+        />
+      )}
       <span className="flex h-5 items-center justify-center">
         {picked ? (
           <LeadingButton title="Deselect" picked onClick={() => actions.pick(m.id, false)} />
@@ -122,7 +142,13 @@ function MessageRow({
           <LeadingButton title="Move to Inbox" filled onClick={() => actions.done(m)} />
         ) : (
           <>
-            {m.unread && <span className="size-2 rounded-full bg-primary group-hover:hidden" />}
+            {m.unread && (
+              <span
+                className={`size-2 rounded-full group-hover:hidden ${
+                  !fresh ? "bg-primary" : m.priority ? "bg-priority" : "bg-pin"
+                }`}
+              />
+            )}
             <span className="hidden group-hover:contents">
               <LeadingButton title={hint("Done", "done")} onClick={() => actions.done(m)} />
             </span>
@@ -162,9 +188,18 @@ function MessageRow({
                       : undefined
             }
             className={`ml-auto flex shrink-0 items-center gap-1 pl-2 text-[11px] leading-5 group-hover:hidden ${
-              snoozed || returned || reminded ? "text-priority" : "text-text-2"
+              snoozed || returned || reminded ? "text-priority" : fresh ? freshText : "text-text-2"
             }`}
           >
+            {fresh && (
+              <span
+                className={`mr-0.5 h-4 rounded-[3px] px-1.5 font-semibold leading-4 text-[#1f1400] ${
+                  m.priority ? "bg-priority" : "bg-pin"
+                }`}
+              >
+                {freshCount > 99 ? "99+" : freshCount} new
+              </span>
+            )}
             {reminded ? (
               <>
                 <AlarmClock size={12} />
@@ -266,7 +301,7 @@ function MessageRow({
             </button>
           </div>
         ) : (
-          <div className="truncate text-[13px] leading-5 text-text-2">{m.snippet || "No content"}</div>
+          <div className={`truncate text-[13px] leading-5 ${fresh ? "text-base-content/85" : "text-text-2"}`}>{m.snippet || "No content"}</div>
         )}
       </div>
     </div>

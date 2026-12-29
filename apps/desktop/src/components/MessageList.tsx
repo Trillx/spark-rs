@@ -150,6 +150,8 @@ export default function MessageList(props: Props) {
       message={m}
       count={model.threads.get(m.id)?.count}
       names={model.threads.get(m.id)?.names}
+      freshCount={model.threads.get(m.id)?.fresh?.count}
+      freshId={model.threads.get(m.id)?.fresh?.newest}
       selected={m.id === selectedRow}
       picked={props.picked.has(m.id)}
       actions={rows}

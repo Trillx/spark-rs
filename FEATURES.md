@@ -44,7 +44,7 @@ Last full check: 2026-10-26.
 
 | Feature | spark-rs | Notes |
 |---|:-:|---|
-| Priority | ✅ | Priority conversations and Priority senders, whose mail is all Priority; the Priority card's size is in Settings → Priority |
+| Priority | ✅ | Priority conversations and Priority senders, whose mail is all Priority; the Priority card's size is in Settings → Priority. Beyond Spark: a Priority or pinned conversation with new mail stays lit, with how many are new, until you read it |
 | Gatekeeper | ✅ | Spark's three modes (before the Inbox, inside it, off); accept or block a new sender or a whole domain once for every account; colleagues, people you've written to and big companies get through without asking; blocked mail moves to a Blocked folder on the server |
 | Group by Sender & Domain | ✅ | A sender's or custom domain's mail folds into one row in the Inbox, opening as a list of its own |
 | Smart Folders | ✅ | Save any search as a smart folder, and edit its search, name and icon afterwards |

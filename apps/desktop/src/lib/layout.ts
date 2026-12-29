@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import type { AccountId, AccountView, BadgeCount, FolderView, GatekeeperMode, Label, Message } from "../types";
 import { AUTO_LABELS, inLabelList } from "./autoLabels";
-import { asThread, conversationOf, indexConversations, participantNames, type Conversations } from "./conversation";
+import { asThread, conversationOf, freshIn, indexConversations, participantNames, type Conversations, type Fresh } from "./conversation";
 import { datePeriod, futurePeriod } from "./format";
 import { showsRecipients } from "./recipients";
 import type { ActionId } from "./shortcuts";
@@ -108,6 +108,8 @@ export interface ThreadInfo {
   count: number;
   /** Who wrote them, e.g. "Sam, Hannah, me". */
   names: string;
+  /** Its unread emails, if it's Priority or pinned: its row lights up for them. */
+  fresh?: Fresh;
 }
 
 export const INBOX_MODES: { key: InboxMode; label: string; action: ActionId }[] = [
@@ -432,9 +434,14 @@ function listRows(messages: Message[], read: ReadonlySet<number>, ctx: ListConte
       const ids = [m.id];
       byConversation.set(key, ids);
       members.set(m.id, ids);
-      threads.set(m.id, { count: conversation.length, names: participantNames(conversation, own) });
+      const row = asThread(m, conversation);
+      threads.set(m.id, {
+        count: conversation.length,
+        names: participantNames(conversation, own),
+        fresh: freshIn(row, conversation),
+      });
       if (conversation.some((x) => read.has(x.id))) sticky.add(m.id);
-      rows.push(asThread(m, conversation));
+      rows.push(row);
     }
     return rows;
   }

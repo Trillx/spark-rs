@@ -72,6 +72,25 @@ export function asThread(m: Message, conversation: readonly Message[]): Message 
     : { ...m, unread, pinned, priority, attachment, autoLabel, labels, autoDraft };
 }
 
+/** The unread emails of a Priority or pinned conversation: how many, and the newest one's id. */
+export interface Fresh {
+  count: number;
+  newest: number;
+}
+
+/**
+ * What's new in a Priority or pinned conversation, for its row to light up
+ * until it's read (RiverCity fork): those rows stay put once read, so the
+ * unread dot alone is easy to miss there. `row` is its list row (`asThread`).
+ * Not for muted conversations, nor ones out of the way (Done, Snoozed, Trash…).
+ */
+export function freshIn(row: Message, conversation: readonly Message[]): Fresh | undefined {
+  if (!row.unread || !(row.priority || row.pinned) || row.muted) return undefined;
+  if (row.state !== "inbox" && row.state !== "filed") return undefined;
+  const unread = conversation.filter((m) => m.unread);
+  return unread.length ? { count: unread.length, newest: unread[unread.length - 1].id } : undefined;
+}
+
 /**
  * Who wrote in a conversation, in order of their first email: one sender's
  * full name, or first names together ("Sam, Hannah, me"). `own` holds the
