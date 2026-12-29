@@ -22,6 +22,7 @@ import {
   useState,
   type CSSProperties,
   type KeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -42,6 +43,15 @@ import type { Contact, LocalFile, Signature, Template } from "../types";
 import type { Draft } from "../lib/composeDraft";
 import { useAccounts } from "../lib/accounts";
 import { entryFor, joinAddresses, parseEntry, splitAddresses } from "../lib/addresses";
+import {
+  COMPOSER_DEFAULT,
+  dragComposer,
+  loadComposerSize,
+  resetComposer,
+  saveComposerSize,
+  type ComposerEdge,
+  type ComposerSize,
+} from "../lib/composerSize";
 import { formatBytes, formatLater, laterPresets, pickLater, presetDetail, type Later } from "../lib/format";
 import { remindAfter } from "../lib/reminders";
 import { IMAGE_SIZES, fillPlaceholders, textToHtml, type ImageSize } from "../lib/richText";
@@ -103,7 +113,8 @@ export interface ComposerAi {
 }
 
 /**
- * Compact floating composer, with a toggle that fills the reading pane.
+ * Compact floating composer, resized from its top and left edges, with a toggle that fills the
+ * reading pane.
  * The body is rich text; under it are the signature, which is HTML too,
  * and a forward's original.
  */
@@ -152,6 +163,8 @@ export default function Composer({
   ai?: ComposerAi;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
+  const floating = !full && !inline;
+  const [size, setSize] = useState(loadComposerSize);
   // Written under the conversation, it comes into view as it opens.
   // The reader holds its place while bodies load, so this tries again once they've settled.
   useEffect(() => {
@@ -419,15 +432,16 @@ export default function Composer({
       role="dialog"
       aria-label={draft.title}
       onKeyDown={onKeyDown}
-      style={full ? fullStyle : inline ? undefined : floatStyle}
+      style={full ? fullStyle : inline ? undefined : { ...COMPOSER_DEFAULT, ...size, ...floatStyle }}
       className={`flex flex-col overflow-hidden border bg-base-100 transition-colors ${dropping ? "border-primary" : "border-hairline"} ${
         full
           ? "fixed bottom-0 top-8 z-50 rounded-tl-xl"
           : inline
             ? "inline-reply relative mt-2 h-[min(460px,calc(100vh-160px))] scroll-mb-4 rounded-2xl"
-            : "fixed bottom-4 right-4 z-50 h-[min(540px,calc(100vh-64px))] w-[560px] max-w-[calc(100vw-32px)] rounded-xl shadow-popup"
+            : "fixed bottom-4 right-4 z-50 max-h-[calc(100vh-64px)] max-w-[calc(100vw-32px)] rounded-xl shadow-popup"
       }`}
     >
+      {floating && <ResizeEdges composer={rootRef} size={size} onResize={setSize} />}
       <div className="flex h-10 shrink-0 items-center gap-1 border-b border-hairline pl-4 pr-1.5">
         <span className="flex-1 truncate text-[13px] font-semibold">
           {draft.title}
@@ -887,6 +901,67 @@ export default function Composer({
       </div>
     </div>
   );
+}
+
+const EDGES: { edge: ComposerEdge; className: string }[] = [
+  { edge: "top", className: "inset-x-0 top-0 h-[5px] cursor-ns-resize hover:bg-primary" },
+  { edge: "left", className: "inset-y-0 left-0 w-[5px] cursor-ew-resize hover:bg-primary" },
+  { edge: "corner", className: "left-0 top-0 size-3.5 cursor-nwse-resize rounded-br-lg hover:bg-primary" },
+];
+
+/** The floating composer's top edge, left edge and the corner between them: drag to resize it. */
+function ResizeEdges({
+  composer,
+  size,
+  onResize,
+}: {
+  composer: RefObject<HTMLDivElement | null>;
+  size: ComposerSize;
+  onResize: (size: ComposerSize) => void;
+}) {
+  function reset(edge: ComposerEdge) {
+    const next = resetComposer(size, edge);
+    onResize(next);
+    saveComposerSize(next);
+  }
+
+  function startDrag(e: ReactPointerEvent<HTMLDivElement>, edge: ComposerEdge) {
+    const box = composer.current;
+    if (e.button !== 0 || !box) return;
+    const handle = e.currentTarget;
+    const from = { x: e.clientX, y: e.clientY };
+    const start = { width: box.offsetWidth, height: box.offsetHeight };
+    // As big as the window, or the room beside the assistant's panel, lets it be.
+    const limits = getComputedStyle(box);
+    const max = { width: parseFloat(limits.maxWidth), height: parseFloat(limits.maxHeight) };
+    // Captured, the pointer keeps coming here over the emails' frames.
+    handle.setPointerCapture(e.pointerId);
+    let next = size;
+    const move = (ev: PointerEvent) => {
+      next = dragComposer(size, edge, start, max, ev.clientX - from.x, ev.clientY - from.y);
+      onResize(next);
+    };
+    const stop = () => {
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("lostpointercapture", stop);
+      if (next !== size) saveComposerSize(next);
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("lostpointercapture", stop);
+  }
+
+  return EDGES.map(({ edge, className }) => (
+    <div
+      key={edge}
+      data-resize={edge}
+      data-tip="Drag to resize, double-click to reset"
+      className={`absolute z-10 touch-none ${className}`}
+      // The caret stays where it is in the email.
+      onMouseDown={(e) => e.preventDefault()}
+      onPointerDown={(e) => startDrag(e, edge)}
+      onDoubleClick={() => reset(edge)}
+    />
+  ));
 }
 
 /** Sizes a textarea to its text. */

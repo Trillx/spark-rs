@@ -267,6 +267,10 @@ after a restart or server sync. Click Schedule to queue it for delivery.
 Reply and Reply All use the message's Reply-To addresses when present and
 leave your own account out of the recipients.
 
+Drag the floating composer's top edge, left edge or the corner between them to
+resize it. It opens at that size from then on, on this computer; double-click
+an edge to go back to the usual size.
+
 The composer writes rich text, as Spark's does. Select some text for the
 formatting bar (bold, italic, underline, strikethrough, link, text and
 highlight color, lists, quote, indent, heading, font and size), or use
