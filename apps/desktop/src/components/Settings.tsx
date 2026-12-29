@@ -224,6 +224,7 @@ export default function Settings({
   prioritySenders,
   onPrioritize,
   onAccountsChanged,
+  onSetup,
   gatekeeper,
   onGatekeeper,
   home,
@@ -254,6 +255,8 @@ export default function Settings({
   onPrioritize: (addresses: string[], priority: boolean) => void;
   /** After an add, rename or remove, so the list updates without waiting for the event. */
   onAccountsChanged: () => void;
+  /** Shows the first-run setup again. */
+  onSetup: () => void;
   gatekeeper: GatekeeperMode;
   onGatekeeper: (mode: GatekeeperMode) => void;
   home: HomeSettings;
@@ -332,6 +335,7 @@ export default function Settings({
                       role="tab"
                       aria-selected={page === key}
                       tabIndex={page === key ? 0 : -1}
+                      aria-label={label}
                       data-tip={label}
                       onClick={() => openPage(key)}
                       className={`flex h-9 w-full items-center justify-center gap-3 rounded-lg px-3 text-[13px] md:justify-start ${
@@ -370,7 +374,7 @@ export default function Settings({
             className="min-h-0 flex-1 overflow-y-auto px-8 pb-10"
           >
             <div className="max-w-[560px]">
-              {page === "accounts" && <AccountsPage onChanged={onAccountsChanged} />}
+              {page === "accounts" && <AccountsPage onChanged={onAccountsChanged} onSetup={onSetup} />}
               {page === "composer" && <ComposerPage />}
               {page === "signatures" && <SignaturesPage />}
               {page === "templates" && <TemplatesPage start={newTemplate} onStarted={onNewTemplateTaken} />}
@@ -518,7 +522,7 @@ export const INPUT = "input input-sm h-8 w-64 rounded-lg border-hairline bg-base
 
 // ---- Accounts ----
 
-type Provider = "gmail" | "microsoft" | "imap";
+export type Provider = "gmail" | "microsoft" | "imap";
 
 const PROVIDERS: { key: Provider; label: string; detail: string; Icon: LucideIcon }[] = [
   { key: "gmail", label: "Gmail", detail: "With an app password", Icon: Mail },
@@ -526,7 +530,33 @@ const PROVIDERS: { key: Provider; label: string; detail: string; Icon: LucideIco
   { key: "imap", label: "Other (IMAP)", detail: "Any mail server", Icon: Server },
 ];
 
-function AccountsPage({ onChanged }: { onChanged: () => void }) {
+/** The kinds of account to add, as cards. */
+export function ProviderCards({ onPick }: { onPick: (provider: Provider) => void }) {
+  return (
+    <div className="grid grid-cols-3 gap-3">
+      {PROVIDERS.map(({ key, label, detail, Icon }) => (
+        <button
+          key={key}
+          onClick={() => onPick(key)}
+          className="flex flex-col items-start rounded-2xl border border-hairline px-3.5 py-3 text-left hover:border-splitter hover:bg-row-hover"
+        >
+          <Icon size={18} className="mb-2 text-primary" />
+          <span className="block text-[13px] font-semibold leading-5">{label}</span>
+          <span className="block text-xs leading-4 text-text-2">{detail}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** The form for one kind of account. */
+export function AccountForm({ provider, ...form }: { provider: Provider } & FormProps) {
+  if (provider === "gmail") return <GmailForm {...form} />;
+  if (provider === "microsoft") return <MicrosoftForm {...form} />;
+  return <ImapForm {...form} />;
+}
+
+function AccountsPage({ onChanged, onSetup }: { onChanged: () => void; onSetup: () => void }) {
   const accounts = useAccounts();
   const demo = isDemoMode(accounts);
   /** "choose" shows the provider cards; demo mode shows them until a form opens. */
@@ -565,30 +595,30 @@ function AccountsPage({ onChanged }: { onChanged: () => void }) {
               </button>
             )}
           </div>
-          <div className="grid grid-cols-3 gap-3">
-            {PROVIDERS.map(({ key, label, detail, Icon }) => (
-              <button
-                key={key}
-                onClick={() => setAdding(key)}
-                className="flex flex-col items-start rounded-2xl border border-hairline px-3.5 py-3 text-left hover:border-splitter hover:bg-row-hover"
-              >
-                <Icon size={18} className="mb-2 text-primary" />
-                <span className="block text-[13px] font-semibold leading-5">{label}</span>
-                <span className="block text-xs leading-4 text-text-2">{detail}</span>
-              </button>
-            ))}
-          </div>
+          <ProviderCards onPick={setAdding} />
         </section>
       )}
-      {adding === "gmail" && <GmailForm onAdded={added} onCancel={back} />}
-      {adding === "microsoft" && <MicrosoftForm onAdded={added} onCancel={back} />}
-      {adding === "imap" && <ImapForm onAdded={added} onCancel={back} />}
+      {adding !== null && adding !== "choose" && <AccountForm provider={adding} onAdded={added} onCancel={back} />}
+      {(adding === null || adding === "choose") && (
+        <div className="mt-7">
+          <Group>
+            <Row
+              label="First-run setup"
+              description="Go through your accounts, the look, notifications, AI and agents again, one step at a time. Nothing is reset."
+            >
+              <button className="btn btn-sm h-8 rounded-lg" onClick={onSetup}>
+                Run again
+              </button>
+            </Row>
+          </Group>
+        </div>
+      )}
     </>
   );
 }
 
 /** One account: color, label, address and sync state, with Rename and Remove for real accounts. */
-function AccountRow({ account: a, now, onChanged }: { account: AccountView; now: number; onChanged: () => void }) {
+export function AccountRow({ account: a, now, onChanged }: { account: AccountView; now: number; onChanged: () => void }) {
   const [mode, setMode] = useState<"view" | "rename" | "remove" | "trust">("view");
   const [label, setLabel] = useState(a.label);
   const [status, setStatus] = useState<Status>({ kind: "idle" });
@@ -790,7 +820,7 @@ function SyncLine({ sync, now }: { sync: SyncStatus; now: number }) {
 }
 
 /** The current time, refreshed every `ms`, for "Synced 2 min ago". */
-function useNow(ms: number) {
+export function useNow(ms: number) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), ms);
@@ -1222,7 +1252,7 @@ function LabelRow({
 
 // ---- Agents ----
 
-const ACCESS: { key: AgentAccess; label: string; detail: string; Icon: LucideIcon }[] = [
+export const ACCESS: { key: AgentAccess; label: string; detail: string; Icon: LucideIcon }[] = [
   { key: "none", label: "No access", detail: "Agents can't see this account.", Icon: CircleX },
   {
     key: "read",
@@ -1245,7 +1275,8 @@ const ACCESS: { key: AgentAccess; label: string; detail: string; Icon: LucideIco
   },
 ];
 
-function AgentsPage({ onAddAccount }: { onAddAccount: () => void }) {
+/** What agents may do in each account, and changing it. */
+export function useAgents() {
   const [view, setView] = useState<AgentsView | null>(null);
   const [status, setStatus] = useState<Status>({ kind: "idle" });
 
@@ -1262,8 +1293,31 @@ function AgentsPage({ onAddAccount }: { onAddAccount: () => void }) {
     }
   }
 
+  return { view, status, change };
+}
+
+/** The commands that connect an agent to spark-cli, which is at `cli`. */
+export function AgentCommands({ cli: path }: { cli: string }) {
+  const cli = `"${path}"`;
+  return (
+    <>
+      <CommandRow label="Claude Code" command={`claude mcp add --scope user spark-rs -- ${cli} mcp`} />
+      <CommandRow label="Codex" command={`codex mcp add spark-rs -- ${cli} mcp`} />
+      <CommandRow label="Hermes" command={`hermes mcp add spark-rs --command ${cli} --args mcp`} />
+      <CommandRow label="Other agents" description="Their MCP server command." command={`${cli} mcp`} />
+      <CommandRow
+        label="Skills for Claude Code"
+        description="Teach it spark-cli's commands and recipes for jobs like a morning briefing, inbox triage or meeting prep. Other agents: spark-cli skill --list."
+        command={`${cli} skill --install "%USERPROFILE%\\.claude\\skills" --all`}
+      />
+    </>
+  );
+}
+
+function AgentsPage({ onAddAccount }: { onAddAccount: () => void }) {
+  const { view, status, change } = useAgents();
+
   if (!view) return <StatusLine status={status} />;
-  const cli = view.cli && `"${view.cli}"`;
 
   return (
     <>
@@ -1302,18 +1356,8 @@ function AgentsPage({ onAddAccount }: { onAddAccount: () => void }) {
         hint={HINTS.agents.connect}
         note="Run the command in a terminal, then start a new session in that agent."
       >
-        {cli ? (
-          <>
-            <CommandRow label="Claude Code" command={`claude mcp add --scope user spark-rs -- ${cli} mcp`} />
-            <CommandRow label="Codex" command={`codex mcp add spark-rs -- ${cli} mcp`} />
-            <CommandRow label="Hermes" command={`hermes mcp add spark-rs --command ${cli} --args mcp`} />
-            <CommandRow label="Other agents" description="Their MCP server command." command={`${cli} mcp`} />
-            <CommandRow
-              label="Skills for Claude Code"
-              description="Teach it spark-cli's commands and recipes for jobs like a morning briefing, inbox triage or meeting prep. Other agents: spark-cli skill --list."
-              command={`${cli} skill --install "%USERPROFILE%\\.claude\\skills" --all`}
-            />
-          </>
+        {view.cli ? (
+          <AgentCommands cli={view.cli} />
         ) : (
           <Row
             label="spark-cli is missing"
@@ -1430,7 +1474,7 @@ function AgentActivityGroup() {
 }
 
 /** Spark's four-way access switch: no access, read, triage, send. */
-function AccessPicker({
+export function AccessPicker({
   access,
   label,
   onChange,
@@ -1509,6 +1553,27 @@ const GATEKEEPER_CHOICES: { key: GatekeeperMode; label: string; detail: string }
   },
 ];
 
+export function GatekeeperChoice({ mode, onMode }: { mode: GatekeeperMode; onMode: (mode: GatekeeperMode) => void }) {
+  return (
+    <div role="radiogroup" aria-label="Gatekeeper mode" className="grid gap-2">
+      {GATEKEEPER_CHOICES.map((c) => (
+        <button
+          key={c.key}
+          role="radio"
+          aria-checked={mode === c.key}
+          onClick={() => mode !== c.key && onMode(c.key)}
+          className={`rounded-2xl border px-3.5 py-3 text-left ${
+            mode === c.key ? "border-primary bg-primary/5 ring-1 ring-primary" : "border-hairline hover:border-splitter"
+          }`}
+        >
+          <span className="block text-[13px] font-semibold leading-5">{c.label}</span>
+          <span className="block text-xs leading-4 text-text-2">{c.detail}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function GatekeeperPage({ mode, onMode }: { mode: GatekeeperMode; onMode: (mode: GatekeeperMode) => void }) {
   return (
     <section data-setting="Screen new senders" className="mb-7">
@@ -1516,22 +1581,7 @@ function GatekeeperPage({ mode, onMode }: { mode: GatekeeperMode; onMode: (mode:
         The Gatekeeper keeps unwanted mail out of your Inbox: the first time someone writes, you accept or block them.{" "}
         <Hint {...HINTS.gatekeeper.mode} about="the Gatekeeper" />
       </p>
-      <div role="radiogroup" aria-label="Gatekeeper mode" className="grid gap-2">
-        {GATEKEEPER_CHOICES.map((c) => (
-          <button
-            key={c.key}
-            role="radio"
-            aria-checked={mode === c.key}
-            onClick={() => mode !== c.key && onMode(c.key)}
-            className={`rounded-2xl border px-3.5 py-3 text-left ${
-              mode === c.key ? "border-primary bg-primary/5 ring-1 ring-primary" : "border-hairline hover:border-splitter"
-            }`}
-          >
-            <span className="block text-[13px] font-semibold leading-5">{c.label}</span>
-            <span className="block text-xs leading-4 text-text-2">{c.detail}</span>
-          </button>
-        ))}
-      </div>
+      <GatekeeperChoice mode={mode} onMode={onMode} />
       <p className="mt-2 px-1 text-xs leading-[18px] text-text-2">
         A decision counts for all your accounts, and you can accept or block a whole domain from an email. Colleagues
         at your work domain, people you've written to, and notifications from a few big companies (GitHub, Google,
@@ -1674,7 +1724,7 @@ const NOTIFY_CHOICES: { key: NotifyFor; label: string; detail: string }[] = [
 ];
 
 /** The app's preferences, and changing them: saved at once, and put back if saving fails. */
-function usePrefs() {
+export function usePrefs() {
   const [prefs, setPrefs] = useState<Prefs | null>(null);
   const [status, setStatus] = useState<Status>({ kind: "idle" });
 
@@ -1850,6 +1900,29 @@ function HomeScreenPage({ settings, onChange }: { settings: HomeSettings; onChan
   );
 }
 
+export function NotifyChoice({ notify, onNotify }: { notify: NotifyFor; onNotify: (notify: NotifyFor) => void }) {
+  return (
+    <div role="radiogroup" aria-label="Notify me about new mail" className="grid grid-cols-4 gap-3">
+      {NOTIFY_CHOICES.map((c) => (
+        <button
+          key={c.key}
+          role="radio"
+          aria-checked={notify === c.key}
+          onClick={() => onNotify(c.key)}
+          className={`rounded-2xl border px-3.5 py-3 text-left ${
+            notify === c.key
+              ? "border-primary bg-primary/5 ring-1 ring-primary"
+              : "border-hairline hover:border-splitter"
+          }`}
+        >
+          <span className="block text-[13px] font-semibold leading-5">{c.label}</span>
+          <span className="block text-xs leading-4 text-text-2">{c.detail}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function NotificationsPage() {
   const { prefs, status, setStatus, change } = usePrefs();
   const accounts = useAccounts().filter((a) => !a.demo);
@@ -1880,24 +1953,7 @@ function NotificationsPage() {
     <>
       <section data-setting="Notify me about new mail" className="mb-7">
         <GroupTitle title="Notify me about new mail" hint={HINTS.notifications.newMail} />
-        <div role="radiogroup" aria-label="Notify me about new mail" className="grid grid-cols-4 gap-3">
-          {NOTIFY_CHOICES.map((c) => (
-            <button
-              key={c.key}
-              role="radio"
-              aria-checked={prefs.notify === c.key}
-              onClick={() => void change({ notify: c.key })}
-              className={`rounded-2xl border px-3.5 py-3 text-left ${
-                prefs.notify === c.key
-                  ? "border-primary bg-primary/5 ring-1 ring-primary"
-                  : "border-hairline hover:border-splitter"
-              }`}
-            >
-              <span className="block text-[13px] font-semibold leading-5">{c.label}</span>
-              <span className="block text-xs leading-4 text-text-2">{c.detail}</span>
-            </button>
-          ))}
-        </div>
+        <NotifyChoice notify={prefs.notify} onNotify={(notify) => void change({ notify })} />
         <p className="mt-2 px-1 text-xs leading-[18px] text-text-2">
           Smart leaves out notifications and newsletters. Priority is mail from Priority senders and in Priority
           conversations. Mail waiting in New senders doesn't notify, sign-in codes aside, and while the spark-rs window
@@ -2403,6 +2459,51 @@ export const THEMES: { key: ThemePref; label: string; Icon: LucideIcon }[] = [
   { key: "terminal", label: "Terminal", Icon: SquareTerminal },
 ];
 
+export function ThemeChoice({ theme, onTheme }: { theme: ThemePref; onTheme: (theme: ThemePref) => void }) {
+  return (
+    <div role="radiogroup" aria-label="Theme" className="grid grid-cols-4 gap-3">
+      {THEMES.map(({ key, label, Icon }) => (
+        <button
+          key={key}
+          role="radio"
+          aria-checked={theme === key}
+          onClick={() => onTheme(key)}
+          className={`rounded-2xl border p-2 text-left ${
+            theme === key ? "border-primary ring-1 ring-primary" : "border-hairline hover:border-splitter"
+          }`}
+        >
+          <ThemePreview kind={key} />
+          <span className="mt-2 flex items-center gap-1.5 px-1 text-[13px] font-medium">
+            <Icon size={14} className="text-text-2" />
+            {label}
+          </span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function RowHeightRow() {
+  const rowHeight = useRowHeight();
+  return (
+    <Row
+      label="Row height"
+      description="Compact rows leave out the line of preview, so more emails fit. A wide list shows it after the subject."
+      htmlFor="row-height"
+    >
+      <select
+        id="row-height"
+        value={rowHeight}
+        onChange={(e) => saveRowHeight(e.target.value as RowHeight)}
+        className="select select-sm h-8 w-40 rounded-lg border-hairline text-[13px]"
+      >
+        <option value="comfortable">Comfortable</option>
+        <option value="compact">Compact</option>
+      </select>
+    </Row>
+  );
+}
+
 function AppearancePage({
   theme,
   onTheme,
@@ -2420,50 +2521,17 @@ function AppearancePage({
 }) {
   const { prefs, change } = usePrefs();
   const remoteImages = useLoadRemoteImages();
-  const rowHeight = useRowHeight();
   return (
     <>
       <section data-setting="Theme" className="mb-7">
         <h3 className="mb-2 px-1 text-[13px] font-semibold text-text-2">Theme</h3>
-        <div role="radiogroup" aria-label="Theme" className="grid grid-cols-4 gap-3">
-          {THEMES.map(({ key, label, Icon }) => (
-            <button
-              key={key}
-              role="radio"
-              aria-checked={theme === key}
-              onClick={() => onTheme(key)}
-              className={`rounded-2xl border p-2 text-left ${
-                theme === key ? "border-primary ring-1 ring-primary" : "border-hairline hover:border-splitter"
-              }`}
-            >
-              <ThemePreview kind={key} />
-              <span className="mt-2 flex items-center gap-1.5 px-1 text-[13px] font-medium">
-                <Icon size={14} className="text-text-2" />
-                {label}
-              </span>
-            </button>
-          ))}
-        </div>
+        <ThemeChoice theme={theme} onTheme={onTheme} />
       </section>
 
       {theme === "terminal" && <TerminalColors />}
 
       <Group title="Email list">
-        <Row
-          label="Row height"
-          description="Compact rows leave out the line of preview, so more emails fit. A wide list shows it after the subject."
-          htmlFor="row-height"
-        >
-          <select
-            id="row-height"
-            value={rowHeight}
-            onChange={(e) => saveRowHeight(e.target.value as RowHeight)}
-            className="select select-sm h-8 w-40 rounded-lg border-hairline text-[13px]"
-          >
-            <option value="comfortable">Comfortable</option>
-            <option value="compact">Compact</option>
-          </select>
-        </Row>
+        <RowHeightRow />
       </Group>
 
       <Group title="Conversations">

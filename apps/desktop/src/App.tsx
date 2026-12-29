@@ -184,6 +184,7 @@ import CalendarScreen from "./components/CalendarScreen";
 import CommandCenter, { type Command } from "./components/CommandCenter";
 import ShortcutsDialog from "./components/ShortcutsDialog";
 import ContextMenu from "./components/ContextMenu";
+import FirstRunSetup from "./components/FirstRunSetup";
 import HomeScreen from "./components/HomeScreen";
 import RuleBuilder from "./components/RuleBuilder";
 import { LabelPickerDialog } from "./components/LabelPicker";
@@ -374,6 +375,7 @@ import { THREAD_THEN, THREAD_WINDOW, loadPopOut, savePopOut, summaryStyle } from
 import { messageMarkdown, type MarkdownHeader } from "./lib/markdown";
 import { printEmails } from "./lib/print";
 import { parseMailto } from "./lib/mailto";
+import { accountsChanged, launchSetup, loadSetup, nextStep, saveSetup, type SetupState } from "./lib/firstRun";
 import { dropPlaceholders, hasPlaceholders, htmlText, replaceText, resendHtml, textToHtml } from "./lib/richText";
 import { pageList, pageReader, scrollToEnd } from "./lib/scroll";
 import { joins, sendingList, sendingMessage, withSending, type Sending } from "./lib/sending";
@@ -629,6 +631,9 @@ const SUMMARY_ACTIONS: Record<"summarize" | "summarizeDetailed" | "summarizeActi
 };
 const MODE_ICONS = { focused: List, cards: LayoutGrid, simple: Rows3 } as const;
 
+/** There's an account of the user's own, not just the demo's. */
+const hasAccount = (accounts: AccountView[]) => accounts.some((a) => !a.demo);
+
 /** Changes when accounts come or go (or demo mode ends), not on a rename or sync. */
 const accountSet = (accounts: AccountView[]) => accounts.map((a) => `${a.id}${a.demo ? "d" : ""}`).join(",");
 
@@ -649,6 +654,14 @@ export default function App() {
       forgetSendingContent,
     ),
   );
+  /** The first-run setup, which shows in place of the mail while it has a step; null until it's known. */
+  const [setup, setSetup] = useState<SetupState | null>(() => {
+    if (THREAD_WINDOW !== null) return { step: null, chosen: true };
+    const saved = loadSetup();
+    // Any step but none depends on the accounts, which aren't loaded yet.
+    return saved?.step === null ? saved : null;
+  });
+  const setupShown = setup === null || setup.step !== null;
   const [view, setView] = useState<ListView>(() => ({ ...INITIAL_VIEW, mode: loadInboxMode("all") }));
   /** The view as it is now, for an undo made renders ago. */
   const viewNow = useRef(view);
@@ -1063,6 +1076,8 @@ export default function App() {
       ([loadedAccountList, loaded]) => {
         loadedAccounts.current = accountSet(loadedAccountList);
         setAccounts(loadedAccountList);
+        const start = setup ?? launchSetup(loadSetup(), hasAccount(loadedAccountList));
+        changeSetup(start);
         const first = buildList(loaded, { ...INITIAL_VIEW, mode: loadInboxMode("all") }, new Set()).order[0];
         // Not on the Home Screen: opening an email there would show it over it, and read it.
         const home = homeShows(homeSettings, homeRef.current);
@@ -1077,11 +1092,15 @@ export default function App() {
             const style = summaryStyle(THREAD_THEN);
             if (style) summarize(own, style);
           }
-        } else if (first !== undefined && twoColumns && !home) {
+        } else if (first !== undefined && twoColumns && !home && start.step === null) {
           openThread(first, loaded);
         }
       },
-      (error) => showToast(`Couldn't load your mail: ${String(error)}`, undefined, ICONS.error),
+      (error) => {
+        // Not known, so not saved: the next launch looks again.
+        setSetup((s) => s ?? { step: null, chosen: true });
+        showToast(`Couldn't load your mail: ${String(error)}`, undefined, ICONS.error);
+      },
     );
   }, []);
 
@@ -1402,7 +1421,8 @@ export default function App() {
   }, [composerKey, composing]);
   const accountsKnown = accounts.length > 0;
   useEffect(() => {
-    if (!accountsKnown || THREAD_WINDOW !== null) return;
+    // An email link waits for the first-run setup to be over.
+    if (!accountsKnown || setupShown || THREAD_WINDOW !== null) return;
     const open = () =>
       void takeMailto().then((link) => {
         const m = link ? parseMailto(link) : null;
@@ -1429,7 +1449,7 @@ export default function App() {
       gone = true;
       stop?.();
     };
-  }, [accountsKnown]);
+  }, [accountsKnown, setupShown]);
 
   // Rows that left the list leave the selection.
   useEffect(() => {
@@ -1525,6 +1545,11 @@ export default function App() {
         setView((v) => (v.account !== "all" && !exists(v.account) ? { ...v, account: "all", sub: null } : v));
         setDraft((d) => (d && !exists(d.from) && loaded.length ? { ...d, from: loaded[0].id } : d));
         if (demoChanged) {
+          if (setup) {
+            const next = accountsChanged(setup, hasAccount(accounts), hasAccount(loaded));
+            changeSetup(next);
+            if (next.step === "welcome") setSettingsPage(null);
+          }
           setOpenId(null);
           setSelectedId(null);
           setSeen([]);
@@ -3919,6 +3944,28 @@ export default function App() {
     setSettingsPage(page);
   }
 
+  /** Moves the first-run setup on, in this window; the step is kept for the next launch. */
+  function changeSetup(next: SetupState) {
+    if (THREAD_WINDOW !== null || next === setup) return;
+    saveSetup(next);
+    setSetup(next);
+  }
+
+  /** Next in the setup; the last step's opens the Inbox. */
+  function continueSetup() {
+    if (!setup) return;
+    const next = nextStep(setup);
+    changeSetup(next);
+    if (next.step === null) checkInbox();
+  }
+
+  /** The setup again. With an account it asks for every choice; without, it's about adding one. */
+  function openSetup() {
+    setSettingsPage(null);
+    setPalette(null);
+    changeSetup(hasAccount(accounts) ? { step: "accounts", chosen: false } : { step: "welcome", chosen: setup?.chosen ?? false });
+  }
+
   function changeTheme(next: ThemePref) {
     saveTheme(next);
     setTheme(next);
@@ -4087,7 +4134,7 @@ export default function App() {
       // The assistant's panel (its past-chats list too) is like a text field: its buttons don't
       // take mail shortcuts, but Ctrl+K and the like still work there.
       const inAssistant = e.target instanceof Element && e.target.closest("[data-assistant]") !== null;
-      if (palette || settingsPage || shortcutsOpen) return;
+      if (palette || settingsPage || shortcutsOpen || setupShown) return;
       // Ctrl+K works while writing too.
       if (isWriting(e.target) && matchShortcut(e) === "command") {
         e.preventDefault();
@@ -4946,6 +4993,13 @@ export default function App() {
         run: () => openSettings("accounts"),
       },
       {
+        id: "first-run-setup",
+        label: "Run first-run setup again",
+        keywords: "welcome wizard onboarding start over",
+        Icon: ListChecks,
+        run: openSetup,
+      },
+      {
         id: "home-settings",
         label: "Home Screen settings",
         keywords: "home focus schedule inactivity timeout away",
@@ -5483,7 +5537,30 @@ export default function App() {
         // The row a right-click menu is for stays outlined while the menu is open.
         className="flex h-full bg-base-100 text-base-content [&_[data-menu-open]]:ring-2 [&_[data-menu-open]]:ring-inset [&_[data-menu-open]]:ring-primary/70"
       >
-        {THREAD_WINDOW === null ? (
+        {setup === null ? (
+          // The first launch, until the accounts are known: neither the mail nor the setup flashes by.
+          <main className="relative flex-1">
+            <DragStrip />
+            <CaptionButtons />
+          </main>
+        ) : setupShown ? (
+          <FirstRunSetup
+            state={setup}
+            onStep={(step) => changeSetup({ step, chosen: setup.chosen || step === "done" })}
+            onNext={continueSetup}
+            onExplore={() => {
+              changeSetup({ ...setup, step: null });
+              checkInbox();
+            }}
+            onAccountsChanged={reloadAccounts}
+            theme={theme}
+            onTheme={changeTheme}
+            gatekeeper={gatekeeperMode}
+            onGatekeeper={changeGatekeeper}
+            home={homeSettings}
+            onHome={changeHomeSettings}
+          />
+        ) : THREAD_WINDOW === null ? (
           <>
         <Sidebar
           mode={sidebarMode}
@@ -5613,7 +5690,7 @@ export default function App() {
                   onOpenGatekeeper={() => changeView({ sub: { kind: "gatekeeper" } }, true)}
                   searchRef={searchRef}
                   demo={isDemoMode(accounts)}
-                  onAddAccounts={() => openSettings("accounts")}
+                  onAddAccounts={openSetup}
                   loading={loading}
                   onSaveSearch={(query) => setSavingSearch(query)}
                   scrollRef={listScroll}
@@ -5722,7 +5799,7 @@ export default function App() {
           </main>
         )}
 
-        {draft && !replyInline && composerElement}
+        {draft && !replyInline && !setupShown && composerElement}
 
         {menu && menuShown && (
           <ContextMenu
@@ -5847,6 +5924,7 @@ export default function App() {
             prioritySenders={prioritySenders}
             onPrioritize={prioritize}
             onAccountsChanged={() => void reloadAccounts()}
+            onSetup={openSetup}
             gatekeeper={gatekeeperMode}
             onGatekeeper={changeGatekeeper}
             home={homeSettings}
@@ -5910,7 +5988,7 @@ export default function App() {
           />
         )}
 
-        {toast && <UndoToast toast={toast} left={THREAD_WINDOW !== null ? 16 : sidebarSpace + 16} onUndo={() => undoStep(toast)} />}
+        {toast && <UndoToast toast={toast} left={THREAD_WINDOW !== null || setupShown ? 16 : sidebarSpace + 16} onUndo={() => undoStep(toast)} />}
       </div>
       </RemindersContext>
     </AccountsContext>

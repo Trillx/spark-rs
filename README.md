@@ -152,7 +152,8 @@ Choose `windows-arm64-setup.exe` for Windows on ARM or
 `windows-x64-setup.exe` for Intel and AMD. The installer puts spark-rs and
 spark-cli together in `%LOCALAPPDATA%\spark-rs` by default, creates a Start
 menu shortcut, and offers desktop and Run shortcuts. It doesn't need admin
-rights or change PATH. Open Settings → Accounts to add your first account.
+rights or change PATH. The first time it opens, spark-rs walks you through
+adding your first account (see Accounts below).
 
 spark-rs isn't Authenticode-signed. SmartScreen may show a warning: choose
 **More info → Run anyway** if you trust the download. Windows 11's **Smart
@@ -188,8 +189,17 @@ my mail data and saved passwords** in the uninstaller to remove them too.
 
 ## Accounts
 
-Settings (`Ctrl+,`) → Accounts → Add an account. Until the first account is
-added the app shows a demo mailbox. Throughout Settings, the small info icon
+The first time it opens, spark-rs shows a first-run setup: add an account
+(Gmail, Microsoft 365 or IMAP), then choose the theme, whether to screen new
+senders, which mail notifies you, and whether to use AI with your own key and
+let agents on this computer work with your mail. Every choice after the account
+can be skipped and changed later in Settings. If you quit partway, it picks up
+where you left off. **Explore with sample mail** opens a demo mailbox instead.
+Removing your last account brings the welcome screen back, and Settings →
+Accounts → First-run setup goes through it all again without resetting
+anything.
+
+To add more accounts: Settings (`Ctrl+,`) → Accounts → Add account. Throughout Settings, the small info icon
 after an option says what it does, with an example. To find a setting, start
 typing, or press `Ctrl+F`: other words for it work too, such as "startup" for
 Open at sign-in. `Enter` opens its page and lights it up.
@@ -844,7 +854,7 @@ terms for them.
 # Desktop UI first (Node on the host): spark-desktop embeds apps/desktop/dist
 # and doesn't compile without it
 (cd apps/desktop && npm install && npm run build)
-(cd apps/desktop && npm run dev)   # UI alone in a browser at localhost:1420, demo data
+(cd apps/desktop && npm run dev)   # UI alone in a browser at localhost:1420; choose "Explore with sample mail"
 
 # Linux: lint, test, run
 tools/cross/run.sh cargo clippy --workspace --all-targets -- -D warnings
