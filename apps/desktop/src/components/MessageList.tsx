@@ -253,8 +253,8 @@ export default function MessageList(props: Props) {
         aria-label={model.title}
         className="min-h-0 flex-1"
         viewportClassName="px-2 pb-8"
-        // Clear of the list/reader splitter's grab zone.
-        barClassName="right-1.5"
+        // In the gap beside the cards, clear of the splitter's grab zone.
+        slim
         viewportRef={scrollRef}
         onScroll={reachAtEnd}
       >
@@ -1099,7 +1099,8 @@ function EmptyList({ inbox, loading }: { inbox: boolean; loading: boolean }) {
   );
 }
 
-/** List/reader splitter: 12px hit zone; the grip grows and turns blue on hover. */
+/** List/reader splitter: a 12px hit zone, 10 of them on the reader's side so
+    the list's scrollbar stays free; the grip grows and turns blue on hover. */
 export function Splitter({ width, onResize }: { width: number; onResize: (width: number) => void }) {
   return (
     <div
@@ -1110,11 +1111,11 @@ export function Splitter({ width, onResize }: { width: number; onResize: (width:
       aria-valuemax={LIST_MAX}
       aria-valuenow={width}
       data-tip="Drag to resize, double-click to reset"
-      className="group absolute inset-y-0 -right-1.5 z-10 flex w-3 cursor-col-resize items-center justify-center"
+      className="group absolute inset-y-0 -right-2.5 z-10 flex w-3 cursor-col-resize items-center"
       onPointerDown={(e) => startHorizontalDrag(e, (dx) => onResize(width + dx))}
       onDoubleClick={() => onResize(LIST_MIN)}
     >
-      <span className="h-[19px] w-px rounded-sm bg-splitter transition-all duration-150 group-hover:h-[31px] group-hover:w-[3px] group-hover:bg-primary" />
+      <span className="ml-0.5 h-[19px] w-px -translate-x-1/2 rounded-sm bg-splitter transition-all duration-150 group-hover:h-[31px] group-hover:w-[3px] group-hover:bg-primary" />
     </div>
   );
 }

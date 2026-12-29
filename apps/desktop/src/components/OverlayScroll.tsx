@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, type HTMLAttributes, type ReactNode, ty
 
 /** How long the thumb stays once the pointer leaves and scrolling stops. */
 const HIDE_DELAY = 1000;
-/** Space around the thumb inside its 10px track. */
+/** Space above and below the thumb inside its track. */
 const INSET = 2;
 const MIN_THUMB = 24;
 
@@ -17,8 +17,9 @@ interface Props extends HTMLAttributes<HTMLDivElement> {
   className?: string;
   /** Classes of the element that scrolls, e.g. its padding. */
   viewportClassName?: string;
-  /** Where the track sits, `right-0` unless something else claims the edge. */
-  barClassName?: string;
+  /** Keeps the bar inside an 8px gap beside the content, so it never covers
+      it: 2px from the edge, 4px wide, and 6px once pointed at. */
+  slim?: boolean;
   children: ReactNode;
 }
 
@@ -27,7 +28,7 @@ export default function OverlayScroll({
   viewportRef,
   className = "",
   viewportClassName = "",
-  barClassName = "right-0",
+  slim = false,
   children,
   ...rest
 }: Props) {
@@ -161,11 +162,17 @@ export default function OverlayScroll({
       <div
         ref={track}
         aria-hidden
-        className={`group/bar pointer-events-none absolute inset-y-0 z-10 w-2.5 opacity-0 transition-opacity duration-200 data-[dragging]:pointer-events-auto data-[visible]:pointer-events-auto data-[dragging]:opacity-100 data-[visible]:opacity-100 ${barClassName}`}
+        className={`group/bar pointer-events-none absolute inset-y-0 z-10 opacity-0 transition-opacity duration-200 data-[dragging]:pointer-events-auto data-[visible]:pointer-events-auto data-[dragging]:opacity-100 data-[visible]:opacity-100 ${
+          slim ? "right-0.5 w-1.5" : "right-0 w-2.5"
+        }`}
       >
         <div
           ref={thumb}
-          className="absolute right-[2px] top-0 w-1.5 rounded-full bg-[#8a8a8a80] transition-colors hover:bg-[#8a8a8a] group-data-[dragging]/bar:bg-[#8a8a8a]"
+          className={`absolute top-0 rounded-full bg-[#8a8a8a80] transition-[background-color,width,right] hover:bg-[#8a8a8a] group-data-[dragging]/bar:bg-[#8a8a8a] ${
+            slim
+              ? "right-px w-1 group-hover/bar:right-0 group-hover/bar:w-1.5 group-data-[dragging]/bar:right-0 group-data-[dragging]/bar:w-1.5"
+              : "right-[2px] w-1.5"
+          }`}
         />
       </div>
     </div>
