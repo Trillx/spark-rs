@@ -21,7 +21,6 @@ import type { ActionId } from "./shortcuts";
 import {
   autoLabelOf,
   folderIdOf,
-  hasAccountRows,
   isLabelList,
   labelIdOf,
   listFolderIds,
@@ -55,9 +54,9 @@ export type SubList =
 export interface ListView {
   folder: ListKey;
   /**
-   * Narrows the Inbox or a shared list (Sent, Archive…) to one account, from
-   * its account rows. Folders belong to one account already; smart folders
-   * stay unified.
+   * Narrows the list to one account. Opened from an account's row, it stays
+   * for the lists opened after it (Set Aside, Reminders, smart folders…)
+   * until the Inbox is opened for all accounts.
    */
   account: AccountFilter;
   mode: InboxMode;
@@ -760,7 +759,7 @@ export interface SidebarCounts {
   accounts: Partial<Record<AccountId, number>>;
   /** Per sidebar list: totals for Snoozed, Set Aside and Drafts, unread mail elsewhere. */
   lists: Partial<Record<ListKey, number>>;
-  /** The same per account, for a shared list's account rows. */
+  /** The same per account, for its account rows and while the user is in one account; not for server folders. */
   listAccounts: Partial<Record<ListKey, Partial<Record<AccountId, number>>>>;
 }
 
@@ -786,9 +785,15 @@ export function sidebarCounts(messages: Message[], keys: ListKey[], ctx: ListCon
       counted = oneEach(listItems(messages, key, ctx)).filter(unread);
     } else continue;
     lists[key] = counted.length;
-    if (hasAccountRows(key)) listAccounts[key] = perAccount(counted);
+    if (folderIdOf(key) === undefined) listAccounts[key] = perAccount(counted);
   }
   return { inbox: unread.length, accounts: perAccount(unread), lists, listAccounts };
+}
+
+/** A sidebar list's count in the account the user is in. A server folder has one account, so one count. */
+export function listCount(counts: SidebarCounts, key: ListKey, account: AccountFilter): number {
+  const own = account === "all" ? undefined : counts.listAccounts[key];
+  return (own ? own[account as AccountId] : counts.lists[key]) ?? 0;
 }
 
 /**
@@ -821,7 +826,7 @@ function oneEach(messages: Message[]) {
   });
 }
 
-function perAccount(messages: Message[]) {
+export function perAccount(messages: { account: AccountId }[]) {
   const counts: Partial<Record<AccountId, number>> = {};
   for (const m of messages) counts[m.account] = (counts[m.account] ?? 0) + 1;
   return counts;

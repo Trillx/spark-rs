@@ -445,6 +445,11 @@ puts it back. With more than one account, the Inbox and the shared lists
 (Sent, Drafts, Archive, Trash, Spam, Snoozed, Pins…) expand into a row per
 account that shows just that account's mail.
 
+While you're in one account's inbox, every list you open from there (Set
+Aside, Reminders, Pins, labels, smart folders…) shows only that account's
+mail, and so do the sidebar's counters, Mark All as Read and Empty. The list's
+title names the account. Click Inbox to go back to all accounts.
+
 Moving an email to a folder moves it on the server once the undo window
 passes. On Gmail, folders are labels: moving between them swaps the labels,
 and the email keeps its other labels.

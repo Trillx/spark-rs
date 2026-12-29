@@ -337,6 +337,15 @@ export function hasAccountRows(key: ListKey) {
   return key === "inbox" || (isSystemList(key) && key !== "seen" && !isPlannedList(key));
 }
 
+/**
+ * The account a list opens narrowed to while the user is in `account`: that one, wherever they go
+ * from its inbox, except that a server folder of another account takes them to its own.
+ */
+export function listAccount(key: ListKey, account: AccountId | "all", folders: FolderView[]): AccountId | "all" {
+  if (account === "all") return "all";
+  return folders.find((f) => f.id === folderIdOf(key))?.account ?? account;
+}
+
 export function toggleExpanded(layout: SidebarLayout, key: ListKey): SidebarLayout {
   const open = layout.expanded.includes(key);
   return { ...layout, expanded: open ? without(layout.expanded, key) : [...layout.expanded, key] };
@@ -434,16 +443,17 @@ function forget(layout: SidebarLayout, keys: Set<ListKey>): SidebarLayout {
 /**
  * The server folders a list shows mail from: a folder itself, or each
  * account's folder for a shared list (only `account`'s when it's narrowed).
- * For one of the user's labels, the Gmail labels it is.
+ * For one of the user's labels, the Gmail labels it is, narrowed the same way.
  */
 export function listFolderIds(key: ListKey, folders: FolderView[], account?: AccountId): number[] {
   const id = folderIdOf(key);
   if (id !== undefined) return [id];
+  const own = folders.filter((f) => account === undefined || f.account === account);
   const label = labelIdOf(key);
-  if (label !== undefined) return folders.filter((f) => f.label === label).map((f) => f.id);
+  if (label !== undefined) return own.filter((f) => f.label === label).map((f) => f.id);
   const role = isSystemList(key) ? SYSTEM_LISTS[key].role : undefined;
   if (!role) return [];
-  return folders.filter((f) => f.role === role && (account === undefined || f.account === account)).map((f) => f.id);
+  return own.filter((f) => f.role === role).map((f) => f.id);
 }
 
 /**

@@ -33,11 +33,16 @@ export interface ReminderActions {
  * yet and is tried again, and the reminders, by when they come.
  */
 export default function PlannedList(
-  props:
+  props: {
+    /** The account the list is narrowed to; null for all of them. */
+    scope: string | null;
+  } & (
     | { kind: "scheduled"; items: ScheduledView[]; actions: ScheduledActions }
-    | { kind: "reminders"; items: ReminderView[]; actions: ReminderActions },
+    | { kind: "reminders"; items: ReminderView[]; actions: ReminderActions }
+  ),
 ) {
-  const title = props.kind === "scheduled" ? "Scheduled" : "Reminders";
+  const name = props.kind === "scheduled" ? "Scheduled" : "Reminders";
+  const title = props.scope ? `${name} · ${props.scope}` : name;
   return (
     <>
       <div role="toolbar" className="flex min-h-[58px] shrink-0 items-center border-b border-hairline px-4">

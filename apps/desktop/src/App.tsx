@@ -282,6 +282,7 @@ import {
   saveCardPrefs,
   saveGrouped,
   saveInboxMode,
+  perAccount,
   sidebarCounts,
   type AccountFilter,
   type CardKey,
@@ -313,13 +314,13 @@ import {
   folderIdOf,
   folderKey,
   folderPath,
-  hasAccountRows,
   inSidebar,
   isPlannedList,
   isSystemList,
   isUserFolder,
   labelIdOf,
   labelKey,
+  listAccount,
   listFolderIds,
   listInfo,
   loadLayout,
@@ -812,12 +813,17 @@ export default function App() {
   const counts = useMemo(() => {
     const found = sidebarCounts(listed, shownKeys(layout, folders), ctx);
     found.lists.scheduled = scheduled.length;
-    found.lists.reminders = reminders.filter((r) => !r.due).length;
+    found.listAccounts.scheduled = perAccount(scheduled);
+    const coming = reminders.filter((r) => !r.due);
+    found.lists.reminders = coming.length;
+    found.listAccounts.reminders = perAccount(coming);
     return found;
   }, [listed, layout, folders, ctx, scheduled, reminders]);
   /** Planned items of the account the list is narrowed to. */
   const inAccount = <T extends { account: AccountId }>(items: T[]) =>
     view.account === "all" ? items : items.filter((x) => x.account === view.account);
+  /** That account's name; null for all of them. */
+  const scope = view.account === "all" ? null : (accounts.find((a) => a.id === view.account)?.label ?? null);
   /** The open list's folders haven't synced yet, so an empty list may only be loading. */
   const loading = listFolderIds(view.folder, folders, accountOf(view.account)).some(
     (id) => !folders.find((f) => f.id === id)?.synced,
@@ -1579,7 +1585,7 @@ export default function App() {
       void listScheduled()
         .catch(() => [])
         .then((items) =>
-          showToast(stuckNotice(items, e), () => selectList("scheduled"), ICONS.error, {
+          showToast(stuckNotice(items, e), () => selectList("scheduled", "all"), ICONS.error, {
             actionLabel: "Show",
             duration: ERROR_TOAST_MS,
           }),
@@ -2022,16 +2028,18 @@ export default function App() {
     }
   }
 
-  /** Opens a list, narrowed to an account if it has account rows. Server-backed lists sync now. */
-  function selectList(folder: ListKey, account: AccountFilter = "all") {
+  /** The account a list opens for, or its sidebar menu acts on: the one the user is in. With one account, it says nothing. */
+  const accountFor = (key: ListKey) => (accounts.length > 1 ? listAccount(key, view.account, folders) : "all");
+
+  /** Opens a list, for the account the user is in unless told which. Server-backed lists sync now. */
+  function selectList(folder: ListKey, account: AccountFilter = accountFor(folder)) {
     setCalendarOpen(false);
     startHomeSession();
-    const narrowed = hasAccountRows(folder) ? account : "all";
     // Each account keeps the Inbox mode it was last shown in.
-    const mode = folder === "inbox" ? loadInboxMode(narrowed) : view.mode;
-    changeView({ folder, account: narrowed, mode, sub: null, search: null });
+    const mode = folder === "inbox" ? loadInboxMode(account) : view.mode;
+    changeView({ folder, account, mode, sub: null, search: null });
     closeSidebar();
-    const ids = listFolderIds(folder, folders, accountOf(narrowed));
+    const ids = listFolderIds(folder, folders, accountOf(account));
     if (ids.length) void syncFolders(ids).catch(() => {});
   }
 
@@ -2358,9 +2366,11 @@ export default function App() {
     const targets = emptiable(key, account);
     if (!targets.length) return;
     const name = isSystemList(key) ? SYSTEM_LISTS[key].label : targets[0].name;
+    // A shared list narrowed to an account: whose mail goes.
+    const whose = isSystemList(key) && account !== "all" && accounts.find((a) => a.id === account)?.label;
     setConfirm({
       title: `Empty ${name}`,
-      message: `Do you want to permanently delete all emails inside the ${name} folder? This can't be undone.`,
+      message: `Do you want to permanently delete all emails inside the ${name} folder${whose ? ` of ${whose}` : ""}? This can't be undone.`,
       confirmLabel: "Empty",
       run: async () => {
         const deleted = await emptyFolders(targets.map((f) => f.id));
@@ -2370,9 +2380,12 @@ export default function App() {
     });
   }
 
-  /** Mark all as Read (or Unread): every email a list shows, the open one by default. */
+  /** Mark all as Read (or Unread): every email a list shows, the open one by default, in the account the user is in. */
   function markAll(unread: boolean, key?: ListKey) {
-    const list = key === undefined ? model : buildList(listed, { ...INITIAL_VIEW, folder: key, mode: "simple" }, new Set(), ctx);
+    const list =
+      key === undefined
+        ? model
+        : buildList(listed, { ...INITIAL_VIEW, folder: key, account: accountFor(key), mode: "simple" }, new Set(), ctx);
     const ids = listedIds(list);
     const targets = listed.filter((m) => ids.has(m.id) && m.unread !== unread && !isDraft(m, folders));
     if (!targets.length) {
@@ -4784,7 +4797,7 @@ export default function App() {
             },
           ]
         : []),
-      { id: "go-inbox", label: "Go to Inbox", keywords: "folder", Icon: Inbox, run: () => selectList("inbox") },
+      { id: "go-inbox", label: "Go to Inbox", keywords: "folder", Icon: Inbox, run: () => selectList("inbox", "all") },
       ...(homeSettings.enabled
         ? [
             homeShown
@@ -5255,8 +5268,8 @@ export default function App() {
     },
     drop: dropMessage,
     markAllRead: (key) => markAll(false, key),
-    canEmpty: (key) => emptiable(key).length > 0,
-    empty: (key) => emptyList(key),
+    canEmpty: (key) => emptiable(key, accountFor(key)).length > 0,
+    empty: (key) => emptyList(key, accountFor(key)),
     calendar: () => {
       setCalendarFocus(undefined);
       setCalendarOpen(true);
@@ -5442,9 +5455,9 @@ export default function App() {
                   onContextMenu={(e) => openPlannedMenu(e, view.folder === "scheduled" ? "scheduled" : "reminder")}
                 >
                   {view.folder === "scheduled" ? (
-                    <PlannedList kind="scheduled" items={inAccount(scheduled)} actions={scheduledActions} />
+                    <PlannedList kind="scheduled" scope={scope} items={inAccount(scheduled)} actions={scheduledActions} />
                   ) : (
-                    <PlannedList kind="reminders" items={inAccount(reminders)} actions={reminderActions} />
+                    <PlannedList kind="reminders" scope={scope} items={inAccount(reminders)} actions={reminderActions} />
                   )}
                 </div>
               ) : (
@@ -5487,7 +5500,7 @@ export default function App() {
                   onEmpty={emptiable(view.folder, view.account).length ? () => emptyList(view.folder, view.account) : undefined}
                   recentSearches={recentSearches}
                   onForgetSearch={(q) => setRecentSearches((r) => forgetSearch(r, q))}
-                  searchScope={view.account === "all" ? null : (accounts.find((a) => a.id === view.account)?.label ?? null)}
+                  searchScope={scope}
                   onSearchAllAccounts={() => setView((v) => ({ ...v, account: "all" }))}
                 />
               )}

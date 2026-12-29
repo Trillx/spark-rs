@@ -28,7 +28,7 @@ import type { AccountId, AccountView, FolderView, Message } from "../types";
 import { useAccounts } from "../lib/accounts";
 import { dropAttrs, trackDrag, useMessageDrag, useMessageDrop, type DropTarget } from "../lib/drag";
 import { useLabels } from "../lib/labels";
-import type { AccountFilter, SidebarCounts } from "../lib/layout";
+import { listCount, type AccountFilter, type SidebarCounts } from "../lib/layout";
 import { SIDEBAR_DEFAULT, SIDEBAR_MAX, SIDEBAR_MIN, clamp, startHorizontalDrag } from "../lib/panes";
 import { canHaveIcon, listIcon } from "../lib/listIcons";
 import { usePopupAt, type PopupPoint } from "../lib/popupAt";
@@ -82,6 +82,7 @@ export type SidebarMode = "rail" | "overlay" | "locked";
 
 /** What the sidebar asks App to do. */
 export interface SidebarActions {
+  /** Without `account`, the list opens for the account the user is in. */
   select: (key: ListKey, account?: AccountFilter) => void;
   /** From the folder picker. `add` (Ctrl-click, star) puts it in the sidebar without opening it. */
   pick: (key: ListKey, add: boolean) => void;
@@ -809,11 +810,13 @@ function Expanded(props: ViewProps) {
           icon={<ListIcon look={listIcon(key, layout, i)} />}
           label={i.label}
           title={i.detail}
-          count={hidden(key) ? 0 : (counts.lists[key] ?? 0)}
-          active={current === key && (account === "all" || !open)}
+          // Over its account rows it's the total; otherwise what it opens.
+          count={hidden(key) ? 0 : listCount(counts, key, expandable && open ? "all" : account)}
+          active={current === key && (account === "all" || !(expandable && open))}
           toggle={expandable ? toggle(key, open) : children.length ? toggle(key, open, "subfolders") : undefined}
           drop={drop(key)}
-          onClick={() => actions.select(key)}
+          // Already narrowed to one of the account rows under it: every account's.
+          onClick={() => actions.select(key, expandable && open && current === key ? "all" : undefined)}
           onContextMenu={(e) => onMenu(key, section, e)}
           onPointerDown={(e) => startMove(e, key, i.label)}
         />
