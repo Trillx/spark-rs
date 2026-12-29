@@ -69,8 +69,9 @@ export const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.use
 export const IS_LINUX = /Linux/.test(navigator.platform);
 
 const SHORTCUTS: Record<ActionId, Binding[]> = {
-  next: [{ key: "ArrowDown" }, { key: "ArrowRight" }],
-  prev: [{ key: "ArrowUp" }, { key: "ArrowLeft" }],
+  /** J and K too, as in Gmail. */
+  next: [{ key: "ArrowDown" }, { key: "j" }, { key: "ArrowRight" }],
+  prev: [{ key: "ArrowUp" }, { key: "k" }, { key: "ArrowLeft" }],
   open: [{ key: "Enter" }],
   close: [{ key: "Escape" }],
   done: [{ key: "e" }],
@@ -103,8 +104,8 @@ const SHORTCUTS: Record<ActionId, Binding[]> = {
   bottom: [{ key: "End" }, { key: "ArrowDown", mod: true }],
   /** Selecting conversations for a batch action: all of the list, or one more below or above. */
   selectAll: [{ key: "a", mod: true }],
-  selectNext: [{ key: "ArrowDown", shift: true }],
-  selectPrev: [{ key: "ArrowUp", shift: true }],
+  selectNext: [{ key: "ArrowDown", shift: true }, { key: "j", shift: true }],
+  selectPrev: [{ key: "ArrowUp", shift: true }, { key: "k", shift: true }],
   /** The Gatekeeper's, as in Spark. E is Accept and Done for an email from a new sender. */
   acceptSender: [{ key: "t", mod: true }],
   acceptAndOpen: [{ key: "t" }],
@@ -241,12 +242,11 @@ const row = (label: string, action: ActionId, count?: number): ShortcutRow => ({
   actions: [action],
   keys: shortcutLabels(action, count),
 });
-/** Two that go together, by their main keys: next and previous. */
-const pair = (label: string, a: ActionId, b: ActionId): ShortcutRow => ({
-  label,
-  actions: [a, b],
-  keys: [...shortcutLabels(a, 1), ...shortcutLabels(b, 1)],
-});
+/** Two that go together, by their first `ways` keys: next and previous. */
+const pair = (label: string, a: ActionId, b: ActionId, ways = 1): ShortcutRow => {
+  const [first, second] = [shortcutLabels(a, ways), shortcutLabels(b, ways)];
+  return { label, actions: [a, b], keys: first.flatMap((key, i) => [key, second[i]]) };
+};
 const keys = (label: string, ...bindings: (Binding | string)[]): ShortcutRow => ({
   label,
   actions: [],
@@ -265,7 +265,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       row("Every command", "command"),
       row("This list", "shortcuts"),
       row("Search", "search"),
-      pair("Next, previous email", "next", "prev"),
+      pair("Next, previous email", "next", "prev", 2),
       row("Open", "open"),
       row("Close or go back", "close"),
       pair("Page down, up", "pageDown", "pageUp"),

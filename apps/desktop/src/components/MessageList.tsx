@@ -55,10 +55,11 @@ import {
   type Stretch,
 } from "../lib/virtualList";
 import Dropdown, { MenuItem } from "./Dropdown";
-import MessageRow, { ROW_HEIGHT, type RowActions } from "./MessageRow";
+import MessageRow, { type RowActions } from "./MessageRow";
 import OverlayScroll from "./OverlayScroll";
 import { FolderCard, GatekeeperCard, GroupRow, SmartInboxCard, type CardSettings } from "./SmartInboxCard";
 import type { ListLook } from "../lib/listIcons";
+import { ROW_PX, useRowHeight, type RowHeight } from "../lib/rowHeight";
 import { tipAttrs } from "../lib/tooltip";
 
 export interface GatekeeperActions {
@@ -139,7 +140,8 @@ export default function MessageList(props: Props) {
   const selectedRow = selectedId === null ? null : (model.rowOf.get(selectedId) ?? selectedId);
   const listId = listIdOf(view);
   useScrollPlace(scrollRef, listId, view);
-  const blocks = useBlockViewport(scrollRef, listId, model.blocks);
+  const rowHeight = useRowHeight();
+  const blocks = useBlockViewport(scrollRef, listId, model.blocks, rowHeight);
   useRowSlide(scrollRef, blocks, listId, model.order);
   useCursorInView(scrollRef, blocks, selectedRow, model.order);
   // After the cursor's: when rows leave and the cursor moves on, the scroll that makes isn't the user's.
@@ -161,7 +163,7 @@ export default function MessageList(props: Props) {
   );
   /** A block other than a row, in a box that holds its margins, so it can be measured. */
   const boxed = (b: Exclude<ListBlock, { kind: "row" }>, key: string, content: ReactNode) => {
-    const size = sizeKey(b);
+    const size = sizeKey(b, rowHeight);
     return (
       <div key={key} ref={blocks.measure(size)} data-size={size} className="flow-root">
         {content}
@@ -363,19 +365,20 @@ function blockKey(block: ListBlock): BlockKey {
   }
 }
 
-/** Blocks that look alike share a measured height: date headers, group rows, cards with as many rows. */
-function sizeKey(block: Exclude<ListBlock, { kind: "row" }>) {
+/** Blocks that look alike share a measured height: date headers, group rows, cards with as many rows. Rows' own height counts. */
+function sizeKey(block: Exclude<ListBlock, { kind: "row" }>, rowHeight: RowHeight) {
   switch (block.kind) {
     case "period":
-    case "group":
       return block.kind;
+    case "group":
+      return `group:${rowHeight}`;
     case "card": {
       const rows = Math.min(block.shown, block.items.length);
-      return `card:${block.key}:${rows}:${rows < block.items.length}`;
+      return `card:${block.key}:${rows}:${rows < block.items.length}:${rowHeight}`;
     }
     case "folder": {
       const rows = Math.min(block.shown, block.items.length);
-      return `folder:${rows}:${rows < block.items.length}`;
+      return `folder:${rows}:${rows < block.items.length}:${rowHeight}`;
     }
     case "gatekeeper":
       return `gatekeeper:${block.layout}`;
@@ -387,20 +390,20 @@ function sizeKey(block: Exclude<ListBlock, { kind: "row" }>) {
  * header, rows, "Show all" and margin (the Priority card has no border, and
  * "Show all" only when rows are left out); New senders' cards are 138px.
  */
-function estimate(block: Exclude<ListBlock, { kind: "row" }>) {
+function estimate(block: Exclude<ListBlock, { kind: "row" }>, rowHeight: RowHeight) {
   switch (block.kind) {
     case "period":
       return 40;
     case "group":
-      return 60;
+      return rowHeight === "compact" ? 50 : 60;
     case "card": {
       const shown = Math.min(block.shown, block.items.length);
-      const rows = shown * ROW_HEIGHT;
+      const rows = shown * ROW_PX[rowHeight];
       if (block.key !== "priority") return 2 + 52 + rows + 40 + 10;
       return 44 + 5 + rows + (shown < block.items.length ? 40 : 5) + 10;
     }
     case "folder":
-      return 2 + 52 + Math.min(block.shown, block.items.length) * ROW_HEIGHT + 40 + 10;
+      return 2 + 52 + Math.min(block.shown, block.items.length) * ROW_PX[rowHeight] + 40 + 10;
     case "gatekeeper":
       return block.layout === "strip" ? 40 + 138 + 4 + 10 : 8 + Math.ceil(block.items.length / 2) * 146;
   }
@@ -417,21 +420,21 @@ interface Layout {
   sized: Map<string, number>;
 }
 
-function layoutOf(blocks: ListBlock[], measured: ReadonlyMap<string, number>): Layout {
+function layoutOf(blocks: ListBlock[], measured: ReadonlyMap<string, number>, rowHeight: RowHeight): Layout {
   const heights = new Array<number>(blocks.length);
   const index = new Map<BlockKey, number>();
   const sized = new Map<string, number>();
   blocks.forEach((block, i) => {
     index.set(blockKey(block), i);
     if (block.kind === "row") {
-      heights[i] = ROW_HEIGHT;
+      heights[i] = ROW_PX[rowHeight];
       return;
     }
     if (block.kind === "card" || block.kind === "folder")
       for (const m of block.items.slice(0, block.shown)) index.set(m.id, i);
     if (block.kind === "group") index.set(block.items[0].id, i);
-    const size = sizeKey(block);
-    heights[i] = measured.get(size) ?? estimate(block);
+    const size = sizeKey(block, rowHeight);
+    heights[i] = measured.get(size) ?? estimate(block, rowHeight);
     sized.set(size, heights[i]);
   });
   return { blocks, offsets: blockOffsets(heights), index, sized };
@@ -459,16 +462,17 @@ interface BlockViewport {
 /**
  * Renders the blocks within a screen of the one that shows, with empty space
  * as tall as the rest, so a long list costs no more than a short one to show
- * or change. Rows are 70px; the other blocks are measured once rendered.
+ * or change. Rows are as tall as the setting says; the other blocks are measured once rendered.
  */
 function useBlockViewport(
   scrollRef: RefObject<HTMLDivElement | null>,
   listId: string,
   blocks: ListBlock[],
+  rowHeight: RowHeight,
 ): BlockViewport {
   const sizes = useRef(new Map<string, number>());
   const [measured, setMeasured] = useState(0);
-  const layout = useMemo(() => layoutOf(blocks, sizes.current), [blocks, measured]);
+  const layout = useMemo(() => layoutOf(blocks, sizes.current, rowHeight), [blocks, measured, rowHeight]);
   const [stretch, setStretch] = useState<Stretch>(() => stretchAround(0, window.innerHeight));
   const [pinned, pin] = useState<number | null>(null);
   const container = useRef<HTMLDivElement>(null);

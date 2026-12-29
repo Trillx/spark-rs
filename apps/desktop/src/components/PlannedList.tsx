@@ -3,6 +3,7 @@ import type { ReminderView, ScheduledView } from "../types";
 import { useAccounts } from "../lib/accounts";
 import { formatLater } from "../lib/format";
 import { reminderText } from "../lib/reminders";
+import { ROW_PX, useRowHeight } from "../lib/rowHeight";
 import { shortcutLabel } from "../lib/shortcuts";
 import { tipAttrs, tipLabel, type Tip } from "../lib/tooltip";
 import AccountMark from "./AccountMark";
@@ -137,11 +138,13 @@ function Row({
 }) {
   const accounts = useAccounts();
   const color = accounts.find((a) => a.id === account)?.color;
+  const height = useRowHeight();
   return (
     <div
       role="listitem"
       tabIndex={0}
-      className="group flex h-[70px] cursor-default items-center gap-2.5 rounded-lg px-2.5 outline-none hover:bg-row-hover focus-visible:bg-row-hover"
+      style={{ height: ROW_PX[height] }}
+      className="group flex cursor-default items-center gap-2.5 rounded-lg px-2.5 outline-none hover:bg-row-hover focus-visible:bg-row-hover"
       onClick={onOpen}
       onKeyDown={(e) => {
         if (e.key !== "Enter" || e.target !== e.currentTarget) return;
@@ -179,16 +182,17 @@ function Row({
             ))}
           </div>
         </div>
-        <div className="truncate text-[13px] font-medium leading-5">
-          {subject.trim() || <i className="font-normal">No subject</i>}
+        {/* On a compact row they share a line. */}
+        <div className={`text-[13px] leading-5 ${height === "compact" ? "flex gap-2" : ""}`}>
+          <div className="truncate font-medium">{subject.trim() || <i className="font-normal">No subject</i>}</div>
+          {problem ? (
+            <div className="truncate text-error" title={problem}>
+              {problem}
+            </div>
+          ) : (
+            <div className="truncate text-text-2">{snippet || "No content"}</div>
+          )}
         </div>
-        {problem ? (
-          <div className="truncate text-[13px] leading-5 text-error" title={problem}>
-            {problem}
-          </div>
-        ) : (
-          <div className="truncate text-[13px] leading-5 text-text-2">{snippet || "No content"}</div>
-        )}
       </div>
     </div>
   );

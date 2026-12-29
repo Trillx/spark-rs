@@ -122,6 +122,7 @@ import {
 } from "../lib/terminal";
 import type { ThemePref } from "../lib/theme";
 import { saveReplyInline, useReplyInline } from "../lib/replyPlace";
+import { saveRowHeight, useRowHeight, type RowHeight } from "../lib/rowHeight";
 import { signatureLabel } from "../lib/signatures";
 import type {
   AccountView,
@@ -2419,6 +2420,7 @@ function AppearancePage({
 }) {
   const { prefs, change } = usePrefs();
   const remoteImages = useLoadRemoteImages();
+  const rowHeight = useRowHeight();
   return (
     <>
       <section data-setting="Theme" className="mb-7">
@@ -2445,6 +2447,24 @@ function AppearancePage({
       </section>
 
       {theme === "terminal" && <TerminalColors />}
+
+      <Group title="Email list">
+        <Row
+          label="Row height"
+          description="Compact rows leave out the line of preview, so more emails fit. A wide list shows it after the subject."
+          htmlFor="row-height"
+        >
+          <select
+            id="row-height"
+            value={rowHeight}
+            onChange={(e) => saveRowHeight(e.target.value as RowHeight)}
+            className="select select-sm h-8 w-40 rounded-lg border-hairline text-[13px]"
+          >
+            <option value="comfortable">Comfortable</option>
+            <option value="compact">Compact</option>
+          </select>
+        </Row>
+      </Group>
 
       <Group title="Conversations">
         <Row

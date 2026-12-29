@@ -278,6 +278,7 @@ import {
   type LaterPreset,
 } from "./lib/format";
 import { useReplyInline } from "./lib/replyPlace";
+import { loadRowHeight, saveRowHeight } from "./lib/rowHeight";
 import { applyTerminal, loadTerminal } from "./lib/terminal";
 import { applyTheme, loadTheme, saveTheme, type ThemePref } from "./lib/theme";
 import {
@@ -5012,6 +5013,14 @@ export default function App() {
         Icon,
         detail: theme === key ? "Current" : undefined,
         run: () => changeTheme(key),
+      })),
+      ...(["comfortable", "compact"] as const).map((height) => ({
+        id: `rows-${height}`,
+        label: height === "compact" ? "Row height: Compact" : "Row height: Comfortable",
+        keywords: "list density preview appearance",
+        Icon: Rows3,
+        detail: loadRowHeight() === height ? "Current" : undefined,
+        run: () => saveRowHeight(height),
       })),
       {
         id: "sidebar",

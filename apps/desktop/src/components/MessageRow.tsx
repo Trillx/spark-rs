@@ -20,6 +20,7 @@ import { dragMessage } from "../lib/drag";
 import { formatFullDate, formatLater, formatLaterShort, formatListDate } from "../lib/format";
 import { reminderText, useReminder } from "../lib/reminders";
 import { recipientNames } from "../lib/recipients";
+import { ROW_PX, useRowHeight } from "../lib/rowHeight";
 import { CODE_FRESH_MS, rowCode } from "../lib/signInCode";
 import { hint } from "../lib/shortcuts";
 import Avatar from "./Avatar";
@@ -45,12 +46,11 @@ export interface RowActions {
   copyCode: (m: Message) => void;
 }
 
-/** Every row's height: the list places rows it hasn't rendered by it. */
-export const ROW_HEIGHT = 70;
-
 /**
  * Split-view row, 70px: unread dot, 26px avatar with the
- * account ring, sender / subject / snippet. A row stands for a conversation:
+ * account ring, sender / subject / snippet. A compact one is 50px
+ * (lib/rowHeight.ts): the snippet follows the subject, in a list with the
+ * room for it. A row stands for a conversation:
  * its newest email in the list, with who wrote in it and a count badge.
  * Hover shows a Done circle in the leading column and swaps the date for the
  * row actions. Rows picked for a batch action show a check there instead.
@@ -93,6 +93,8 @@ function MessageRow({
   /** Sent and Drafts rows name who it's to, and show the first recipient's avatar. */
   recipients?: boolean;
 }) {
+  const height = useRowHeight();
+  const compact = height === "compact";
   const done = m.state === "done";
   const deleted = m.state === "deleted";
   const snoozed = m.state === "snoozed";
@@ -111,6 +113,22 @@ function MessageRow({
   const freshText = m.priority ? "text-priority-ink" : "text-pin-ink";
   const code = rowCode(m);
   useCodeExpiry(code ? m.timestamp : undefined);
+  const copyCode = code && (
+    <button
+      data-tip="Copy sign-in code"
+      aria-label={`Copy sign-in code ${code}`}
+      onClick={(e) => {
+        e.stopPropagation();
+        actions.copyCode(m);
+      }}
+      className="flex h-5 shrink-0 items-center gap-1 rounded-md bg-primary/10 px-1.5 text-xs font-semibold tabular-nums text-primary hover:bg-primary/20"
+    >
+      <Copy size={11} strokeWidth={2.5} />
+      {code}
+    </button>
+  );
+  const snippet = m.snippet || "No content";
+  const snippetInk = fresh ? "text-base-content/85" : "text-text-2";
   return (
     <div
       role="option"
@@ -123,7 +141,7 @@ function MessageRow({
       onContextMenu={(e) => actions.menu(m, e)}
       // Onto a sidebar list: a folder, Inbox, Archive, Trash, Spam or Pins.
       onPointerDown={(e) => dragMessage(e, m)}
-      style={{ height: ROW_HEIGHT }}
+      style={{ height: ROW_PX[height] }}
       className={`group relative isolate grid cursor-default grid-cols-[28px_26px_minmax(0,1fr)] rounded-lg py-[5px] pr-2.5 ${
         selected || picked ? "bg-row-selected" : hover
       }`}
@@ -276,7 +294,8 @@ function MessageRow({
               {count > 99 ? "99+" : count}
             </span>
           )}
-          {(m.autoLabel || m.labels) && <RowLabels auto={m.autoLabel} ids={m.labels} />}
+          {/* On a compact row the code takes their place: the subject needs what's left. */}
+          {(m.autoLabel || m.labels) && !(compact && code) && <RowLabels auto={m.autoLabel} ids={m.labels} />}
           {m.attachment && <Paperclip size={12} className="shrink-0 rotate-45 text-text-2" aria-label="Has attachment" />}
           {reminder && !reminder.due && (
             <span data-tip={`Reminder: ${reminderText(reminder)}`} className="shrink-0 text-priority">
@@ -284,25 +303,19 @@ function MessageRow({
             </span>
           )}
           {m.muted && <BellOff size={12} className="shrink-0 text-text-2" aria-label="Muted" />}
+          {compact && (
+            // Only what the rest of the line leaves over.
+            <span className={`hidden min-w-0 flex-[1_1_0%] truncate pl-1 font-normal @min-[420px]:block ${snippetInk}`}>
+              {snippet}
+            </span>
+          )}
+          {compact && copyCode && <span className="ml-auto shrink-0">{copyCode}</span>}
         </div>
-        {code ? (
-          <div className="flex items-center gap-1.5 text-[13px] leading-5 text-text-2">
-            <span className="min-w-0 flex-1 truncate">{m.snippet || "No content"}</span>
-            <button
-              data-tip="Copy sign-in code"
-              aria-label={`Copy sign-in code ${code}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                actions.copyCode(m);
-              }}
-              className="flex h-5 shrink-0 items-center gap-1 rounded-md bg-primary/10 px-1.5 text-xs font-semibold tabular-nums text-primary hover:bg-primary/20"
-            >
-              <Copy size={11} strokeWidth={2.5} />
-              {code}
-            </button>
+        {!compact && (
+          <div className="flex items-center gap-1.5 text-[13px] leading-5">
+            <span className={`min-w-0 flex-1 truncate ${code ? "text-text-2" : snippetInk}`}>{snippet}</span>
+            {copyCode}
           </div>
-        ) : (
-          <div className={`truncate text-[13px] leading-5 ${fresh ? "text-base-content/85" : "text-text-2"}`}>{m.snippet || "No content"}</div>
         )}
       </div>
     </div>

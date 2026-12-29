@@ -6,6 +6,7 @@ import type { ListLook } from "../lib/listIcons";
 import Avatar from "./Avatar";
 import Dropdown, { MenuItem } from "./Dropdown";
 import ListIcon from "./ListIcon";
+import { useRowHeight } from "../lib/rowHeight";
 
 /** Smart Inbox card: icon header, complete-all, the first `shown` rows, "Show all (N)". */
 /** Rows a card can show before "Show all", in its menu. */
@@ -415,6 +416,7 @@ export function GroupRow({
   onMenu?: (e: MouseEvent<HTMLElement>) => void;
 }) {
   const { label, Icon } = groupInfo(groupKey, items);
+  const compact = useRowHeight() === "compact";
   const unread = items.filter((m) => m.unread).length;
   const senders = new Map<string, { count: number; unread: boolean }>();
   for (const m of items) {
@@ -432,7 +434,7 @@ export function GroupRow({
         else onOpen();
       }}
       onContextMenu={onMenu}
-      className={`group grid min-h-[60px] cursor-default grid-cols-[28px_26px_minmax(0,1fr)] rounded-lg py-[5px] pr-2.5 ${
+      className={`group grid ${compact ? "min-h-[50px]" : "min-h-[60px]"} cursor-default grid-cols-[28px_26px_minmax(0,1fr)] rounded-lg py-[5px] pr-2.5 ${
         selected || picked ? "bg-row-selected" : "hover:bg-row-hover"
       }`}
     >
@@ -448,7 +450,7 @@ export function GroupRow({
           <span className="text-xs text-text-2">{items.length}</span>
           <ChevronRight size={14} className="ml-auto text-text-3" />
         </div>
-        <div className="mt-1 flex h-5 items-center gap-3 overflow-hidden text-xs">
+        <div className={`flex h-5 items-center gap-3 overflow-hidden text-xs ${compact ? "" : "mt-1"}`}>
           {[...senders].map(([name, s]) => (
             <span key={name} className="inline-flex shrink-0 items-center gap-1">
               {s.unread && <span className="size-1.5 rounded-full bg-primary" />}

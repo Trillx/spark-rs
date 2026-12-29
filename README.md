@@ -254,7 +254,9 @@ seconds.
 
 Drag the line between the list and the open email to make the list wider or
 narrower. It stays that way on this computer; double-click the line to reset
-it. A narrow list shows one label per email and how many more there are.
+it. A narrow list shows one label per email and how many more there are. To fit
+more emails, choose Compact under Settings → Appearance → Row height: it leaves
+out the line of preview, which a wide list then shows after the subject.
 
 On IMAP servers, moving mail requires MOVE or UIDPLUS, and removing old
 server drafts requires UIDPLUS. The app reports an error when safe removal
@@ -600,6 +602,8 @@ attaching files or adding Cc, and typing goes on where it was when you close it.
 
 Press ? for the list of keyboard shortcuts, and type in it to find one. In a
 text field, where ? is only a question mark, it's Keyboard shortcuts in Ctrl+K.
+J and K move to the next and previous email, as the arrows do; with Shift they
+select as they go.
 
 ## The email menu
 

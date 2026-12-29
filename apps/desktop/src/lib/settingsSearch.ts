@@ -220,6 +220,12 @@ export const SETTINGS: SettingEntry[] = [
     when: NEEDS_TERMINAL,
     or: "Theme",
   },
+  {
+    page: "appearance",
+    group: "Email list",
+    label: "Row height",
+    keywords: "density compact comfortable size spacing preview snippet lines smaller bigger",
+  },
   { page: "appearance", group: "Conversations", label: "Minimize old emails", keywords: "collapse thread read" },
   {
     page: "appearance",
