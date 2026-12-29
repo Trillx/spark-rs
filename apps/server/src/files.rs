@@ -27,6 +27,11 @@ pub fn private_dir(dir: &Path) -> Result<()> {
         .with_context(|| format!("Couldn't create {}", dir.display()))
 }
 
+/// `dir` as it's called from anywhere.
+pub fn whole(dir: Option<&Path>) -> Result<Option<PathBuf>> {
+    Ok(dir.map(std::path::absolute).transpose()?)
+}
+
 /// Writes `bytes` to a file only the user can read, all or nothing.
 fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     let temp = path.with_extension("tmp");

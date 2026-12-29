@@ -86,6 +86,12 @@ impl Devices {
         Ok(format!("{}-{}", &code[..4], &code[4..]))
     }
 
+    /// Whether the last code given out can still let a device in.
+    pub fn code_works(&self, now: i64) -> Result<bool> {
+        let code: Option<Code> = self.code.read()?;
+        Ok(code.is_some_and(|code| now < code.until))
+    }
+
     /// Lets a device in with a pairing code, which is used up. Returns what
     /// it signs in with from then on.
     pub fn pair(&self, code: &str, name: &str, now: i64) -> Result<String> {

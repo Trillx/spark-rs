@@ -5457,5 +5457,14 @@ fn a_copied_mailbox_leaves_what_waits_to_go_out_behind() {
     assert!(Store::copy(&from, &newer).unwrap().is_none());
     assert!(!newer.exists());
     drop((store, copy));
+
+    // Nor is one that isn't whole.
+    let mut damaged = std::fs::read(&to).unwrap();
+    let middle = damaged.len() / 2 / 4096 * 4096;
+    damaged[middle..middle + 4096].fill(0x5a);
+    let (from, to) = (dir.join("damaged.sqlite"), dir.join("whole.sqlite"));
+    std::fs::write(&from, damaged).unwrap();
+    assert!(Store::copy(&from, &to).is_err());
+    assert!(!to.exists());
     std::fs::remove_dir_all(&dir).unwrap();
 }

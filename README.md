@@ -424,70 +424,54 @@ Starting spark-rs again while it runs brings the running window forward.
 
 ## Your phone
 
-`spark-server` runs on a Linux computer that's always on, and notifies your
-phone of new mail, with your PC off too. So far it only does that: reading and
-answering mail on the phone comes next. The desktop app stays in charge of your
-mailbox, and the server changes nothing in it: it never sends, moves or marks
-mail. Your rules don't run on it yet, so mail a rule files away notifies too.
+A server of your own notifies your phone of new mail, with your PC off too. It
+runs on a Linux computer that's always on: an old PC, a Raspberry Pi with a
+64-bit system, or a small rented server. Without one, spark-rs works as it
+always has.
 
-You need [Tailscale](https://tailscale.com) on the server and on the phone, with
-[HTTPS turned on](https://tailscale.com/kb/1153/enabling-https): it gives the
-server an address only your own devices can open.
+So far it only notifies: reading and answering mail on the phone comes next,
+and then the desktop app syncing with the server. Until then the desktop app
+stays in charge of your mailbox, and the server changes nothing in it: it never
+sends, moves or marks mail. Your rules don't run on it yet, so mail a rule files
+away notifies too.
 
-1. On the server, with Rust and a C compiler (`build-essential` on Ubuntu)
-   installed:
+On that computer, run:
 
-   ```sh
-   git clone https://git.cafe/michael/spark-rs && cd spark-rs
-   cargo install --locked --path apps/server
-   ```
+```sh
+curl -fsSL https://github.com/Trillx/spark-rs/releases/latest/download/install-server.sh | sh
+```
 
-2. Quit spark-rs on your PC from its icon in the notification area, and send its
-   mailbox to the server. In PowerShell, with your server's name:
+It asks a few questions, and goes through everything with you:
 
-   ```powershell
-   tailscale file cp (Get-Item "$env:LOCALAPPDATA\dev.sparkrs.desktop\mail.sqlite*") my-server:
-   ```
+1. **Tailscale**, which gives the server an address only your own devices can
+   open. It's installed and connected if it isn't yet.
+2. **Your mail.** Bring the mailbox of a PC with spark-rs on it, or add your
+   accounts right there. Passwords don't come along with a mailbox, so you sign
+   in to each account once more.
+3. **Keeping it running**, also while you're signed out and after a restart.
+   It's shared with your devices at an HTTPS port nothing else uses.
+4. **Your phone**, with a code to scan and a pairing code to enter. On an iPhone
+   or iPad (iOS 16.4 or later), add the page to the Home Screen and open it from
+   there, then tap **Turn on notifications**.
 
-   You can open spark-rs again right after.
-
-3. On the server, bring the mailbox in, and sign in to each account it lists.
-   Passwords don't come along with the mailbox. For Gmail, use an app password;
-   for Microsoft 365, it gives you an address to open on any computer:
-
-   ```sh
-   mkdir mailbox && sudo tailscale file get mailbox && sudo chown -R "$USER" mailbox
-   spark-server import mailbox/mail.sqlite && rm -r mailbox
-   spark-server sign-in you@example.com
-   ```
-
-4. Keep it running, also while you're signed out, and share it with your devices:
-
-   ```sh
-   mkdir -p ~/.config/systemd/user
-   cp apps/server/spark-server.service ~/.config/systemd/user/
-   systemctl --user enable --now spark-server
-   sudo loginctl enable-linger "$USER"
-   tailscale serve status
-   sudo tailscale serve --bg --https=8446 http://127.0.0.1:8377
-   ```
-
-   If `tailscale serve status` already lists port 8446, pick another: serving on a
-   port that's taken replaces what's there.
-
-5. Open the address `tailscale serve` prints on your phone. On an iPhone or iPad
-   (iOS 16.4 or later), add it to the Home Screen and open it from there. Enter
-   the code that `spark-server pair` prints, and tap **Turn on notifications**.
+Stop whenever you like: `spark-server setup` goes on where it was. To update the
+server, run the line above again.
 
 The page picks what notifies (mail from people, Priority mail, all or nothing),
 and lists recent notifications, your accounts and the devices that are let in.
-`spark-server devices` and `spark-server forget <number>` do that on the server.
+On the server, `spark-server add` adds a mail account, `spark-server pair` lets
+in another device, and `spark-server devices` and `spark-server forget <number>`
+list them and lock one out. `journalctl --user -u spark-server` has its log.
+
 The browser maker's push service (Apple's or Google's, for example) carries each
 notification encrypted for your phone, so it sees when one goes, not what it says.
 
 Your mailbox's copy is in `~/.local/share/spark-server`, and so are the sign-ins,
 encrypted with the key in `~/.config/spark-server`. Whoever has both can read your
 mail, so keep them apart in backups.
+
+To build the server yourself instead, you need Rust and a C compiler:
+`cargo install --locked --path apps/server`, then `spark-server setup`.
 
 ## Sidebar and folders
 
@@ -845,6 +829,7 @@ apps/desktop              desktop app UI: React + Tailwind + daisyUI (Vite)
 apps/desktop/src-tauri    desktop app shell (Tauri 2): accounts, sync workers, demo mailbox
 apps/server               spark-server: notifies phones of new mail from an always-on Linux computer, with its web app
 tools/cross               Docker image for building Windows binaries on Linux
+tools/server              what installs spark-server from a release
 ```
 
 ## Building
@@ -942,7 +927,9 @@ CI runs clippy and workspace tests, then builds the UI and both
 signed-for-update installers through `tools/cross/run.sh`. On real ARM64 and
 x64 Windows runners it installs each, runs the installed `spark-cli doctor`,
 replaces a running CLI in update mode, and checks that data survives an
-ordinary uninstall. Only then does it publish a GitHub build with
+ordinary uninstall. It also builds spark-server for x64 and ARM64 Linux, as one
+file each that needs nothing installed, and installs it with
+`tools/server/install.sh`. Only then does it publish a GitHub build with
 `latest.json`. The latest 20 ordinary builds and all named releases are kept.
 
 For a named release, bump the version in `apps/desktop/src-tauri/tauri.conf.json`,

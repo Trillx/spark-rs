@@ -135,6 +135,41 @@ jobs:
           path: release/*
           if-no-files-found: error
 
+  server:
+    needs: [version, checks]
+    if: needs.version.outputs.build == 'true'
+    strategy:
+      matrix:
+        include:
+          - { arch: x64, runner: ubuntu-latest }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      SPARK_VERSION: ${{ needs.version.outputs.version }}
+      FILE: spark-server-linux-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build spark-server to run on any Linux
+        # Rust on Alpine links the C library in.
+        run: |
+          docker run --rm -v "$PWD:/work" -w /work -e SPARK_VERSION -e RUSTUP_TOOLCHAIN=1.99.1 \
+            rust:1.99.1-alpine sh -c \
+            'apk add --no-cache linux-headers make perl && cargo build --release --locked -p spark-server'
+          mkdir release
+          cp target/release/spark-server "release/$FILE"
+      - name: Install it as users do, and run it
+        run: |
+          (cd release && sha256sum "$FILE" > SHA256SUMS.txt)
+          SPARK_SERVER_FROM="file://$PWD/release" sh tools/server/install.sh
+          ~/.local/bin/spark-server --version | grep -F "$SPARK_VERSION"
+          ~/.local/bin/spark-server devices
+      - uses: actions/upload-artifact@v7
+        with:
+          name: server-${{ matrix.arch }}
+          path: release/spark-server-linux-*
+          if-no-files-found: error
+
   smoke:
     needs: [version, build]
     strategy:
@@ -155,7 +190,7 @@ jobs:
         run: ./tools/release/smoke.ps1
 
   publish:
-    needs: [version, smoke]
+    needs: [version, smoke, server]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -176,11 +211,17 @@ jobs:
           pattern: windows-*
           path: release
           merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: server-*
+          path: release
+          merge-multiple: true
       - name: Write the updater manifest and notes
         run: |
           python3 tools/release/manifest.py manifest --info build-info.json --assets release \
             --repository "$GITHUB_REPOSITORY" --tag "$TAG" --output release/latest.json
-          (cd release && sha256sum -- *.exe > SHA256SUMS.txt)
+          (cd release && sha256sum -- *.exe spark-server-linux-* > SHA256SUMS.txt)
+          cp tools/server/install.sh release/install-server.sh
           cat > notes.md <<'NOTES'
           Download the Windows ARM64 installer for Windows on ARM, or x64 for Intel/AMD.
           Run the installer, then add an account in Settings → Accounts.
@@ -188,6 +229,9 @@ jobs:
           spark-rs is unsigned. SmartScreen may require **More info → Run anyway**.
           Smart App Control can block it outright. Managed PCs may block per-user installs.
           See the README's Download section before installing.
+
+          For mail on your phone, `install-server.sh` sets up a server of your own on a Linux
+          computer that's always on. See "Your phone" in the README.
 
           Installed copies check for builds from main. Choose **Settings → About → Update and restart** to update.
           NOTES

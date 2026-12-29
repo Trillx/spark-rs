@@ -66,6 +66,11 @@ _Avoid_: Virtual folder, saved search
 A Linux computer of the user's own that's always on and runs `spark-server`.
 _Avoid_: Cloud, relay, sync server
 
+**Server setup**:
+The questions `spark-server setup` asks in the terminal, from a new server to
+notifications on a phone. The desktop app's own is the first-run setup.
+_Avoid_: Wizard, onboarding, install
+
 **Device**:
 A phone or computer the server lets in, through its web app.
 _Avoid_: Client, session

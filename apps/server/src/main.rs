@@ -2,6 +2,8 @@
 //! the user's mailbox and notifies their phones of new mail.
 
 #[cfg(unix)]
+mod accounts;
+#[cfg(unix)]
 mod cli;
 #[cfg(unix)]
 mod devices;
@@ -10,7 +12,13 @@ mod files;
 #[cfg(unix)]
 mod push;
 #[cfg(unix)]
+mod setup;
+#[cfg(unix)]
 mod sync;
+#[cfg(unix)]
+mod tailnet;
+#[cfg(unix)]
+mod terminal;
 #[cfg(unix)]
 mod web;
 

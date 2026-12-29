@@ -2,28 +2,33 @@
 
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
 use spark_mail::engine::{password_key, token_key};
-use spark_mail::{AccountConfig, Engine, imap};
 use spark_store::{Account, Store, now_ms};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream};
-use url::Url;
+use tokio::net::TcpListener;
 
+use crate::accounts;
 use crate::devices::Devices;
 use crate::files::{self, Secrets};
+use crate::setup;
 use crate::sync::{self, Server};
+use crate::terminal::Terminal;
 use crate::web;
 
-const PORT: u16 = 8377;
+pub const PORT: u16 = 8377;
+/// The build's version, as releases number them.
+const VERSION: &str = match option_env!("SPARK_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
 
 #[derive(Parser)]
 #[command(
     name = "spark-server",
-    version,
+    version = VERSION,
     about = "spark-rs on a computer that's always on: new mail notifies your phone."
 )]
 struct Cli {
@@ -36,6 +41,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Set everything up, step by step: Tailscale, your mail accounts, and
+    /// your phone. Run it again to go on where you stopped.
+    Setup {
+        #[arg(long, default_value_t = PORT)]
+        port: u16,
+    },
     /// Run the server, on this computer only: `tailscale serve` shares it
     /// with your devices.
     Run {
@@ -51,6 +62,8 @@ enum Command {
         #[arg(long)]
         replace: bool,
     },
+    /// Add a mail account.
+    Add,
     /// List the accounts, and whether the server is signed in to them.
     Accounts,
     /// Sign the server in to one of the accounts.
@@ -63,9 +76,11 @@ enum Command {
     Forget { id: u32 },
 }
 
-struct Folders {
-    data: PathBuf,
+pub struct Folders {
+    pub data: PathBuf,
     config: PathBuf,
+    /// The folder both are in, if it isn't the usual ones.
+    pub home: Option<PathBuf>,
 }
 
 impl Folders {
@@ -74,32 +89,31 @@ impl Folders {
             dir.map(|dir| dir.join("spark-server"))
                 .ok_or_else(|| anyhow!("Couldn't find your home folder. Use --home."))
         };
-        let folders = match home {
-            Some(home) => Self {
-                data: home.join("data"),
-                config: home.join("config"),
-            },
-            None => Self {
-                data: usual(dirs::data_dir())?,
-                config: usual(dirs::config_dir())?,
-            },
+        let (data, config) = match &home {
+            Some(home) => (home.join("data"), home.join("config")),
+            None => (usual(dirs::data_dir())?, usual(dirs::config_dir())?),
         };
+        let folders = Self { data, config, home };
         files::private_dir(&folders.data)?;
         files::private_dir(&folders.config)?;
         Ok(folders)
     }
 
-    fn mailbox(&self) -> PathBuf {
+    pub fn mailbox(&self) -> PathBuf {
         self.data.join("mail.sqlite")
     }
 
-    fn secrets(&self) -> Result<Arc<Secrets>> {
+    pub fn devices(&self) -> Devices {
+        Devices::open(&self.data)
+    }
+
+    pub fn secrets(&self) -> Result<Arc<Secrets>> {
         Ok(Arc::new(Secrets::open(&self.data, &self.config)?))
     }
 
-    fn accounts(&self) -> Result<(Store, Vec<Account>)> {
+    pub fn accounts(&self) -> Result<(Store, Vec<Account>)> {
         if !self.mailbox().exists() {
-            bail!("There's no mailbox yet. Bring one with: spark-server import <mail.sqlite>");
+            bail!("There are no mail accounts yet. Start with: spark-server setup");
         }
         let store = Store::open(&self.mailbox()).context("Couldn't open the mailbox")?;
         let accounts = store.accounts()?;
@@ -111,10 +125,21 @@ impl Folders {
 pub async fn main() -> Result<()> {
     let cli = Cli::parse();
     let folders = Folders::open(cli.home)?;
-    let devices = Devices::open(&folders.data);
+    let devices = folders.devices();
     match cli.command {
+        Command::Setup { port } => setup::run(&folders, port).await,
         Command::Run { port } => run(&folders, port).await,
-        Command::Import { file, replace } => import(&folders, &file, replace),
+        Command::Import { file, replace } => {
+            import(&folders, &file, replace)?;
+            let secrets = folders.secrets()?;
+            for account in folders.accounts()?.1 {
+                if !sync::signed_in(&secrets, &account) {
+                    println!("Next: spark-server sign-in {}", account.email);
+                }
+            }
+            Ok(())
+        }
+        Command::Add => accounts::add(&folders, &mut Terminal::open()?).await,
         Command::Accounts => {
             let secrets = folders.secrets()?;
             for account in folders.accounts()?.1 {
@@ -159,24 +184,18 @@ async fn run(folders: &Folders, port: u16) -> Result<()> {
         .await
         .with_context(|| format!("Couldn't listen on port {port}"))?;
     println!("spark-server is on http://localhost:{port}");
-    let syncing = {
-        let server = server.clone();
-        async move {
-            server.run().await?;
-            // Without accounts, there's still the page.
-            std::future::pending::<Result<()>>().await
-        }
-    };
+    let syncing = server.clone();
     let mut stop = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     tokio::select! {
-        ended = syncing => ended,
+        ended = syncing.run() => ended,
         ended = axum::serve(listener, web::app(server)).into_future() => Ok(ended?),
         _ = stop.recv() => Ok(()),
         _ = tokio::signal::ctrl_c() => Ok(()),
     }
 }
 
-fn import(folders: &Folders, file: &Path, replace: bool) -> Result<()> {
+/// Starts from a copy of the desktop app's mailbox in `file`.
+pub fn import(folders: &Folders, file: &Path, replace: bool) -> Result<()> {
     let Some(_lock) = files::only_one(&folders.data)? else {
         bail!("Stop spark-server first.");
     };
@@ -212,108 +231,17 @@ fn import(folders: &Folders, file: &Path, replace: bool) -> Result<()> {
         let _ = std::fs::remove_file(left);
     }
     std::fs::rename(&copy, &mailbox)?;
-    for account in &accounts {
-        if !sync::signed_in(&secrets, account) {
-            println!("Next: spark-server sign-in {}", account.email);
-        }
-    }
     Ok(())
 }
 
 async fn sign_in(folders: &Folders, email: &str) -> Result<()> {
-    let (store, accounts) = folders.accounts()?;
-    let account = accounts
+    let account = folders
+        .accounts()?
+        .1
         .into_iter()
         .find(|a| a.email.eq_ignore_ascii_case(email.trim()))
         .ok_or_else(|| anyhow!("There's no account {email} here. See: spark-server accounts"))?;
-    let secrets = folders.secrets()?;
-    match spark_mail::engine::config(&account)? {
-        AccountConfig::Imap { username, imap, .. } => {
-            let typed = rpassword::prompt_password(format!(
-                "Password for {} (for Gmail, an app password): ",
-                account.email
-            ))?;
-            // Google shows app passwords in groups of four with spaces.
-            let password = match account.kind {
-                spark_store::AccountKind::Gmail => typed.split_whitespace().collect(),
-                _ => typed.trim().to_owned(),
-            };
-            let mut session = imap::login(&imap, &username, &password).await?;
-            let _ = session.logout().await;
-            secrets.set(&password_key(account.id), &password)?;
-        }
-        AccountConfig::Microsoft { .. } => {
-            let engine = Engine::new(Arc::new(Mutex::new(store)), secrets).read_only();
-            microsoft_sign_in(&engine, account.id).await?;
-        }
-    }
-    println!("Signed in to {}.", account.email);
-    Ok(())
-}
-
-/// Microsoft's sign-in ends at an address on the computer the browser runs
-/// on, which isn't this one: the user pastes it here, and it's passed on to
-/// the sign-in that waits for it.
-async fn microsoft_sign_in(engine: &Engine, account_id: i64) -> Result<()> {
-    let (tell_port, port) = tokio::sync::oneshot::channel();
-    let sign_in = engine.reconnect_microsoft_account(account_id, |address| {
-        println!("1. Open this address in a browser on any computer, and sign in:\n\n{address}\n");
-        println!(
-            "2. The browser ends on a page at localhost that can't open. Copy that \
-             page's whole address, paste it here and press Enter:\n"
-        );
-        let port = redirect_port(address).ok_or("Microsoft's address has no port")?;
-        let _ = tell_port.send(port);
-        Ok(())
-    });
-    let pasted = async {
-        let Ok(port) = port.await else {
-            return std::future::pending().await;
-        };
-        let mut lines = BufReader::new(tokio::io::stdin()).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            match web::pasted_redirect(&line, port) {
-                Some(url) => {
-                    if let Err(e) = pass_on(&url, port).await {
-                        println!("That didn't work: {e}");
-                    }
-                }
-                None if line.trim().is_empty() => {}
-                None => println!("That address should start with http://localhost:{port}/"),
-            }
-        }
-        std::future::pending().await
-    };
-    tokio::select! {
-        signed_in = sign_in => {
-            signed_in?;
-            Ok(())
-        }
-        never = pasted => never,
-    }
-}
-
-/// The port of the `redirect_uri` in a sign-in address.
-fn redirect_port(address: &str) -> Option<u16> {
-    let address = Url::parse(address).ok()?;
-    let (_, redirect) = address
-        .query_pairs()
-        .find(|(name, _)| name == "redirect_uri")?;
-    Url::parse(&redirect).ok()?.port()
-}
-
-async fn pass_on(url: &Url, port: u16) -> Result<()> {
-    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await?;
-    let path = &url[url::Position::BeforePath..url::Position::AfterQuery];
-    stream
-        .write_all(
-            format!("GET {path} HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n")
-                .as_bytes(),
-        )
-        .await?;
-    let mut answer = Vec::new();
-    stream.read_to_end(&mut answer).await?;
-    Ok(())
+    accounts::sign_in(folders, &account, &mut Terminal::open()?).await
 }
 
 #[cfg(test)]
@@ -366,12 +294,5 @@ mod tests {
         let running = files::only_one(&folders.data).unwrap();
         assert!(import(&folders, &file, true).is_err(), "while it runs");
         drop(running);
-    }
-
-    #[test]
-    fn finds_the_port_microsoft_comes_back_to() {
-        let address = "https://login.microsoftonline.com/t/oauth2/v2.0/authorize?client_id=a&redirect_uri=http%3A%2F%2Flocalhost%3A40123&state=x";
-        assert_eq!(redirect_port(address), Some(40123));
-        assert_eq!(redirect_port("https://example.com/"), None);
     }
 }

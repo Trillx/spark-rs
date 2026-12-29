@@ -28,8 +28,9 @@ const INBOX_EVERY: Duration = Duration::from_secs(30);
 const SWEEP_EVERY: Duration = Duration::from_secs(5 * 60);
 /// How long after a failure the next try is, doubling up to `SWEEP_EVERY`.
 const RETRY_AFTER: Duration = Duration::from_secs(30);
-/// How often an account that isn't signed in here is looked at again.
-const SIGN_IN_CHECK: Duration = Duration::from_secs(5);
+/// How often to look for accounts the user added or signed in to beside the
+/// running server.
+const LOOK_EVERY: Duration = Duration::from_secs(5);
 /// Recent notifications the app lists.
 const RECENT: usize = 50;
 /// Of a notification's text, so it fits what push services take (4 KB).
@@ -102,23 +103,29 @@ impl Server {
         status.get(&account_id).cloned().unwrap_or_default()
     }
 
-    /// Keeps every account in sync, until the program ends.
+    /// Keeps every account in sync, until the program ends. One added
+    /// meanwhile (`spark-server add`) joins in.
     pub async fn run(self: &Arc<Self>) -> Result<()> {
-        let accounts = self.engine.store().accounts()?;
+        let mut known = HashSet::new();
         let mut tasks = tokio::task::JoinSet::new();
-        for account in accounts {
-            let server = self.clone();
-            tasks.spawn(async move { server.keep_synced(&account).await });
+        loop {
+            let accounts = self.engine.store().accounts()?;
+            for account in accounts {
+                if known.insert(account.id) {
+                    let server = self.clone();
+                    tasks.spawn(async move { server.keep_synced(&account).await });
+                }
+            }
+            tokio::select! {
+                Some(ended) = tasks.join_next() => ended?,
+                () = tokio::time::sleep(LOOK_EVERY) => {}
+            }
         }
-        while let Some(ended) = tasks.join_next().await {
-            ended?;
-        }
-        Ok(())
     }
 
     async fn keep_synced(self: &Arc<Self>, account: &Account) {
         while !signed_in(&self.secrets, account) {
-            tokio::time::sleep(SIGN_IN_CHECK).await;
+            tokio::time::sleep(LOOK_EVERY).await;
         }
         self.tell_status(account.id, |status| status.signed_in = true);
         let wake = Notify::new();

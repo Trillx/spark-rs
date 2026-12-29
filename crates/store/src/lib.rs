@@ -802,7 +802,8 @@ impl Store {
     /// Copies the mailbox file `from`, which stays as it is, to `to`, which
     /// mustn't exist yet, for another computer to go on from. What waited to
     /// go out stays with the original (`forget_outgoing`). `None` if a newer
-    /// spark-rs wrote it than this one can read.
+    /// spark-rs wrote it than this one can read. A damaged one is an error:
+    /// its files may have been copied one by one while spark-rs changed them.
     pub fn copy(from: &Path, to: &Path) -> Result<Option<Self>> {
         let version = |conn: &Connection| -> Result<i64> {
             conn.query_row("PRAGMA user_version", [], |row| row.get(0))
@@ -813,6 +814,12 @@ impl Store {
         )?;
         if version(&source)? > version(&Self::open_in_memory()?.conn)? {
             return Ok(None);
+        }
+        let check: String = source.query_row("PRAGMA integrity_check(1)", [], |row| row.get(0))?;
+        if check != "ok" {
+            let damaged = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT);
+            let detail = "that file is damaged".to_owned();
+            return Err(rusqlite::Error::SqliteFailure(damaged, Some(detail)));
         }
         source.execute("VACUUM INTO ?1", [to.to_string_lossy()])?;
         let copy = Self::open(to)?;
