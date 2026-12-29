@@ -1,4 +1,4 @@
-import { ArrowLeft, Check, ChevronDown, ChevronLeft, ChevronRight, LoaderCircle, PanelRight, Plus, Video, X } from "lucide-react";
+import { ArrowLeft, CalendarCheck2, Check, ChevronDown, ChevronLeft, ChevronRight, LoaderCircle, PanelRight, Plus, Video, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   answerEvent,
@@ -67,7 +67,7 @@ import type {
 import AccountMark from "./AccountMark";
 import { MonthGrid, WeekGrid, type GridMenuTarget } from "./CalendarGrid";
 import { ChoiceDialog } from "./Dialog";
-import { Popover } from "./Dropdown";
+import Dropdown, { MenuItem, Popover } from "./Dropdown";
 import EventEditor from "./EventEditor";
 import EventPreview from "./EventPreview";
 import { callService } from "./InviteCard";
@@ -77,6 +77,10 @@ const REFRESH_MS = 5 * 60_000;
 const FOCUS_REFRESH_MS = 60_000;
 /** Narrower than this, the side panel floats over the grid. */
 const SIDE_DOCK_MIN = 925;
+/** Narrower than this, the header's view tabs become a menu, and New event and Calendars icons. */
+const HEADER_FULL_MIN = 870;
+/** Narrower than this (a small window with the sidebar locked open), the header takes two lines. */
+const HEADER_LINE_MIN = 480;
 const DISMISSED_KEY = "spark.calendarUnsupportedSeen";
 const MINUTE = 60_000;
 
@@ -714,17 +718,21 @@ export default function CalendarScreen({
   const dockSide = width >= SIDE_DOCK_MIN;
   const todayVisible = days.some((d) => d === startOfDay(now));
   const unit = KINDS.find((k) => k.kind === kind)!.label;
+  const compact = width < HEADER_FULL_MIN;
+  const twoLines = width < HEADER_LINE_MIN;
 
   return (
     <section ref={box} aria-label="Calendar" className="relative flex min-w-0 flex-1 flex-col pt-8">
-      <header className="flex h-[58px] shrink-0 items-center gap-2 pl-3 pr-4">
+      <header className={`flex shrink-0 items-center gap-2 pl-3 pr-4 ${twoLines ? "flex-wrap py-2.5" : "h-[58px]"}`}>
         <HeaderButton tip="Close calendar" onClick={() => (closeEditor.current ? closeEditor.current(onClose) : onClose())}>
           <ArrowLeft size={18} />
         </HeaderButton>
-        <h1 className="ml-1 min-w-0 truncate text-xl font-semibold">{title(kind, anchor, days)}</h1>
+        <h1 className={`min-w-0 truncate font-semibold ${twoLines ? "flex-1 text-base" : compact ? "ml-1 text-lg" : "ml-1 text-xl"}`}>{title(kind, anchor, days)}</h1>
         {refreshing && <LoaderCircle size={14} className="shrink-0 animate-spin text-text-2" aria-label="Updating" />}
-        <div className="flex-1" />
-        <div className="flex h-8 shrink-0 items-center rounded-lg border border-hairline">
+        {!twoLines && <div className="flex-1" />}
+        {/* The second line: moving through time, and the view. */}
+        {twoLines && <div className="order-1 h-0 basis-full" />}
+        <div className={`flex h-8 shrink-0 items-center rounded-lg border border-hairline ${twoLines ? "order-1" : ""}`}>
           <button
             className="grid h-full w-8 place-items-center rounded-l-lg text-text-2 hover:bg-base-content/5 hover:text-base-content"
             data-tip={`Previous ${unit}`}
@@ -749,22 +757,48 @@ export default function CalendarScreen({
             <ChevronRight size={17} />
           </button>
         </div>
-        <div className="flex h-8 shrink-0 rounded-lg bg-chip p-0.5" role="tablist" aria-label="View">
-          {KINDS.map((k) => (
-            <button
-              key={k.kind}
-              role="tab"
-              aria-selected={kind === k.kind}
-              className={`rounded-md px-3 text-[13px] font-medium ${
-                kind === k.kind ? "bg-base-100 shadow-sm" : "text-text-2 hover:text-base-content"
-              }`}
-              onClick={() => changeKind(k.kind)}
+        {compact ? (
+          <div className={`shrink-0 ${twoLines ? "order-1 ml-auto" : ""}`}>
+            <Dropdown
+              align="end"
+              width="w-32"
+              trigger={({ open, toggle }) => (
+                <button
+                  className={`flex h-8 items-center gap-1 rounded-lg bg-chip pl-3 pr-2 text-[13px] font-medium ${open ? "brightness-95" : "hover:brightness-95"}`}
+                  aria-label={`View: ${unit}`}
+                  aria-haspopup="menu"
+                  aria-expanded={open}
+                  onClick={toggle}
+                >
+                  {unit}
+                  <ChevronDown size={14} className="text-text-2" />
+                </button>
+              )}
             >
-              {k.label}
-            </button>
-          ))}
-        </div>
+              {KINDS.map((k) => (
+                <MenuItem key={k.kind} label={k.label} checked={kind === k.kind} onSelect={() => changeKind(k.kind)} />
+              ))}
+            </Dropdown>
+          </div>
+        ) : (
+          <div className="flex h-8 shrink-0 rounded-lg bg-chip p-0.5" role="tablist" aria-label="View">
+            {KINDS.map((k) => (
+              <button
+                key={k.kind}
+                role="tab"
+                aria-selected={kind === k.kind}
+                className={`rounded-md px-3 text-[13px] font-medium ${
+                  kind === k.kind ? "bg-base-100 shadow-sm" : "text-text-2 hover:text-base-content"
+                }`}
+                onClick={() => changeKind(k.kind)}
+              >
+                {k.label}
+              </button>
+            ))}
+          </div>
+        )}
         <CalendarsMenu
+          compact={compact}
           accounts={accounts}
           calendars={list.calendars}
           hidden={hidden}
@@ -774,12 +808,13 @@ export default function CalendarScreen({
           }}
         />
         <button
-          className="btn btn-primary btn-sm h-8 min-h-8 shrink-0 gap-1 rounded-lg pl-2 pr-3"
+          className={`btn btn-primary btn-sm h-8 min-h-8 shrink-0 gap-1 rounded-lg ${compact ? "btn-square" : "pl-2 pr-3"}`}
           data-tip="New event (Ctrl+E)"
+          aria-label="New event"
           onClick={() => void newEvent()}
         >
           <Plus size={16} />
-          New event
+          {!compact && "New event"}
         </button>
         <HeaderButton tip={side ? "Hide Side Panel" : "Show Side Panel"} pressed={side} onClick={toggleSide}>
           <PanelRight size={18} />
@@ -1031,11 +1066,14 @@ function HeaderButton({
 
 /** Which calendars show, per account, with "Hide all" / "Select all". */
 function CalendarsMenu({
+  compact,
   accounts,
   calendars,
   hidden,
   onChange,
 }: {
+  /** An icon, where the header is narrow. */
+  compact: boolean;
   accounts: AccountView[];
   calendars: CalendarInfo[];
   hidden: ReadonlySet<number>;
@@ -1059,14 +1097,22 @@ function CalendarsMenu({
       className="w-64"
       trigger={({ open, toggle: show }) => (
         <button
-          className={`flex h-8 shrink-0 items-center gap-1 rounded-lg px-2.5 text-[13px] font-medium hover:bg-base-content/10 ${
-            open ? "bg-base-content/10" : ""
-          }`}
+          className={`flex h-8 shrink-0 items-center rounded-lg text-[13px] font-medium hover:bg-base-content/10 ${
+            compact ? "w-8 justify-center text-text-2 hover:text-base-content" : "gap-1 px-2.5"
+          } ${open ? "bg-base-content/10" : ""}`}
+          aria-label="Calendars"
+          data-tip={compact ? "Calendars" : undefined}
           aria-haspopup="dialog"
           onClick={show}
         >
-          Calendars
-          <ChevronDown size={14} className="text-text-2" />
+          {compact ? (
+            <CalendarCheck2 size={18} />
+          ) : (
+            <>
+              Calendars
+              <ChevronDown size={14} className="text-text-2" />
+            </>
+          )}
         </button>
       )}
     >
@@ -1346,7 +1392,7 @@ function MiniMonth({
                   day === today
                     ? "bg-primary font-semibold text-primary-content"
                     : `${!week && shown.has(day) ? "bg-primary/12 font-medium" : "hover:bg-base-content/10"} ${
-                        inMonth ? "" : "text-text-3"
+                        inMonth ? "" : "text-text-2"
                       }`
                 }`}
                 onClick={() => onPickDay(day)}

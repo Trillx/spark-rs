@@ -61,18 +61,18 @@ export function initials(name: string) {
   return letters.toUpperCase();
 }
 
-// Full class names so Tailwind's scanner sees them.
+// Full class names so Tailwind's scanner sees them. White initials read on each (4.5:1).
 const AVATAR_COLORS = [
-  "bg-rose-500",
-  "bg-emerald-500",
-  "bg-violet-500",
-  "bg-pink-500",
-  "bg-cyan-600",
-  "bg-indigo-500",
-  "bg-orange-600",
-  "bg-teal-600",
+  "bg-rose-600",
+  "bg-emerald-700",
+  "bg-violet-600",
+  "bg-pink-600",
+  "bg-cyan-700",
+  "bg-indigo-600",
+  "bg-orange-700",
+  "bg-teal-700",
   "bg-green-700",
-  "bg-fuchsia-600",
+  "bg-fuchsia-700",
 ];
 
 export function avatarColor(name: string) {

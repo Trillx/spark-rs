@@ -367,7 +367,7 @@ function RuleList({
               <GripVertical size={15} />
             </span>
             <button className="min-w-0 flex-1 text-left" aria-label={`Edit ${rule.name}`} onClick={() => onEdit(rule)}>
-              <span className={`block ${rule.enabled ? "" : "opacity-55"}`}>
+              <span className={`block ${rule.enabled ? "" : "opacity-75"}`}>
                 <span className="block truncate text-[13px] font-medium leading-5">{rule.name}</span>
                 <span className="block break-words text-xs leading-[18px] text-text-2">{ruleSentence(rule, names)}</span>
                 {extras.length > 0 && (
@@ -518,7 +518,7 @@ function Activity({ rules, changed }: { rules: Rule[]; changed: number }) {
         <ul className="divide-y divide-hairline rounded-2xl border border-hairline">
           {runs.map((run) => (
             <li key={run.id} className="flex items-center gap-3 px-4 py-2.5">
-              <div className={`min-w-0 flex-1 ${run.undone ? "opacity-55" : ""}`}>
+              <div className={`min-w-0 flex-1 ${run.undone ? "opacity-75" : ""}`}>
                 <div className="flex gap-2 text-[13px] leading-5">
                   <span className="max-w-[45%] shrink-0 truncate font-medium">{run.from}</span>
                   <span className="min-w-0 flex-1 truncate">{run.subject || "No subject"}</span>

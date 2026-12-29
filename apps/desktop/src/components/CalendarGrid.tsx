@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import type { CalendarEvent, CalendarInfo } from "../types";
+import { chipStyle } from "../lib/userLabels";
 import OverlayScroll from "./OverlayScroll";
 import {
   MINUTES_PER_DAY,
@@ -131,7 +132,7 @@ function eventStyle(e: CalendarEvent, color: string, past: boolean, bar = true):
     };
   }
   if (e.response === "none") {
-    return { background: "var(--color-base-100)", boxShadow: `inset 0 0 0 1px ${color}`, color, opacity: past ? 0.7 : 1 };
+    return { background: "var(--color-base-100)", boxShadow: `inset 0 0 0 1px ${color}`, color: chipStyle(color).color, opacity: past ? 0.7 : 1 };
   }
   return {
     background: tint(color, past ? 13 : 25),
@@ -412,7 +413,7 @@ export function WeekGrid({
               </span>
             ))}
             <span
-              className="absolute right-1 z-10 grid h-[21px] w-[54px] -translate-y-1/2 place-items-center rounded-md text-[11px] font-semibold tabular-nums text-white"
+              className="absolute right-1 z-10 grid h-[21px] w-[54px] -translate-y-1/2 place-items-center rounded-md text-[11px] font-semibold tabular-nums text-[#1f1400]"
               style={{ top: (nowMinutes / 60) * hour, background: NOW_PILL }}
             >
               {formatTime(now)}
@@ -447,7 +448,7 @@ export function WeekGrid({
                 borderLeft: `2px solid ${ghostColor}`,
               }}
             >
-              <span className="block truncate tabular-nums opacity-80">
+              <span className="block truncate tabular-nums">
                 {formatTime(timedGhost.start)} – {formatTime(timedGhost.end)}
               </span>
               <span className="line-clamp-2 font-semibold">{ghostTitle}</span>
@@ -559,13 +560,13 @@ function DayColumn({
             )}
             {height >= 38 ? (
               <span className="block px-1.5 py-0.5">
-                <span className="block truncate tabular-nums opacity-80">{eventTime(e)}</span>
+                <span className="block truncate tabular-nums">{eventTime(e)}</span>
                 <span className="line-clamp-2 font-semibold">{e.title || "No Title"}</span>
               </span>
             ) : (
               <span className={`block truncate px-1.5 ${height < 18 ? "text-[10px] leading-[13px]" : "py-px"}`}>
                 <span className="font-semibold">{e.title || "No Title"}</span>
-                {height >= 18 && <span className="opacity-80">, {formatTime(e.start)}</span>}
+                {height >= 18 && <span>, {formatTime(e.start)}</span>}
               </span>
             )}
           </button>
@@ -703,7 +704,7 @@ export function MonthGrid({
                     key={e.id}
                     className={`mb-0.5 flex h-4 shrink-0 items-center gap-1 overflow-hidden rounded px-1 text-left text-[11px] leading-4 ${
                       selected === e.id ? "ring-2 ring-primary" : plain ? "hover:bg-base-content/5" : ""
-                    } ${isPast(e, now) && plain ? "opacity-60" : ""}`}
+                    } ${isPast(e, now) && plain ? "text-text-2" : ""}`}
                     style={{
                       ...(plain ? {} : bar && !isOff(e) ? { background: tint(color, 30) } : eventStyle(e, color, isPast(e, now), false)),
                       ...(drag?.event.id === e.id ? { opacity: 0.35 } : {}),
@@ -719,7 +720,7 @@ export function MonthGrid({
                       onMenu({ event: e, at: e.start, allDay: e.allDay }, ev.clientX, ev.clientY);
                     }}
                   >
-                    {plain && <span className="size-1.5 shrink-0 rounded-full" style={{ background: color }} />}
+                    {plain && <span className={`size-1.5 shrink-0 rounded-full ${isPast(e, now) ? "opacity-50" : ""}`} style={{ background: color }} />}
                     <span className="min-w-0 flex-1 truncate font-medium">{e.title || "No Title"}</span>
                     {showTimes && !inAllDayRow(e) && (
                       <span className="shrink-0 tabular-nums text-text-2">{formatTime(e.start)}</span>

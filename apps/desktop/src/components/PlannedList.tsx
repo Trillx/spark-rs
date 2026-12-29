@@ -157,7 +157,7 @@ function Row({
             {to.trim() ? `${from ? "From" : "To"}: ${to}` : <i className="font-normal">No recipients</i>}
           </span>
           <span
-            className={`ml-auto flex shrink-0 items-center gap-1 pl-2 text-[11px] leading-5 group-hover:hidden ${problem ? "text-error" : "text-priority"}`}
+            className={`ml-auto flex shrink-0 items-center gap-1 pl-2 text-[11px] leading-5 group-hover:hidden ${problem ? "text-error" : "text-priority-ink"}`}
           >
             <Icon size={12} />
             {when}

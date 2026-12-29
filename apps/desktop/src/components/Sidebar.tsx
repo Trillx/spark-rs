@@ -276,7 +276,7 @@ function Rail(props: ViewProps) {
   const narrowed = account !== "all" ? accounts.find((a) => a.id === account) : undefined;
   const hasIssue = accounts.some((a) => a.sync.status === "error");
   return (
-    <nav aria-label="Sidebar" className="flex h-full w-[72px] shrink-0 flex-col bg-neutral pb-3 text-neutral-content">
+    <nav aria-label="Sidebar" className="on-dark flex h-full w-[72px] shrink-0 flex-col bg-neutral pb-3 text-neutral-content">
       <div data-tauri-drag-region className="h-8 w-full shrink-0" />
       <div className="flex min-h-0 shrink flex-col items-center gap-2 overflow-y-auto overflow-x-hidden">
         {props.home && (
@@ -545,7 +545,7 @@ function AccountsMenu({
       role="menu"
       aria-label="Inbox accounts"
       onKeyDown={onKeyDown}
-      className="flyout-in fixed z-[2020] max-h-[calc(100vh-16px)] w-64 overflow-y-auto rounded-xl bg-[#34373c] p-1.5 text-neutral-content shadow-[0_10px_30px_rgba(0,0,0,.45)] ring-1 ring-white/10"
+      className="on-dark flyout-in fixed z-[2020] max-h-[calc(100vh-16px)] w-64 overflow-y-auto rounded-xl bg-[#34373c] p-1.5 text-neutral-content shadow-[0_10px_30px_rgba(0,0,0,.45)] ring-1 ring-white/10"
       style={{ left: left - 4, top: y }}
     >
       <AccountsMenuRow
@@ -839,7 +839,7 @@ function Expanded(props: ViewProps) {
   return (
     <nav
       aria-label="Sidebar"
-      className={`relative flex h-full shrink-0 flex-col bg-neutral text-neutral-content ${locked ? "z-[102]" : ""}`}
+      className={`on-dark relative flex h-full shrink-0 flex-col bg-neutral text-neutral-content ${locked ? "z-[102]" : ""}`}
       style={{ width }}
     >
       <div data-tauri-drag-region className="flex h-8 shrink-0 items-center justify-end gap-0.5 px-2">
@@ -992,11 +992,11 @@ function SectionLabel({
       onContextMenu={onContextMenu}
     >
       {onToggle ? (
-        <button className="flex min-w-0 flex-1 items-center gap-1 text-left opacity-50 hover:opacity-80" aria-expanded={open} onClick={onToggle}>
+        <button className="flex min-w-0 flex-1 items-center gap-1 text-left opacity-75 hover:opacity-100" aria-expanded={open} onClick={onToggle}>
           {label}
         </button>
       ) : (
-        <h3 className="min-w-0 flex-1 truncate font-normal opacity-50">{label}</h3>
+        <h3 className="min-w-0 flex-1 truncate font-normal opacity-75">{label}</h3>
       )}
       {action}
     </div>
@@ -1076,7 +1076,7 @@ function SidebarRow({
           </span>
         ) : (
           count > 0 && (
-            <span className={`text-[11px] font-medium leading-[13px] ${active ? "" : "opacity-50"}`}>{count}</span>
+            <span className={`text-[11px] font-medium leading-[13px] ${active ? "" : "opacity-75"}`}>{count}</span>
           )
         )}
       </button>

@@ -63,7 +63,7 @@ export default function FolderPicker(props: Props) {
     <div
       role="dialog"
       aria-label="All Folders"
-      className="fixed top-0 z-[102] flex h-screen w-[250px] flex-col bg-[#2f3237] text-neutral-content shadow-[0_0_20px_rgba(0,0,0,.35)]"
+      className="on-dark fixed top-0 z-[102] flex h-screen w-[250px] flex-col bg-[#2f3237] text-neutral-content shadow-[0_0_20px_rgba(0,0,0,.35)]"
       style={{ left: props.left }}
       onKeyDown={onKeyDown}
     >
@@ -95,7 +95,7 @@ export default function FolderPicker(props: Props) {
             <button
               data-tip="New Smart Folder"
               aria-label="New Smart Folder"
-              className="grid size-5 place-items-center rounded text-[#66707e] hover:text-neutral-content"
+              className="grid size-5 place-items-center rounded text-[#a3adba] hover:text-neutral-content"
               onClick={props.onNewSmartFolder}
             >
               <Plus size={14} />
@@ -176,7 +176,7 @@ export default function FolderPicker(props: Props) {
       </OverlayScroll>
 
       {!layout.tipHidden && (
-        <div className="group flex shrink-0 items-start gap-2 border-t border-white/5 px-4 py-2.5 text-xs leading-[18px] text-[#66707e]">
+        <div className="group flex shrink-0 items-start gap-2 border-t border-white/5 px-4 py-2.5 text-xs leading-[18px] text-[#a3adba]">
           <span className="flex-1">
             Use <b className="font-semibold text-neutral-content">{IS_MAC ? "Cmd" : "Ctrl"}</b> to add multiple folders to the
             Sidebar
@@ -235,14 +235,14 @@ function AccountSection({
 
   return (
     <section aria-label={account.label} className="mt-4">
-      <div className="flex h-[30px] items-center gap-2 px-1.5 text-[13px] text-[#66707e]">
+      <div className="flex h-[30px] items-center gap-2 px-1.5 text-[13px] text-[#a3adba]">
         <AccountMark color={account.color} />
         <span className="min-w-0 flex-1 truncate" title={account.email}>
           {account.label}
         </span>
       </div>
       <ul>{tree(undefined, 0)}</ul>
-      {own.length === 0 && <p className="px-1.5 text-xs leading-[30px] text-[#66707e]">No folders yet</p>}
+      {own.length === 0 && <p className="px-1.5 text-xs leading-[30px] text-[#a3adba]">No folders yet</p>}
       <button
         aria-label={`New folder in ${account.label}`}
         className="flex h-[30px] w-full items-center gap-2 rounded pl-1.5 pr-1 text-left text-[13px] outline-none hover:bg-white/10 focus-visible:bg-white/10"
@@ -260,7 +260,7 @@ function AccountSection({
 function Heading({ children, action }: { children: ReactNode; action?: ReactNode }) {
   return (
     <div className="flex items-center gap-2 px-1.5 pb-1 pt-4 first:pt-0">
-      <h2 className="flex-1 text-[13px] font-normal leading-4 text-[#66707e]">{children}</h2>
+      <h2 className="flex-1 text-[13px] font-normal leading-4 text-[#a3adba]">{children}</h2>
       {action}
     </div>
   );
@@ -320,7 +320,7 @@ function Row({
         <button
           data-tip="New Subfolder"
           aria-label={`New subfolder in ${label}`}
-          className="grid size-5 place-items-center rounded text-[#66707e] opacity-0 hover:text-neutral-content group-hover:opacity-100"
+          className="grid size-5 place-items-center rounded text-[#a3adba] opacity-0 hover:text-neutral-content group-hover:opacity-100"
           onClick={(e) => {
             e.stopPropagation();
             onAdd();
@@ -333,7 +333,7 @@ function Row({
         <button
           aria-label={added ? `Remove ${label} from the sidebar` : `Add ${label} to the sidebar`}
           data-tip={added ? "Remove from Sidebar" : "Add to Sidebar"}
-          className={`grid size-5 place-items-center rounded text-[#66707e] hover:text-neutral-content ${
+          className={`grid size-5 place-items-center rounded text-[#a3adba] hover:text-neutral-content ${
             added ? "" : "opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100"
           }`}
           onClick={(e) => {

@@ -1,6 +1,6 @@
 import { Check, Tag, X } from "lucide-react";
 import { AUTO_LABELS, AUTO_LABEL_ORDER } from "../lib/autoLabels";
-import { chipShrink } from "../lib/userLabels";
+import { chipShrink, chipStyle } from "../lib/userLabels";
 import type { AutoLabel } from "../types";
 import Dropdown, { MenuItem } from "./Dropdown";
 
@@ -10,7 +10,7 @@ export function AutoLabelChip({ label }: { label: AutoLabel }) {
   return (
     <span
       className={`h-4 truncate ${chipShrink(name, 1)} rounded-[3px] px-1.5 text-[11px] font-semibold leading-4`}
-      style={{ color, backgroundColor: `${color}1f` }}
+      style={chipStyle(color)}
     >
       {name}
     </span>
@@ -30,7 +30,7 @@ export function AutoLabelPill({ label, onChange }: { label: AutoLabel; onChange:
         trigger={({ toggle, open }) => (
           <button
             className={`flex h-[22px] items-center gap-1 rounded-md pl-1.5 pr-2 text-xs font-semibold ${open ? "brightness-95" : ""}`}
-            style={{ color, backgroundColor: `${color}1f` }}
+            style={chipStyle(color)}
             data-tip="Added by Auto-Labels: click to change it"
             aria-haspopup="menu"
             aria-expanded={open}

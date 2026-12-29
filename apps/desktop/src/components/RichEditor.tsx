@@ -666,7 +666,7 @@ const RichEditor = forwardRef<
     const color = getComputedStyle(frameRef.current).color;
     style.textContent =
       `:root { color-scheme: ${dark ? "dark" : "light"}; } body { color: ${color}; }` +
-      ` a { color: ${dark ? "#4da3ff" : "#007cff"}; }` +
+      ` a { color: ${dark ? "#4da3ff" : "#0062cc"}; }` +
       // Only how it shows here: what's sent keeps the fonts it has.
       (terminal
         ? TERMINAL_FONT_FACE +

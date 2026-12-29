@@ -501,7 +501,7 @@ img { max-width: 100%; height: auto; }
 img[src^="cid:" i] { visibility: hidden; }
 table { max-width: 100%; }
 pre { white-space: pre-wrap; }
-a { color: #007cff; }
+a { color: #0062cc; }
 #spark-quoted[hidden] { display: none !important; }
 `;
 

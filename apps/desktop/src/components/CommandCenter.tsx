@@ -141,7 +141,7 @@ export default function CommandCenter({
         onKeyDown={onKeyDown}
         className="absolute left-1/2 top-[14%] w-[500px] max-w-[calc(100vw-32px)] -translate-x-1/2 overflow-hidden rounded-lg bg-command text-white shadow-popup"
       >
-        <div className="flex h-[30px] items-center gap-1.5 px-4 text-xs text-white/60">
+        <div className="flex h-[30px] items-center gap-1.5 px-4 text-xs text-white/75">
           <CommandIcon size={12} />
           {title}
         </div>
@@ -149,7 +149,7 @@ export default function CommandCenter({
           autoFocus
           spellCheck={false}
           placeholder={placeholder}
-          className="h-[50px] w-full border-y border-white/15 bg-transparent px-4 text-base text-white outline-none selection:bg-[#3382d6] placeholder:text-white/40"
+          className="h-[50px] w-full border-y border-white/15 bg-transparent px-4 text-base text-white outline-none selection:bg-[#3382d6] placeholder:text-white/70"
           value={query}
           onChange={(e) => {
             setQuery(e.target.value);
@@ -160,7 +160,7 @@ export default function CommandCenter({
           {groups.map((g) => (
             <Fragment key={g.title ?? ""}>
               {g.title && (
-                <li role="presentation" className="px-3 pb-1 pt-2 text-[11px] font-medium text-white/60">
+                <li role="presentation" className="px-3 pb-1 pt-2 text-[11px] font-medium text-white/75">
                   {g.title}
                 </li>
               )}
@@ -182,14 +182,14 @@ export default function CommandCenter({
                     {c.shortcut ? (
                       <kbd className="kbd kbd-xs border-white/20 bg-white/10 font-sans text-[11px] text-white">{c.shortcut}</kbd>
                     ) : (
-                      c.detail && <span className="text-xs text-white/50">{c.detail}</span>
+                      c.detail && <span className="text-xs text-white/75">{c.detail}</span>
                     )}
                   </li>
                 );
               })}
             </Fragment>
           ))}
-          {results.length === 0 && <li className="px-3 py-2 text-[13px] text-white/50">No matching commands</li>}
+          {results.length === 0 && <li className="px-3 py-2 text-[13px] text-white/75">No matching commands</li>}
         </ul>
       </div>
     </div>

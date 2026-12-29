@@ -24,7 +24,7 @@ img { max-width: 100%; height: auto; }
 p { margin: 0; }
 `;
 
-const LIGHT_CSS = `:root { color-scheme: light; } body { color: #141414; } a { color: #007cff; }`;
+const LIGHT_CSS = `:root { color-scheme: light; } body { color: #141414; } a { color: #0062cc; }`;
 const DARK_CSS = `:root { color-scheme: dark; } body { color: #dee3eb; } a { color: #4da3ff; }`;
 
 /** Marks on the elements whose colors are adapted, which the HTML that's kept leaves out. */

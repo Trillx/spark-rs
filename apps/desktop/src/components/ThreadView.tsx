@@ -421,12 +421,12 @@ export default function ThreadView({
           {conversation[0]?.subject || m.subject || "No subject"}
         </h1>
         {m.priority && (
-          <Pill className="bg-priority-fill text-priority">
+          <Pill className="bg-priority-fill text-priority-ink">
             <Zap size={12} className="fill-current" /> Priority
           </Pill>
         )}
         {m.state === "snoozed" && (
-          <Pill className="bg-priority-fill text-priority">
+          <Pill className="bg-priority-fill text-priority-ink">
             <Clock size={12} /> Snoozed until {m.snoozedUntil === undefined ? "someday" : formatLater(m.snoozedUntil)}
           </Pill>
         )}
@@ -438,7 +438,7 @@ export default function ThreadView({
         {reminder && (
           <button
             {...tipAttrs(hint("Change or remove the reminder", "remind"))}
-            className="inline-flex h-[22px] shrink-0 items-center gap-1 rounded-full bg-priority-fill px-2 text-xs font-medium text-priority hover:brightness-95"
+            className="inline-flex h-[22px] shrink-0 items-center gap-1 rounded-full bg-priority-fill px-2 text-xs font-medium text-priority-ink hover:brightness-95"
             onClick={() => actions.remind(m)}
           >
             <AlarmClock size={12} /> {reminderText(reminder)}

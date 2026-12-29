@@ -23,22 +23,24 @@
     --color-base-300: #edeff2;
     --color-base-content: #141414;
 
-    --color-primary: #007cff;
+    /* Spark's blue, green and red, darkened until they read as text (4.5:1) on the page, a selected row and
+       their own tints, and white reads on them (lib/lightTheme.test.ts). */
+    --color-primary: #0062cc;
     --color-primary-content: #ffffff;
-    --color-secondary: #6866f7;
+    --color-secondary: #5451e6;
     --color-secondary-content: #ffffff;
     --color-accent: #4139f5;
     --color-accent-content: #ffffff;
     --color-neutral: #282a2e;
     --color-neutral-content: #aeb8c5;
 
-    --color-info: #157efb;
+    --color-info: #0062cc;
     --color-info-content: #ffffff;
-    --color-success: #01b363;
+    --color-success: #007a44;
     --color-success-content: #ffffff;
-    --color-warning: #ff8a00;
+    --color-warning: #994f00;
     --color-warning-content: #ffffff;
-    --color-error: #e43535;
+    --color-error: #c42222;
     --color-error-content: #ffffff;
 
     --radius-selector: 0.375rem;
@@ -125,8 +127,8 @@
 /* Spark-specific tokens that daisyUI has no slot for. */
 :root,
 [data-theme="spark-light"] {
-  --spark-text-2: #66707e;
-  --spark-text-3: #aeb8c5;
+  --spark-text-2: #5b6471;
+  --spark-text-3: #68717e;
   --spark-hairline: rgba(0, 8, 30, 0.08);
   --spark-splitter: rgba(0, 8, 30, 0.14);
   --spark-row-selected: #e5f2ff;
@@ -140,7 +142,7 @@
   --spark-sidebar-active: #0053cf; /* rail */
   --spark-sidebar-selected: #0053cf; /* expanded rows */
   --spark-command-bg: #145190;
-  --spark-command-row: #276cb6;
+  --spark-command-row: #2263a9;
   --spark-tooltip: #2f3237;
   --spark-tooltip-text: #ffffff;
   --spark-tooltip-key: rgba(255, 255, 255, 0.16);
@@ -148,8 +150,11 @@
   --spark-shadow-popup: 0 10px 40px rgba(0, 0, 0, 0.15);
   --spark-priority-fill: #fff4e5; /* yellow0 */
   --spark-priority-line: #ffe2bf; /* yellow1 */
+  /* Words in the Priority and pin colors, which are too light to read here; icons and dots keep those. */
+  --spark-priority-ink: #994f00;
+  --spark-pin-ink: #8a5900;
   --spark-chip: #edeff2; /* gray1: quick replies, Gatekeeper Block */
-  --spark-ai-time: #9453ef; /* purple100 */
+  --spark-ai-time: #8038e6; /* purple100, darker */
   --spark-email-inset: 0px; /* HTML emails sit on white: flush with the card here */
 }
 @media (prefers-color-scheme: dark) {
@@ -172,6 +177,8 @@
     --spark-shadow-popup: 0 10px 40px rgba(0, 0, 0, 0.45);
     --spark-priority-fill: #332e27;
     --spark-priority-line: #473b23;
+    --spark-priority-ink: #ff8a00;
+    --spark-pin-ink: #ffaa3b;
     --spark-chip: #2f3237;
     --spark-ai-time: #b471fa;
     --spark-email-inset: 10px;
@@ -201,6 +208,8 @@
   --spark-shadow-popup: 0 10px 40px rgba(0, 0, 0, 0.45);
   --spark-priority-fill: #332e27;
   --spark-priority-line: #473b23;
+  --spark-priority-ink: #ff8a00;
+  --spark-pin-ink: #ffaa3b;
   --spark-chip: #2f3237;
   --spark-ai-time: #b471fa;
   --spark-email-inset: 10px;
@@ -227,6 +236,8 @@
   --shadow-popup: var(--spark-shadow-popup);
   --color-priority-fill: var(--spark-priority-fill);
   --color-priority-line: var(--spark-priority-line);
+  --color-priority-ink: var(--spark-priority-ink);
+  --color-pin-ink: var(--spark-pin-ink);
   --color-chip: var(--spark-chip);
   --color-ai-time: var(--spark-ai-time);
   /* Spark's yellow ramp, the same in both themes. */
@@ -266,13 +277,25 @@
   }
 }
 
+/* The sidebar and its menus are dark in the light theme too: there the blue and red are the lighter ones. */
+[data-theme="spark-light"] .on-dark {
+  --color-primary: #439fff;
+  --color-error: #ff7070;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) .on-dark {
+    --color-primary: #439fff;
+    --color-error: #ff7070;
+  }
+}
+
 @utility bg-ai-tint {
   background-image: var(--spark-ai-tint);
 }
 
 /* The "+ai" mark: blue to purple text (accentBlue → purple100). */
 @utility text-ai {
-  background-image: linear-gradient(90deg, #157efb, #9453ef);
+  background-image: linear-gradient(90deg, light-dark(#0062cc, #157efb), light-dark(#8038e6, #9453ef));
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
@@ -445,7 +468,7 @@ html[data-window="popup"] body {
 /* The AI Assistant (AssistantPanel.tsx): the blue-to-purple gradient of the +ai mark on its
    buttons and borders, a 70ms pop as the panel opens, and a shimmering status line. */
 @utility bg-ai-gradient {
-  background-image: linear-gradient(135deg, #157efb, #7a6af6 55%, #9453ef);
+  background-image: linear-gradient(135deg, #0f6fe0, #6a59ea 55%, #8a45ea);
 }
 @utility bg-ai-gradient-soft {
   background-image: linear-gradient(90deg, rgba(21, 126, 251, 0.3), rgba(122, 106, 246, 0.3), rgba(148, 83, 239, 0.3));
@@ -637,6 +660,8 @@ html[data-window="popup"] body {
   --spark-shadow-popup: 0 0 0 1px rgba(22, 198, 12, 0.55), 0 0 24px rgba(22, 198, 12, 0.1);
   --spark-priority-fill: #221d0b;
   --spark-priority-line: #4a3d12;
+  --spark-priority-ink: #ff8a00;
+  --spark-pin-ink: #ffaa3b;
   --spark-chip: #1a1a1a;
   --spark-ai-time: #c678dd;
   --spark-email-inset: 10px;

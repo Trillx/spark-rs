@@ -113,8 +113,8 @@ function PriorityCard({
   const faces = [...new Map(items.map((m) => [m.address, m])).values()].slice(0, 3);
   return (
     <section aria-label="Priority" className="mb-2.5 rounded-2xl bg-priority-fill">
-      <header className="flex h-11 items-center gap-1.5 border-b border-priority-line pl-3.5 pr-2.5 text-priority">
-        <Zap size={14} className="fill-current" />
+      <header className="flex h-11 items-center gap-1.5 border-b border-priority-line pl-3.5 pr-2.5 text-priority-ink">
+        <Zap size={14} className="fill-current text-priority" />
         <h3 className="min-w-0 flex-1 truncate text-[13px] font-medium leading-[18px]">Priority</h3>
         <CompleteAll label="Priority" count={items.length} onClick={onCompleteAll} />
       </header>
@@ -124,7 +124,7 @@ function PriorityCard({
       {shown < items.length && (
         <button
           onClick={onShowAll}
-          className="flex h-10 w-full items-center gap-2 rounded-b-2xl px-3.5 text-[13px] font-medium text-priority hover:bg-priority-line/60"
+          className="flex h-10 w-full items-center gap-2 rounded-b-2xl px-3.5 text-[13px] font-medium text-priority-ink hover:bg-priority-line/60"
         >
           Show all ({items.length})
           <span className="flex -space-x-1">

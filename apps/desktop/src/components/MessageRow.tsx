@@ -107,7 +107,8 @@ function MessageRow({
   const to = recipients ? recipientNames(m.to) : null;
   const weight = m.unread ? "font-semibold" : "font-medium";
   const fresh = freshId !== undefined && !recipients;
-  const freshText = m.priority ? "text-priority" : "text-pin";
+  const freshGlow = m.priority ? "text-priority" : "text-pin";
+  const freshText = m.priority ? "text-priority-ink" : "text-pin-ink";
   const code = rowCode(m);
   useCodeExpiry(code ? m.timestamp : undefined);
   return (
@@ -132,7 +133,7 @@ function MessageRow({
           key={freshId}
           aria-hidden
           onAnimationEnd={() => breathed.add(freshId)}
-          className={`fresh-glow ${freshText} ${breathed.has(freshId) ? "" : "fresh-breathe"}`}
+          className={`fresh-glow ${freshGlow} ${breathed.has(freshId) ? "" : "fresh-breathe"}`}
         />
       )}
       <span className="flex h-5 items-center justify-center">
@@ -188,7 +189,7 @@ function MessageRow({
                       : undefined
             }
             className={`ml-auto flex shrink-0 items-center gap-1 pl-2 text-[11px] leading-5 group-hover:hidden ${
-              snoozed || returned || reminded ? "text-priority" : fresh ? freshText : "text-text-2"
+              snoozed || returned || reminded ? "text-priority-ink" : fresh ? freshText : "text-text-2"
             }`}
           >
             {fresh && (
