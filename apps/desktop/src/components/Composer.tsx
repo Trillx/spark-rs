@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import {
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useRef,
   useState,
@@ -24,6 +25,7 @@ import {
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  type Ref,
   type RefObject,
 } from "react";
 import {
@@ -75,6 +77,8 @@ export { emptyDraft, draftHasContent, draftKey, outgoingDraft, savedDraft, type 
 const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 const ATTACH_KEYS = IS_MAC ? "⇧⌘A" : "Ctrl+Shift+A";
 const TEMPLATE_KEYS = IS_MAC ? "⇧⌘T" : "Ctrl+Shift+T";
+/** With Ctrl+Shift (or ⇧⌘). */
+const SHIFT_ACTIONS: Record<string, Parameters<ComposerHandle["run"]>[0]> = { a: "attach", c: "cc", b: "bcc", t: "template" };
 /** How many people an @mention suggests, as in Spark. */
 const MENTION_SUGGESTIONS = 6;
 
@@ -99,6 +103,11 @@ export type Writing =
   | { status: "setup"; message: string }
   | { status: "done"; message: string };
 
+/** What the Command Center can do in the composer, as its own keys do. */
+export interface ComposerHandle {
+  run: (action: "send" | "attach" | "cc" | "bcc" | "template") => void;
+}
+
 /** The composer's +AI: its menu, and what AI is doing with the body. */
 export interface ComposerAi {
   writing: Writing | null;
@@ -119,6 +128,7 @@ export interface ComposerAi {
  * and a forward's original.
  */
 export default function Composer({
+  ref,
   draft,
   saved = false,
   full,
@@ -136,6 +146,7 @@ export default function Composer({
   onTemplateSettings,
   ai,
 }: {
+  ref?: Ref<ComposerHandle>;
   draft: Draft;
   /** It's in Drafts as it stands. */
   saved?: boolean;
@@ -307,20 +318,21 @@ export default function Composer({
     if (picking) return;
     const mod = IS_MAC ? e.metaKey : e.ctrlKey;
     const key = e.key.toLowerCase();
-    if (mod && e.key === "Enter") {
-      e.preventDefault();
-      if (!busy) onSend();
-    } else if (mod && e.shiftKey && key === "a") {
-      e.preventDefault();
-      void attach();
-    } else if (mod && e.shiftKey && (key === "c" || key === "b")) {
-      e.preventDefault();
-      recipientsRef.current?.focus(key === "c" ? "cc" : "bcc");
-    } else if (mod && e.shiftKey && key === "t") {
-      e.preventDefault();
-      rootRef.current?.querySelector<HTMLButtonElement>("[data-templates] button")?.click();
-    }
+    if (!mod) return;
+    const action = e.key === "Enter" ? "send" : e.shiftKey ? SHIFT_ACTIONS[key] : undefined;
+    if (!action) return;
+    e.preventDefault();
+    run(action);
   }
+
+  function run(action: Parameters<ComposerHandle["run"]>[0]) {
+    if (action === "send") {
+      if (!busy) onSend();
+    } else if (action === "attach") void attach();
+    else if (action === "template") rootRef.current?.querySelector<HTMLButtonElement>("[data-templates] button")?.click();
+    else recipientsRef.current?.focus(action);
+  }
+  useImperativeHandle(ref, () => ({ run }));
 
   // @mentions in the body: picking someone links their name in the text and adds them to To.
   const [mention, setMention] = useState<MentionQuery | null>(null);

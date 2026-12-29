@@ -58,8 +58,8 @@ Created in [T3 Code](https://t3.codes).
   Gmail with an app password, and any IMAP server, in one inbox.
 - **Fast triage.** Done, snooze, pin, Set Aside, Remind Me and Priority on
   single keys, snooze and reminder times typed in words ("fri 3pm"),
-  Ctrl+K for every command, and Ctrl+Z to step back through what you did in
-  the last minute.
+  Ctrl+K for every command, ? for every shortcut, and Ctrl+Z to step back
+  through what you did in the last minute.
 - **+AI on your own key.** Summaries, quick replies, and writing and rewriting
   in the composer, through Anthropic, OpenAI, or an OpenAI-compatible server
   such as Ollama on your own computer. The AI Assistant answers questions
@@ -520,6 +520,17 @@ that email again.
 
 If a folder, label or account a rule uses is deleted, the rule says so in
 Settings, and the rest of it keeps working.
+
+## Commands and shortcuts
+
+Ctrl+K opens the Command Center, which has every command: type part of its
+name. The best match comes first, and the commands you used last are under
+Recent (never one that sends, deletes or blocks). It also changes the theme.
+While you're writing an email it starts with what the composer can do, such as
+attaching files or adding Cc, and typing goes on where it was when you close it.
+
+Press ? for the list of keyboard shortcuts, and type in it to find one. In a
+text field, where ? is only a question mark, it's Keyboard shortcuts in Ctrl+K.
 
 ## The email menu
 

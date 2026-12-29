@@ -7,6 +7,7 @@ import {
   Bell,
   BellOff,
   Bot,
+  CalendarDays,
   Check,
   CheckCheck,
   Circle,
@@ -25,7 +26,9 @@ import {
   Group,
   House,
   Inbox,
+  Keyboard,
   KeyRound,
+  LayoutTemplate,
   ListFilter,
   LayoutGrid,
   List,
@@ -34,6 +37,7 @@ import {
   MailOpen,
   MailX,
   PanelLeft,
+  Paperclip,
   Pen,
   Pin,
   RefreshCw,
@@ -59,12 +63,14 @@ import {
   Trash2,
   Undo2,
   UserPlus,
+  UsersRound,
   Zap,
   ZoomIn,
   ZoomOut,
   type LucideIcon,
 } from "lucide-react";
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -176,6 +182,7 @@ import PlannedList, { type ReminderActions, type ScheduledActions } from "./comp
 import type { AiRequest } from "./components/AiMenu";
 import CalendarScreen from "./components/CalendarScreen";
 import CommandCenter, { type Command } from "./components/CommandCenter";
+import ShortcutsDialog from "./components/ShortcutsDialog";
 import ContextMenu from "./components/ContextMenu";
 import HomeScreen from "./components/HomeScreen";
 import RuleBuilder from "./components/RuleBuilder";
@@ -186,6 +193,7 @@ import Composer, {
   emptyDraft,
   outgoingDraft,
   savedDraft,
+  type ComposerHandle,
   type Draft,
   type Writing,
 } from "./components/Composer";
@@ -193,7 +201,7 @@ import { CertificateDialog, ConfirmDialog, DateTimeDialog, PromptDialog } from "
 import MessageList, { Splitter, type GatekeeperActions } from "./components/MessageList";
 import type { CardSettings } from "./components/SmartInboxCard";
 import type { RowActions } from "./components/MessageRow";
-import Settings, { type SettingsPage } from "./components/Settings";
+import Settings, { THEMES, type SettingsPage } from "./components/Settings";
 import type { TemplateDraft } from "./components/TemplatesPage";
 import { useUpdates } from "./lib/updates";
 import ListIcon from "./components/ListIcon";
@@ -349,9 +357,15 @@ import {
   isInsideOverlay,
   isModShortcut,
   isTypingTarget,
+  isWriting,
   matchShortcut,
+  CALENDAR_GROUP,
+  SELECTING_GROUP,
+  SHORTCUT_GROUPS,
+  bindingLabel,
   shortcutLabel,
   type ActionId,
+  type ShortcutGroup,
 } from "./lib/shortcuts";
 import { setLinkHandlers } from "./lib/links";
 import { listIcon } from "./lib/listIcons";
@@ -391,7 +405,8 @@ import type {
 
 /** `targetId` points the actions at one row (its ⋯) rather than the current message. */
 type Palette =
-  | { kind: "actions"; targetId?: number }
+  /** `writing`: opened while typing in the composer, whose own commands come first. */
+  | { kind: "actions"; targetId?: number; writing?: boolean }
   | { kind: "snooze"; targetIds: number[] }
   | { kind: "remind"; targetIds: number[]; ifNoReply: boolean }
   | { kind: "move"; targetIds: number[] }
@@ -471,6 +486,18 @@ const LIST_ACTIONS = new Set<ActionId>([
   "acceptAll",
   "blockAll",
 ]);
+
+/** The shortcuts that work here: a conversation's own window has no list or calendar. In the calendar, its own come first. */
+function shortcutGroups(calendarOpen: boolean): ShortcutGroup[] {
+  if (THREAD_WINDOW !== null) {
+    return SHORTCUT_GROUPS.filter((g) => g.title !== CALENDAR_GROUP && g.title !== SELECTING_GROUP).map((g) => ({
+      ...g,
+      rows: g.rows.filter((r) => !r.actions.some((a) => LIST_ACTIONS.has(a) || a === "assistant" || a === "openInNewWindow")),
+    }));
+  }
+  const first = (g: ShortcutGroup) => (calendarOpen && g.title === CALENDAR_GROUP ? 0 : 1);
+  return [...SHORTCUT_GROUPS].sort((a, b) => first(a) - first(b));
+}
 
 /** Batch actions on more emails than this ask first, as Spark's do. */
 const HEAVY_BATCH = 100;
@@ -569,7 +596,7 @@ const BLUR_SETTLE_MS = 150;
 const CALENDAR_MIN = 680;
 /** The floating composer goes beside the assistant's panel only if it can be this wide there. */
 const COMPOSER_MIN_BESIDE = 440;
-const HOME_KEYS = new Set<ActionId>(["compose", "search", "sidebar", "command", "settings", "close", "assistant"]);
+const HOME_KEYS = new Set<ActionId>(["compose", "search", "sidebar", "command", "settings", "close", "assistant", "shortcuts"]);
 /** Shortcuts that move around the list, which the Home Screen hides. */
 const LIST_KEYS = new Set<ActionId>([
   "next",
@@ -700,6 +727,9 @@ export default function App() {
   /** Emails a reply is being written for by "Auto-Draft a reply". */
   const [drafting, setDrafting] = useState<ReadonlySet<number>>(new Set());
   const [palette, setPalette] = useState<Palette | null>(null);
+  /** The list of keyboard shortcuts (?). */
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const composerHandle = useRef<ComposerHandle>(null);
   /** The right-click menu that's open. */
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   /** Emails to move to a new folder, while its name is asked for. */
@@ -3912,6 +3942,8 @@ export default function App() {
 
   // ---- keyboard ----
 
+  const closeShortcuts = useCallback(() => setShortcutsOpen(false), []);
+
   function run(action: ActionId) {
     // A conversation's own window has no list to move in.
     if (THREAD_WINDOW !== null && LIST_ACTIONS.has(action)) return;
@@ -3936,6 +3968,8 @@ export default function App() {
         return toggleSidebar();
       case "command":
         return setPalette({ kind: "actions" });
+      case "shortcuts":
+        return setShortcutsOpen(true);
       case "assistant":
         if (THREAD_WINDOW === null) setAssistantOpen((o) => !o);
         return;
@@ -4054,7 +4088,13 @@ export default function App() {
       // The assistant's panel (its past-chats list too) is like a text field: its buttons don't
       // take mail shortcuts, but Ctrl+K and the like still work there.
       const inAssistant = e.target instanceof Element && e.target.closest("[data-assistant]") !== null;
-      if (palette || settingsPage || (isInsideOverlay(e.target) && !inAssistant)) return;
+      if (palette || settingsPage || shortcutsOpen) return;
+      // Ctrl+K works while writing too.
+      if (isWriting(e.target) && matchShortcut(e) === "command") {
+        e.preventDefault();
+        return setPalette({ kind: "actions", writing: true });
+      }
+      if (isInsideOverlay(e.target) && !inAssistant) return;
       const typing = isTypingTarget(e.target) || inAssistant;
       if (isModShortcut(e) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "z") {
         if (typing) return;
@@ -4452,7 +4492,9 @@ export default function App() {
   }
 
   function actionCommands(targetId?: number): Command[] {
-    const target = targetId === undefined ? current : messages.find((x) => x.id === targetId);
+    // The calendar hides the mail, so nothing acts on an email, or on the list, behind it.
+    const listShown = !homeShown && !calendarOpen;
+    const target = targetId !== undefined ? messages.find((x) => x.id === targetId) : calendarOpen ? null : current;
     const m = target && asThread(target, threadOf(target));
     const messageCommands: Command[] = m
       ? [
@@ -4765,14 +4807,22 @@ export default function App() {
         : []),
     ];
     // A conversation's own window acts on that conversation only: it has no list.
-    if (THREAD_WINDOW !== null) return [...messageCommands, ...(m ? gatekeeperCommands(m) : [])];
+    const shortcuts: Command = {
+      id: "shortcuts",
+      label: "Keyboard shortcuts",
+      keywords: "? keys help hotkeys list",
+      Icon: Keyboard,
+      shortcut: shortcutLabel("shortcuts"),
+      run: () => setShortcutsOpen(true),
+    };
+    if (THREAD_WINDOW !== null) return [...messageCommands, ...(m ? gatekeeperCommands(m) : []), shortcuts];
     const waiting = waitingInList();
     return [
       ...messageCommands,
       ...(m ? gatekeeperCommands(m) : []),
-      // The Home Screen hides the list, so nothing acts on all of it, or on a selection in it.
-      ...(homeShown ? [] : selectionCommands),
-      ...(waiting.length && !homeShown
+      // The Home Screen and the calendar hide the list, so nothing acts on all of it, or on a selection in it.
+      ...(listShown ? selectionCommands : []),
+      ...(waiting.length && listShown
         ? [
             {
               id: "accept-all",
@@ -4794,15 +4844,15 @@ export default function App() {
         : []),
       {
         id: "compose",
-        label: "Compose new email",
-        keywords: "new write",
+        label: "New email",
+        keywords: "compose write",
         Icon: Pen,
         shortcut: shortcutLabel("compose"),
         run: () => compose(),
       },
       { id: "search", label: "Search", keywords: "find", Icon: Search, shortcut: shortcutLabel("search"), run: openSearch },
       { id: "sync", label: "Check for new mail", keywords: "sync refresh fetch receive", Icon: RefreshCw, run: checkMail },
-      ...(homeShown
+      ...(!listShown
         ? []
         : [
             {
@@ -4816,7 +4866,7 @@ export default function App() {
             { id: "mark-all-read", label: "Mark All as Read", keywords: "seen", Icon: MailOpen, run: () => markAll(false) },
             { id: "mark-all-unread", label: "Mark All as Unread", keywords: "seen", Icon: Mail, run: () => markAll(true) },
           ]),
-      ...(emptiable(view.folder, view.account).length && !searching && !homeShown
+      ...(emptiable(view.folder, view.account).length && !searching && listShown
         ? [
             {
               id: "empty",
@@ -4827,6 +4877,9 @@ export default function App() {
             },
           ]
         : []),
+      ...(calendarOpen
+        ? []
+        : [{ id: "go-calendar", label: "Go to Calendar", keywords: "events meetings schedule", Icon: CalendarDays, run: sidebarActions.calendar }]),
       { id: "go-inbox", label: "Go to Inbox", keywords: "folder", Icon: Inbox, run: () => selectList("inbox", "all") },
       ...(homeSettings.enabled
         ? [
@@ -4857,8 +4910,8 @@ export default function App() {
         Icon: FolderSearch,
         run: newSmartFolder,
       },
-      // The list's own views, which the Home Screen hides.
-      ...(homeShown
+      // The list's own views.
+      ...(!listShown
         ? []
         : [
             ...INBOX_MODES.map(({ key, label, action }) => ({
@@ -4954,6 +5007,14 @@ export default function App() {
         Icon: Sparkles,
         run: () => openSettings("ai"),
       },
+      ...THEMES.map(({ key, label, Icon }) => ({
+        id: `theme-${key}`,
+        label: `Theme: ${label}`,
+        keywords: "appearance colors mode switch",
+        Icon,
+        detail: theme === key ? "Current" : undefined,
+        run: () => changeTheme(key),
+      })),
       {
         id: "sidebar",
         label: "Toggle sidebar",
@@ -4964,6 +5025,29 @@ export default function App() {
       { id: "zoom-in", label: "Zoom In", keywords: "bigger larger", Icon: ZoomIn, shortcut: shortcutLabel("zoomIn"), run: () => zoom(1) },
       { id: "zoom-out", label: "Zoom Out", keywords: "smaller", Icon: ZoomOut, shortcut: shortcutLabel("zoomOut"), run: () => zoom(-1) },
       { id: "zoom-reset", label: "Actual Size", keywords: "zoom reset", Icon: Scaling, shortcut: shortcutLabel("zoomReset"), run: () => zoom(0) },
+      shortcuts,
+    ];
+  }
+
+  /** What the composer can do, for Ctrl+K while writing. */
+  function draftCommands(): Command[] {
+    if (!draft) return [];
+    const inComposer = (action: Parameters<ComposerHandle["run"]>[0]) => () => composerHandle.current?.run(action);
+    const key = (key: string) => bindingLabel({ key, mod: true, shift: true });
+    return [
+      { id: "draft-attach", label: "Attach files", keywords: "attachment add", Icon: Paperclip, shortcut: key("a"), run: inComposer("attach") },
+      { id: "draft-template", label: "Use a Template", keywords: "insert", Icon: LayoutTemplate, shortcut: key("t"), run: inComposer("template") },
+      { id: "draft-cc", label: "Add Cc", keywords: "carbon copy recipient", Icon: UsersRound, shortcut: key("c"), run: inComposer("cc") },
+      { id: "draft-bcc", label: "Add Bcc", keywords: "blind carbon copy recipient", Icon: UsersRound, shortcut: key("b"), run: inComposer("bcc") },
+      {
+        id: "draft-send",
+        label: draft.sendLater ? "Schedule" : "Send",
+        keywords: "send",
+        Icon: Send,
+        shortcut: bindingLabel({ key: "Enter", mod: true }),
+        run: inComposer("send"),
+      },
+      { id: "draft-delete", label: "Delete draft", keywords: "discard remove", Icon: Trash2, run: () => void discardComposer() },
     ];
   }
 
@@ -5335,6 +5419,7 @@ export default function App() {
     (THREAD_WINDOW === null ? conversation : windowConversation).some((x) => x.id === draft.replyTo);
   const composerElement = draft ? (
       <Composer
+        ref={composerHandle}
         key={composerKey}
         draft={draft}
         saved={draftSaved === draftKey(draft)}
@@ -5650,12 +5735,18 @@ export default function App() {
             title="Actions"
             placeholder="Type a command, or go to…"
             commands={actionCommands(palette.targetId)}
+            lead={palette.writing && draft ? { title: "The email you're writing", commands: draftCommands() } : undefined}
+            // A row's ⋯ is for that email's own actions, in their usual order.
+            remember={palette.targetId === undefined}
             onRun={(c) => {
               setPalette(null);
               c.run();
             }}
             onClose={() => setPalette(null)}
           />
+        )}
+        {shortcutsOpen && (
+          <ShortcutsDialog groups={shortcutGroups(calendarOpen)} onClose={closeShortcuts} />
         )}
         {palette?.kind === "move" && (
           <CommandCenter

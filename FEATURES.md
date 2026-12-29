@@ -35,7 +35,7 @@ Last full check: 2026-10-26.
 | Reminders | ✅ | On an email you send or any you have (H), at a preset, typed or picked time: only if it isn't answered, by them or by you, or either way. A forward or a vacation reply doesn't count as an answer (on Microsoft 365, a vacation reply is known only by its subject or sender). The email comes back to the top of the Inbox with a notification, and the Reminders list moves or removes them |
 | Mark as Done | ✅ | Done archives on the server; Undo in the toast, or `Ctrl+Z` for a minute, back through several |
 | Swipe Actions | ➖ | An iOS feature in Spark; spark-rs is a desktop app |
-| Command Center | ✅ | `Ctrl+K` lists every action with its shortcut |
+| Command Center | ✅ | `Ctrl+K` lists every action with its shortcut, the best match first and the latest under Recent, and works while you write an email; `?` lists the shortcuts |
 | Quick Replies | ➖ | An iOS feature in Spark; the +AI quick replies below work |
 | Print Emails | ✅ | An email or a whole conversation, through Windows' print dialog, which also saves as PDF; Save as .eml too |
 | Dark Mode | ✅ | Light, dark, terminal (the default, with color choices and terminal-font emails), or the same as Windows |

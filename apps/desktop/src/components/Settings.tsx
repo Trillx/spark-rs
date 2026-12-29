@@ -2358,7 +2358,7 @@ function GifKeyRow() {
 
 // ---- Appearance ----
 
-const THEMES: { key: ThemePref; label: string; Icon: LucideIcon }[] = [
+export const THEMES: { key: ThemePref; label: string; Icon: LucideIcon }[] = [
   { key: "system", label: "System", Icon: Monitor },
   { key: "light", label: "Light", Icon: Sun },
   { key: "dark", label: "Dark", Icon: Moon },

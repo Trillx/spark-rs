@@ -96,6 +96,8 @@ export default function Recipients({
       onFocus={() => setOpen(true)}
       onBlur={(e) => {
         if (opening.current || e.currentTarget.contains(e.relatedTarget)) return;
+        // The Command Center gives focus back to the row it was opened from.
+        if (e.relatedTarget?.closest("[data-command-center]")) return;
         setOpen(false);
         // Empty Cc and Bcc rows close with the rest.
         onChange({ showCc: values.showCc && values.cc.trim() !== "", showBcc: values.showBcc && values.bcc.trim() !== "" });

@@ -362,8 +362,8 @@ export default function CalendarScreen({
       } else if (KINDS.some((k) => k.key === key)) {
         handled();
         changeKind(KINDS.find((k) => k.key === key)!.kind);
-      } else if (e.key.length === 1 || ["Enter", "Delete", "Backspace", "ArrowUp", "ArrowDown"].includes(e.key)) {
-        // Mail shortcuts would act on the list behind the calendar.
+      } else if (e.key !== "?" && (e.key.length === 1 || ["Enter", "Delete", "Backspace", "ArrowUp", "ArrowDown"].includes(e.key))) {
+        // Mail shortcuts would act on the list behind the calendar. ? lists them all.
         e.preventDefault();
       }
     };
