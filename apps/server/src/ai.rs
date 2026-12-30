@@ -17,7 +17,8 @@ use spark_alerts::NotifyFor;
 use spark_assistant::errors::{describe, redact};
 use spark_assistant::settings::{AiSettings, Preset};
 use spark_assistant::{
-    Answer, App, Assistant, Attach, Block, Card, CardState, Question, Screen, Status, clock::Tz,
+    Answer, App, AppAnswer, Assistant, Attach, Block, Card, CardState, ConnectedApp, Question,
+    Screen, Status, clock::Tz,
 };
 use spark_mail::Engine;
 use spark_mail::calendar::OwnZone;
@@ -367,6 +368,14 @@ impl App for Phone {
     fn zone(&self, kind: AccountKind) -> OwnZone {
         zone::own(self.zone, kind)
     }
+
+    fn apps(&self) -> Vec<ConnectedApp> {
+        self.server.connections.apps()
+    }
+
+    async fn ask_app(&self, app: &str, tool: &str, input: &Value) -> Result<AppAnswer, String> {
+        self.server.connections.run(app, tool, input).await
+    }
 }
 
 impl Server {
@@ -406,6 +415,7 @@ impl Server {
         device: u32,
     ) -> Result<String, Refused> {
         let (client, key) = self.ai.client(true)?;
+        self.connections.keep_read();
         let files = asked.files.into_iter().map(|file| match file {
             PhoneFile::Email { email, index } => Ok(Attach::Email { email, index }),
             PhoneFile::Upload { path, name } => match self.uploads.read(&path) {
@@ -522,6 +532,7 @@ mod tests {
             state,
             note: None,
             event: None,
+            app: None,
         };
         answer.status = Status::Working;
         answer.blocks.push(Block::Card {

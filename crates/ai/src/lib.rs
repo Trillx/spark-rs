@@ -11,7 +11,7 @@
 
 mod anthropic;
 mod openai;
-mod sse;
+pub mod sse;
 
 use std::sync::Arc;
 

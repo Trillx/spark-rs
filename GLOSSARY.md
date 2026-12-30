@@ -83,6 +83,10 @@ _Avoid_: PWA, mobile app, webapp
 What Catch me up tells in the phone app: the unread emails that need the user, those good to know, and the rest in a line, written by AI.
 _Avoid_: Digest, summary (that's of one conversation)
 
+**Connection**:
+Another app the user signed in to for the AI Assistant, over MCP. It's the server's, so all its devices have it.
+_Avoid_: Integration, plugin, connector, MCP server (that's the app's side)
+
 **Pairing code**:
 The code the server prints that lets one device in, once, for ten minutes.
 _Avoid_: Password, PIN, token

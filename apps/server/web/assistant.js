@@ -2,7 +2,7 @@
 // provider and writes the answer, which goes on while the phone is asleep;
 // here it's shown as it comes.
 import { AnswerView, forgetEmails } from "./answer.js";
-import { $, acts, ask, el, icon, lines, problem, size, still, tell, upload, when } from "./common.js";
+import { $, acts, ask, el, icon, lines, problem, server, size, still, tell, upload, when } from "./common.js";
 import { leave, rowGestures } from "./gestures.js";
 import { bodyOf, conversationOf, fileButton } from "./reader.js";
 import { sheet } from "./sheet.js";
@@ -122,6 +122,8 @@ async function openChat(id) {
   pin("instant");
 }
 
+const listed = (names) => new Intl.ListFormat(undefined, { type: "conjunction" }).format(names);
+
 /** What a new chat shows. */
 function greet() {
   const ideas = about
@@ -129,6 +131,7 @@ function greet() {
         "Summarize this email",
         "Draft a reply to this email",
         about.files?.length ? "Summarize the attachments" : "What do I need to do about this email?",
+        ...server.apps.slice(0, 2).map((app) => `Find out more about this in ${app}`),
       ]
     : ["Find emails waiting for my reply", "Summarize my unread emails", "What's on my calendar today?"];
   const hints = ideas.map((idea) => {
@@ -141,7 +144,11 @@ function greet() {
     "hello",
     el("span", "orb", icon("assistant")),
     el("h2", "", about ? "Ask about this email" : "Ask about your mail"),
-    el("p", "quiet", "I can find things in your mail and calendar, sort your inbox and write drafts."),
+    el(
+      "p",
+      "quiet",
+      `I can find things in your mail and calendar${server.apps.length ? ` and in ${listed(server.apps)}` : ""}, sort your inbox and write drafts.`,
+    ),
     ...hints,
   );
   $("chat").replaceChildren(hello);

@@ -304,12 +304,13 @@ function nextIdeas({ blocks, status, message }, cited, ask) {
 const NAMED = 5;
 
 /** A change to approve or skip, or what became of it. */
-function actionCard({ id, title, event, emails: about, senders, state, note }, decide) {
+function actionCard({ id, title, event, app, emails: about, senders, state, note }, decide) {
   const made = el("section", "card offer", el("strong", "", title));
   if (event) {
     const { title: name, when: at, location: place, calendar } = event;
     made.append(el("div", "event", el("strong", "", name), ...[at, place, calendar].filter(Boolean).map((t) => el("span", "quiet", t))));
   }
+  if (app) made.append(el("dl", "sends", ...app.inputs.flatMap(({ name, value }) => [el("dt", "", name), el("dd", "", value)])));
   for (const { from, address, subject } of about.slice(0, NAMED)) {
     made.append(el("p", "names", el("strong", "", from || address), ` ${subject || "No subject"}`));
   }

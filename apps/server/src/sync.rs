@@ -25,6 +25,7 @@ use crate::ai::Ai;
 use crate::alerts::EventAlerts;
 use crate::brief::Briefs;
 use crate::calendar::{self, Span};
+use crate::connections::Connections;
 use crate::devices::Devices;
 use crate::files::{JsonFile, Secrets};
 use crate::mail::{self, Badge};
@@ -125,6 +126,7 @@ pub struct Server {
     /// with their outbox ids, newest first.
     pub sent_keys: Mutex<VecDeque<(String, i64)>>,
     pub ai: Ai,
+    pub connections: Arc<Connections>,
     pub briefs: Briefs,
     pub event_alerts: EventAlerts,
     /// The calendars were read since the start, so an event canceled while
@@ -152,6 +154,7 @@ impl Server {
             uploads: Uploads::new(data.join("uploads")),
             sent_keys: Mutex::new(VecDeque::new()),
             ai: Ai::open(data, secrets.clone()),
+            connections: Arc::new(Connections::open(data, secrets.clone())),
             briefs: Briefs::default(),
             event_alerts: EventAlerts::open(data),
             calendars_read: AtomicBool::new(false),

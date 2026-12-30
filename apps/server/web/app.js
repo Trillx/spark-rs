@@ -2,6 +2,17 @@ import { ACTIONS, SWIPES, onChange, toast } from "./actions.js";
 import { ASSISTANT, onChat, openAssistant, pickChat, showChats } from "./assistant.js";
 import "./brief.js";
 import { CALENDAR, calendarTitle, onMonth, openCalendar, showCalendar } from "./calendar.js";
+import {
+  CONNECT,
+  CONNECTION,
+  connectionTitle,
+  leaveConnections,
+  onConnected,
+  onNamed,
+  openConnect,
+  openConnection,
+  showConnections,
+} from "./connections.js";
 import { $, acts, ask, el, keepCredential, pref, problem, server, setPref, still, when } from "./common.js";
 import { EVENT, closeEvent, onEventLeft, openEvent } from "./event.js";
 import { pullToRefresh } from "./gestures.js";
@@ -134,7 +145,7 @@ function showSettings() {
 
 // ---- getting around ----
 
-const VIEWS = ["inbox", "list", "scheduled", "reminders", "folders", "search", "reader", "compose", "calendar", "event", "plan", "assistant", "chats", "settings"];
+const VIEWS = ["inbox", "list", "scheduled", "reminders", "folders", "search", "reader", "compose", "calendar", "event", "plan", "assistant", "chats", "settings", "connect", "connection"];
 const TITLES = {
   inbox: "Inbox",
   scheduled: "Scheduled",
@@ -144,6 +155,7 @@ const TITLES = {
   assistant: "Assistant",
   chats: "Past chats",
   settings: "Settings",
+  connect: "Connect an app",
 };
 /** Settings, at what the assistant needs. */
 const AI_SETTINGS = "settings-ai";
@@ -179,6 +191,7 @@ function viewOf(address) {
   if (PLANS.test(address)) return "plan";
   if (ASSISTANT.test(address)) return "assistant";
   if (address === AI_SETTINGS) return "settings";
+  if (CONNECTION.test(address)) return "connection";
   return VIEWS.includes(address) ? address : "inbox";
 }
 
@@ -186,6 +199,7 @@ const titleOf = (address) => {
   const name = viewOf(address);
   if (name === "reader") return "Back";
   if (name === "calendar") return calendarTitle();
+  if (name === "connection") return connectionTitle();
   return name === "list" ? listTitle() : (TITLES[name] ?? "Search");
 };
 
@@ -248,6 +262,9 @@ function showView(address, way) {
   else closeEvent();
   if (view === "plan") openPlan(address).catch(problem);
   else leavePlan();
+  leaveConnections();
+  if (address === CONNECT) openConnect();
+  if (view === "connection") openConnection(Number(CONNECTION.exec(address)[1])).catch(problem);
   document.body.dataset.view = view;
   // Asked about an email, it isn't the tab but on top of that email.
   document.body.classList.toggle("within", view === "assistant" && address !== "assistant");
@@ -264,6 +281,7 @@ function showView(address, way) {
   if (view === "chats") showChats().catch(problem);
   if (view === "settings") {
     showProvider().catch(problem);
+    showConnections().catch(problem);
     if (address === AI_SETTINGS) $("ai").scrollIntoView();
   }
 }
@@ -332,6 +350,7 @@ async function load({ sync = false } = {}) {
   version ??= state.version;
   server.ai = state.ai;
   server.calendar = state.calendar;
+  server.apps = state.apps;
   document.querySelector('[data-tab="calendar"]').hidden = !state.calendar;
   // The server was updated, so this page is an old one.
   if (state.version !== version && view === "inbox" && !picking()) return location.reload();
@@ -435,6 +454,8 @@ for (const tab of $("tabs").children) {
 }
 onLeave((id) => (id === undefined ? goBack() : replace(`mail-${id}`)));
 onChat(() => goBack());
+onConnected(replace, goBack);
+onNamed(showTitle);
 /** Goes back, and resolves once that's done. */
 const goneBack = () => {
   const left = new Promise((done) => {
@@ -473,7 +494,7 @@ addEventListener("hashchange", () => {
   if (!view) return;
   route();
   drawn = false;
-  if (!["reader", "compose", "calendar", "event", "plan", "assistant", "chats"].includes(view)) refresh();
+  if (!["reader", "compose", "calendar", "event", "plan", "assistant", "chats", "connect", "connection"].includes(view)) refresh();
 });
 document.addEventListener("visibilitychange", () => document.hidden || refresh());
 setInterval(() => document.hidden || !view || refresh(), 30_000);

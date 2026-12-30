@@ -14,6 +14,8 @@ mod calendar;
 #[cfg(unix)]
 mod cli;
 #[cfg(unix)]
+mod connections;
+#[cfg(unix)]
 mod devices;
 #[cfg(unix)]
 mod files;

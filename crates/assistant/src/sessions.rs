@@ -90,6 +90,8 @@ pub struct Answer {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
+// An answer has a handful of these.
+#[allow(clippy::large_enum_variant)]
 pub enum Block {
     Text { text: String },
     Card { card: Card },
@@ -578,6 +580,7 @@ mod tests {
             state: CardState::Waiting,
             note: None,
             event: None,
+            app: None,
         });
         s.seal();
         assert_eq!(s.turns.len(), 3);

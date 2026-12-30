@@ -25,6 +25,11 @@ itself.
 - **AI runs on it.** The phones' AI Assistant asks the provider from the
   server, with a key of the user's saved there like a sign-in: phones hold no
   key, and an answer goes on while the one that asked is asleep.
+- **Connections live on it.** The other apps the AI Assistant can use (over
+  MCP) are signed in to from the server, and only it asks them. Copying the
+  sign-ins to each device wouldn't work: what renews one is good for once, so
+  two holders would sign each other out. Changes wait for the user's approval
+  unless they allowed that one tool.
 
 **On the way there.** Until the desktop app can be a client, it stays in
 charge, and the server's engine is a second copy's (`Engine::second_copy`): it

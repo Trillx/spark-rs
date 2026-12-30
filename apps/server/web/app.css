@@ -3203,6 +3203,30 @@ li.bad span {
   color: light-dark(#157a35, #5fd38a);
 }
 
+/* All that a change would send to another app. */
+.sends {
+  max-height: 40vh;
+  margin: 10px 0;
+  padding-left: 10px;
+  overflow-y: auto;
+  border-left: 3px solid #6a59ea;
+}
+
+.sends dt {
+  color: var(--quiet);
+  font-size: 13px;
+}
+
+.sends dd {
+  margin: 0 0 8px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.sends dd:last-child {
+  margin: 0;
+}
+
 /* The chats there were. */
 #chats .slot {
   display: flex;
@@ -3248,6 +3272,111 @@ li.bad span {
 
 .setup {
   margin-top: 16px;
+}
+
+/* A link that does what a button would. */
+.go {
+  display: grid;
+  place-items: center;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: var(--primary);
+  color: var(--on-primary);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.go.again {
+  border-color: var(--line);
+  background: var(--back);
+  color: inherit;
+  font-weight: 400;
+}
+
+/* The apps the assistant can use, and what they can do. */
+#apps {
+  scroll-margin-top: calc(60px + env(safe-area-inset-top));
+}
+
+#connections {
+  margin: 0 -16px 14px;
+  border: solid var(--line);
+  border-width: 1px 0;
+}
+
+#connections .choice,
+.tools-of .choice {
+  padding-block: 10px;
+}
+
+#connections .name > *,
+.tools-of .name > * {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#connections strong,
+.tools-of strong {
+  font-weight: 500;
+}
+
+#connections .bad {
+  font-size: 14px;
+}
+
+#connection-body > .card > :first-child {
+  margin: 0;
+}
+
+#connection-sign-in:not(:empty) {
+  margin: 12px 0;
+}
+
+#connection-again {
+  width: 100%;
+  margin-top: 12px;
+}
+
+#connection-body .buttons {
+  margin-top: 16px;
+}
+
+#tool-search {
+  margin-bottom: 4px;
+}
+
+#connection-tools h3 {
+  margin: 16px 4px 8px;
+  font-size: 15px;
+}
+
+.tools-of {
+  padding: 0;
+  overflow: hidden;
+}
+
+.rule {
+  flex: none;
+  color: var(--quiet);
+  font-size: 13px;
+}
+
+.rule.allow {
+  color: light-dark(#157a35, #5fd38a);
+}
+
+/* What the browser shows after a sign-in to another app. */
+#connected {
+  padding-top: 20vh;
+  text-align: center;
+}
+
+#connected img {
+  width: 64px;
+  border-radius: 14px;
 }
 
 @media (prefers-reduced-motion: reduce) {

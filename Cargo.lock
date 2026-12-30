@@ -4971,6 +4971,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "spark-mcp"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "futures-util",
+ "getrandom 0.3.4",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "spark-ai",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "spark-server"
 version = "0.1.0"
 dependencies = [
@@ -4991,6 +5009,7 @@ dependencies = [
  "spark-alerts",
  "spark-assistant",
  "spark-mail",
+ "spark-mcp",
  "spark-store",
  "tokio",
  "url",

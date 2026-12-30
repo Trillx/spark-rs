@@ -10,10 +10,12 @@ use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, NaiveTime, SecondsForma
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use spark_ai::Tool;
+use spark_documents::Shown;
 use spark_mail::attachment::cid_refs;
 use spark_mail::calendar::{Event, EventDraft, Response, ShowAs};
 use spark_store::{Calendar, Store, domain_of};
 
+use crate::apps::{AppCall, AppCard};
 use crate::clock;
 use crate::mail_tools::{self as agent, Access};
 
@@ -75,6 +77,9 @@ pub enum Card {
         /// The event it adds to the calendar.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         event: Option<EventCard>,
+        /// What it sends to an app the user connected.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        app: Option<Box<AppCard>>,
     },
     /// An email to open in the composer.
     Draft { id: String, draft: DraftCard },
@@ -163,10 +168,14 @@ pub struct Outcome {
     pub emails: Vec<EmailRef>,
     /// Mail changed, so the lists need reloading.
     pub changed: bool,
+    /// The pictures it returned.
+    pub pictures: Vec<Shown>,
+    /// Why it failed, for the user, if that isn't `text`.
+    pub why: Option<String>,
 }
 
 impl Outcome {
-    fn error(text: impl Into<String>) -> Self {
+    pub fn error(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
             is_error: true,
@@ -186,6 +195,8 @@ pub enum Apply {
         draft: Box<EventDraft>,
         made: String,
     },
+    /// A tool of an app the user connected.
+    App(AppCall),
 }
 
 pub enum Prepared {
@@ -533,6 +544,7 @@ fn run_agent(store: &mut Store, name: &str, args: &Value, now: i64) -> Outcome {
         text: outcome.text,
         is_error: outcome.is_error,
         emails,
+        ..Outcome::default()
     }
 }
 
@@ -628,6 +640,7 @@ fn confirm_update(store: &mut Store, id: &str, input: &Value, now: i64) -> Prepa
             state: CardState::Waiting,
             note: None,
             event: None,
+            app: None,
         },
         apply: Apply::Mail {
             tool: "update_messages",
@@ -679,6 +692,7 @@ fn confirm_senders(id: &str, input: &Value) -> Prepared {
             state: CardState::Waiting,
             note: None,
             event: None,
+            app: None,
         },
         apply: Apply::Mail {
             tool: "decide_senders",
@@ -761,6 +775,7 @@ fn confirm_event(
                 location: draft.location.clone(),
                 calendar: format!("{} · {account}", calendar.name),
             }),
+            app: None,
         },
         apply: Apply::Event {
             draft: Box::new(draft),

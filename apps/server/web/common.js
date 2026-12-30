@@ -142,8 +142,8 @@ export function icon(name, label) {
   return svg;
 }
 
-/** What the server can do: whether it has an AI provider set up, and a calendar. */
-export const server = { ai: false, calendar: false };
+/** What the server can do: whether it has an AI provider set up and a calendar, and the apps connected to it. */
+export const server = { ai: false, calendar: false, apps: [] };
 
 /** Settings of this device alone, by name. */
 const PREFS = {

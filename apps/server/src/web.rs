@@ -28,6 +28,7 @@ use crate::ai::{Asked, Refused, Setup};
 use crate::alerts::PhoneClock;
 use crate::brief;
 use crate::calendar::{self, Span};
+use crate::connections;
 use crate::devices::Device;
 use crate::mail::{self, Card, Change, List, Was};
 use crate::push::{Note, Subscription};
@@ -131,6 +132,13 @@ pub fn app(server: Arc<Server>) -> Router {
         .route("/api/ai", get(ai).put(set_up_ai))
         .route("/api/ai/models", get(models))
         .route("/api/ai/write", post(write_with_ai))
+        .route("/api/connections", get(connections).post(connect))
+        .route(
+            "/api/connections/{id}",
+            get(connection).put(change_connection).delete(disconnect),
+        )
+        .route("/api/connections/{id}/sign-in", post(sign_in_to))
+        .route("/api/connections/{id}/tools", post(read_tools))
         .route("/api/chats", get(chats).post(ask_assistant))
         .route("/api/chats/{id}", get(chat).delete(delete_chat))
         .route("/api/chats/{id}/live", get(live))
@@ -140,7 +148,10 @@ pub fn app(server: Arc<Server>) -> Router {
         // Signatures can have pictures in them, beside the files.
         .layer(DefaultBodyLimit::max(MAX_ATTACHMENTS_BYTES as usize * 2))
         .layer(middleware::from_fn_with_state(server.clone(), only_paired));
-    let mut app = Router::new().route("/api/pair", post(pair)).merge(paired);
+    let mut app = Router::new()
+        .route("/api/pair", post(pair))
+        .route(CONNECTED, get(connected))
+        .merge(paired);
     for (path, kind, bytes) in FILES {
         app = app.route(
             path,
@@ -285,6 +296,11 @@ const FILES: &[(&str, &str, &[u8])] = &[
         "/provider.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../web/provider.js"),
+    ),
+    (
+        "/connections.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../web/connections.js"),
     ),
     (
         "/invite.js",
@@ -436,6 +452,7 @@ async fn state(State(server): State<Arc<Server>>, Extension(device): Extension<D
         "settings": server.settings()?,
         "clock": server.event_alerts.clock()?,
         "ai": server.ai.ready(),
+        "apps": server.connections.names(),
         "calendar": calendar::any(&server)?,
         "gatekeeper": server.engine.store().gatekeeper_mode()?,
         "accounts": accounts,
@@ -1140,6 +1157,97 @@ async fn models(State(server): State<Arc<Server>>) -> Answer {
     Ok(Json(json!(server.ai.models().await?)))
 }
 
+/// Where a browser comes back to once the user signed in to another app. It
+/// may be one that isn't paired: phones open the sign-in apart from the app.
+/// What it brings counts only for a sign-in a paired device started.
+const CONNECTED: &str = "/connected";
+
+/// That page's whole address, as the device that asks knows the server.
+fn comes_back(headers: &HeaderMap) -> String {
+    let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
+    format!("{}{CONNECTED}", origin.unwrap_or_default())
+}
+
+async fn connections(State(server): State<Arc<Server>>) -> Answer {
+    Ok(Json(server.connections.view().map_err(failed)?))
+}
+
+async fn connect(
+    State(server): State<Arc<Server>>,
+    headers: HeaderMap,
+    Json(new): Json<connections::New>,
+) -> Answer {
+    let added = server.connections.add(new, &comes_back(&headers)).await;
+    Ok(Json(added.map_err(failed)?))
+}
+
+async fn connection(State(server): State<Arc<Server>>, Path(id): Path<u32>) -> Answer {
+    Ok(Json(server.connections.view_one(id).map_err(failed)?))
+}
+
+async fn change_connection(
+    State(server): State<Arc<Server>>,
+    Path(id): Path<u32>,
+    Json(change): Json<connections::Change>,
+) -> Answer {
+    server.connections.change(id, change).map_err(failed)?;
+    connection(State(server), Path(id)).await
+}
+
+async fn disconnect(State(server): State<Arc<Server>>, Path(id): Path<u32>) -> Answer {
+    server.connections.remove(id).await.map_err(failed)?;
+    Ok(Json(json!({})))
+}
+
+#[derive(Deserialize)]
+struct SignIn {
+    #[serde(default)]
+    key: String,
+}
+
+async fn sign_in_to(
+    State(server): State<Arc<Server>>,
+    Path(id): Path<u32>,
+    headers: HeaderMap,
+    Json(SignIn { key }): Json<SignIn>,
+) -> Answer {
+    let back = comes_back(&headers);
+    let begun = server.connections.sign_in(id, &key, &back).await;
+    Ok(Json(begun.map_err(failed)?))
+}
+
+async fn read_tools(State(server): State<Arc<Server>>, Path(id): Path<u32>) -> Answer {
+    server.connections.read_tools(id).await.map_err(failed)?;
+    connection(State(server), Path(id)).await
+}
+
+async fn connected(
+    State(server): State<Arc<Server>>,
+    Query(returned): Query<spark_mcp::oauth::Returned>,
+) -> Response {
+    let (status, title, text) = match server.connections.signed_in(returned).await {
+        Ok(name) => (
+            StatusCode::OK,
+            format!("{name} is connected"),
+            "Your assistant can use it now, on all your devices. You can close this page and go back to spark-rs.".into(),
+        ),
+        Err(why) => (StatusCode::BAD_REQUEST, "It isn't connected".into(), why),
+    };
+    let page = include_str!("../web/connected.html")
+        .replace("{title}", &plain_html(&title))
+        .replace("{text}", &plain_html(&text));
+    let kind = [(header::CONTENT_TYPE, "text/html; charset=utf-8")];
+    (status, kind, page).into_response()
+}
+
+/// `text` as it reads in HTML.
+fn plain_html(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
 /// Text for the composer, as it's written.
 async fn write_with_ai(
     State(server): State<Arc<Server>>,
@@ -1829,6 +1937,224 @@ mod tests {
         ask(Method::DELETE, &path, None).await;
         let (_, none) = ask(Method::GET, "/api/templates", None).await;
         assert_eq!(none, json!([]));
+    }
+
+    /// An app with a job shop's tools on a free port, that lets in who
+    /// signed in to it: the first token lasts for one request.
+    async fn shop() -> SocketAddr {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let at = format!("http://{address}");
+        let tokens = Arc::new(AtomicU32::new(0));
+        let uses = Arc::new(AtomicU32::new(0));
+        let itself = json!({
+            "issuer": at, "authorization_endpoint": format!("{at}/authorize"),
+            "token_endpoint": format!("{at}/token"), "registration_endpoint": format!("{at}/register"),
+            "code_challenge_methods_supported": ["S256"],
+        });
+        let resource = json!({"resource": format!("{at}/mcp"), "authorization_servers": [at]});
+        let given = tokens.clone();
+        let token = async move |form: String| {
+            let number = given.fetch_add(1, Ordering::Relaxed) + 1;
+            let expected = if number == 1 {
+                "code=c0de"
+            } else {
+                "refresh_token=r1"
+            };
+            assert!(form.contains(expected), "{form}");
+            Json(
+                json!({"access_token": format!("a{number}"), "refresh_token": format!("r{number}")}),
+            )
+        };
+        let mcp = async move |headers: HeaderMap, Json(asked): Json<Value>| {
+            let with = headers.get("authorization").and_then(|v| v.to_str().ok());
+            let with = with.unwrap_or_default();
+            let method = asked["method"].as_str().unwrap();
+            let ended = method == "tools/call"
+                && with == "Bearer a1"
+                && uses.fetch_add(1, Ordering::Relaxed) == 0;
+            let last = format!("Bearer a{}", tokens.load(Ordering::Relaxed));
+            if ended || (with != "Bearer pasted" && with != last) {
+                return StatusCode::UNAUTHORIZED.into_response();
+            }
+            let result = match method {
+                "server/discover" => json!({
+                    "supportedVersions": ["2026-07-28"],
+                    "_meta": {"io.modelcontextprotocol/serverInfo": {"title": "Job Shop"}},
+                }),
+                "tools/list" => json!({"tools": [
+                    {"name": "get-job", "description": "One job.", "inputSchema": {"type": "object"}},
+                    {"name": "set-due-date", "description": "Moves a job.", "inputSchema": {"type": "object"}},
+                ]}),
+                _ => {
+                    json!({"content": [{"type": "text", "text": format!("{} ran", asked["params"]["name"])}]})
+                }
+            };
+            Json(json!({"jsonrpc": "2.0", "id": asked["id"], "result": result})).into_response()
+        };
+        let app = Router::new()
+            .route(
+                "/.well-known/oauth-protected-resource/mcp",
+                get(async move || Json(resource)),
+            )
+            .route(
+                "/.well-known/oauth-authorization-server",
+                get(async move || Json(itself)),
+            )
+            .route("/register", post(async || Json(json!({"client_id": "me"}))))
+            .route("/token", post(token))
+            .route("/mcp", post(mcp));
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        address
+    }
+
+    #[tokio::test]
+    async fn an_app_connected_on_one_device_is_there_on_all() {
+        let dir = TestDir::new("connections");
+        let (server, at) = start(&dir).await;
+        let paired = |name: &str| {
+            let code = server.devices.new_code(now_ms()).unwrap();
+            server.devices.pair(&code, name, now_ms()).unwrap()
+        };
+        let (phone, pc) = (paired("Phone"), paired("PC"));
+        let shop = shop().await;
+        let new = json!({"url": format!("http://{shop}/mcp")});
+        let (_, added) = ask(
+            at,
+            Method::POST,
+            "/api/connections",
+            &phone,
+            Some(new.clone()),
+        )
+        .await;
+        let page = Url::parse(added["signIn"].as_str().unwrap()).unwrap();
+        let query: HashMap<_, _> = page.query_pairs().into_owned().collect();
+        assert_eq!(query["redirect_uri"], format!("https://{at}/connected"));
+        let list = async |device: &str| {
+            ask(at, Method::GET, "/api/connections", device, None)
+                .await
+                .1
+        };
+        assert_eq!(list(&pc).await[0]["signedOut"], true);
+        assert!(server.connections.apps().is_empty());
+
+        // The browser isn't paired, but only the sign-in's own answer counts.
+        let come_back = async |state: &str| {
+            let page = format!("http://{at}/connected?code=c0de&state={state}");
+            let answer = reqwest::get(page).await.unwrap();
+            (answer.status(), answer.text().await.unwrap())
+        };
+        assert_eq!(come_back("guess").await.0, StatusCode::BAD_REQUEST);
+        let (status, page) = come_back(&query["state"]).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert!(page.contains("Job Shop is connected"), "{page}");
+        assert_eq!(
+            come_back(&query["state"]).await.0,
+            StatusCode::BAD_REQUEST,
+            "once"
+        );
+
+        let one = &list(&pc).await[0];
+        assert_eq!(
+            (&one["name"], &one["signedOut"], &one["tools"]),
+            (&json!("Job Shop"), &json!(false), &json!(2))
+        );
+        let kept = std::fs::read_to_string(dir.0.join("connections.json")).unwrap();
+        assert!(!kept.contains("a1"), "the sign-in is a secret: {kept}");
+        let (again, why) = ask(at, Method::POST, "/api/connections", &pc, Some(new)).await;
+        assert_eq!(
+            (again, &why["error"]),
+            (
+                StatusCode::BAD_REQUEST,
+                &json!("Job Shop is connected already.")
+            )
+        );
+
+        // The first token is turned down by now, so it's renewed.
+        let ran = server
+            .connections
+            .run("Job Shop", "get-job", &json!({}))
+            .await
+            .unwrap();
+        assert_eq!(ran.text, "\"get-job\" ran");
+
+        // What one device sets holds for the assistant on all.
+        let asks = || {
+            let apps = server.connections.apps();
+            let tools = apps
+                .first()
+                .map(|a| a.tools.iter().map(|t| (t.name.clone(), t.asks)).collect());
+            tools.unwrap_or_else(Vec::new)
+        };
+        assert_eq!(
+            asks(),
+            [("get-job".into(), false), ("set-due-date".into(), true)]
+        );
+        let path = format!("/api/connections/{}", one["id"]);
+        let set = async |change: Value| ask(at, Method::PUT, &path, &pc, Some(change)).await;
+        let allowed = json!({"tool": {"name": "set-due-date", "rule": "allow"}, "lookups": "ask"});
+        let (_, after) = set(allowed).await;
+        assert_eq!(after["list"][1]["rule"], "allow");
+        assert_eq!(
+            asks(),
+            [("get-job".into(), true), ("set-due-date".into(), false)]
+        );
+        set(json!({"tool": {"name": "set-due-date", "rule": null}, "changes": "off"})).await;
+        assert_eq!(asks(), [("get-job".into(), true)]);
+        let off = server
+            .connections
+            .run("Job Shop", "set-due-date", &json!({}))
+            .await;
+        assert!(off.is_err());
+        assert_eq!(
+            set(json!({"changes": "allow"})).await.0,
+            StatusCode::BAD_REQUEST
+        );
+        set(json!({"name": " The  shop "})).await;
+        assert_eq!(server.connections.names(), ["The shop"]);
+
+        ask(at, Method::DELETE, &path, &phone, None).await;
+        assert_eq!(list(&pc).await, json!([]));
+        let id = one["id"].as_u64().unwrap();
+        assert!(
+            !std::fs::read_to_string(dir.0.join("secrets.json"))
+                .unwrap()
+                .contains(&format!("mcp:{id}"))
+        );
+        assert!(!dir.0.join(format!("connections/{id}.json")).exists());
+    }
+
+    #[tokio::test]
+    async fn an_app_can_be_connected_with_a_key() {
+        let dir = TestDir::new("connection-key");
+        let (server, at) = start(&dir).await;
+        let code = server.devices.new_code(now_ms()).unwrap();
+        let phone = server.devices.pair(&code, "Phone", now_ms()).unwrap();
+        let shop = shop().await;
+        let add = async |key: &str| {
+            let new = json!({"url": format!("http://{shop}/mcp"), "key": key});
+            ask(at, Method::POST, "/api/connections", &phone, Some(new)).await
+        };
+        let (status, why) = add("wrong").await;
+        assert_eq!(
+            (status, &why["error"]),
+            (
+                StatusCode::BAD_REQUEST,
+                &json!("The app didn't take that key.")
+            )
+        );
+        assert!(server.connections.names().is_empty());
+        let (_, added) = add(" pasted ").await;
+        assert_eq!(added, json!({"id": 1}));
+        let ran = server
+            .connections
+            .run("Job Shop", "set-due-date", &json!({}))
+            .await;
+        assert_eq!(ran.unwrap().text, "\"set-due-date\" ran");
+        let bad = json!({"url": "http://example.com/mcp"});
+        let (status, _) = ask(at, Method::POST, "/api/connections", &phone, Some(bad)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
     /// An AI provider with OpenAI's API on a free port. Asked to mark mail

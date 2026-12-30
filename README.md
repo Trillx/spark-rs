@@ -572,6 +572,25 @@ and tap Save. The server keeps its own copy of the key, encrypted: your PC's
 isn't used, and neither shows the other's chats. Catch me up and writing with AI
 use that key as well.
 
+**Connections**, in the gear's settings, lets the assistant use your other apps:
+an ERP, a CRM, an issue tracker, anything with an
+[MCP](https://modelcontextprotocol.io) server on the web. Tap **Connect an app**,
+enter the app's MCP address (its help pages have it) and sign in on its own page,
+or paste an API key if it gives you one. From then on you can ask about an email
+"find out more about this job", and the assistant looks it up there. What only
+looks goes ahead. Before anything is changed, a card shows all that would be sent,
+for you to approve or skip. You can turn single tools off, have lookups ask too,
+or let a change you trust go ahead. An app that doesn't say which of its tools
+only look is judged by their names, and anything unclear asks.
+
+The server holds the sign-ins, encrypted, so an app you connect on one device is
+there on every device that uses the server; the desktop app can't use them yet.
+What the assistant finds goes to your AI provider, as your emails do, so connect
+only apps whose data may go there. Some apps let in only programs they've
+approved, and those can't be connected. For Fulcrum, the address is
+`https://your-site.fulcrumpro.com/api/mcp`, and your user needs its Connect OAuth
+permission.
+
 What you do reaches your PC through your mail servers, a few seconds later, and
 can be undone until then.
 
@@ -610,19 +629,19 @@ server, run the line above again.
 Its settings (the gear) pick what notifies (mail from people, Priority mail, all
 or nothing), what the number on the app's icon counts, the assistant's AI
 provider, where mail from new senders waits, what swipes do and how long you can
-undo sending, and list recent notifications, your accounts and the devices that
-are let in. On the server,
-`spark-server add` adds a mail account, `spark-server pair` lets in another
-device, and `spark-server devices` and `spark-server forget <number>` list them
-and lock one out. `journalctl --user -u spark-server` has its log.
+undo sending, connect other apps, and list recent notifications, your accounts
+and the devices that are let in. On the server, `spark-server add` adds a mail
+account, `spark-server pair` lets in another device, and `spark-server devices`
+and `spark-server forget <number>` list them and lock one out. `journalctl
+--user -u spark-server` has its log.
 
 The browser maker's push service (Apple's or Google's, for example) carries each
 notification encrypted for your phone, so it sees when one goes, not what it says.
 
 Your mailbox's copy is in `~/.local/share/spark-server`, and so are the
-assistant's chats, and the sign-ins and AI keys, encrypted with the key in
-`~/.config/spark-server`. Whoever has both can read your mail, so keep them
-apart in backups.
+assistant's chats, and the sign-ins (your other apps' too) and AI keys,
+encrypted with the key in `~/.config/spark-server`. Whoever has both can read
+your mail, so keep them apart in backups.
 
 To build the server yourself instead, you need Rust and a C compiler:
 `cargo install --locked --path apps/server`, then `spark-server setup`.
@@ -976,6 +995,7 @@ crates/store              SQLite storage: accounts, messages, folders, outbox, d
 crates/mail               IMAP/SMTP and Microsoft Graph: sync, sending, Microsoft sign-in
 crates/ai                 bring-your-own-key AI client (Anthropic, OpenAI-compatible)
 crates/assistant          the AI Assistant for the desktop app and the phone app: its chats, tools and settings
+crates/mcp                MCP client: signs in to other apps and runs their tools for the assistant
 crates/documents          reads attachments for the AI Assistant: pictures, PDFs, Office files, text
 crates/alerts             which new mail and events notify, and what the notification says
 crates/agent              how spark-cli reaches the running app (loopback port + token)

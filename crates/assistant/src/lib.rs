@@ -8,6 +8,8 @@
 //! writes are drafts the user opens in the composer. Chats are saved
 //! (`sessions.rs`) so they can be picked up again.
 //!
+//! The user's other apps can be asked and changed from a chat too (`apps.rs`).
+//!
 //! Beside the chats, AI writes in the composer and sums emails up
 //! (`writing.rs`), and says what's new in the Inbox (`brief.rs`).
 //!
@@ -15,6 +17,7 @@
 //! (`settings.rs`) and what agents share with it (`mail_tools.rs`) are here
 //! too.
 
+mod apps;
 mod attached;
 pub mod brief;
 pub mod clock;
@@ -37,7 +40,8 @@ use spark_ai::{
     AiClient, AiError, ConversationRequest, FilePart, Part, Reply, Role, StopReason, Tool, Turn,
     spoken,
 };
-use spark_documents::{Reading, Request, Shown};
+pub use spark_documents::Shown;
+use spark_documents::{Reading, Request};
 use spark_mail::attachment::AttachmentData;
 use spark_mail::calendar::{EventDraft, OwnZone};
 use spark_mail::engine::Engine;
@@ -45,12 +49,14 @@ use spark_store::{AccountKind, Store, now_ms};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
+pub use apps::{AppAnswer, AppTool, ConnectedApp, readable};
+use apps::{AppCall, Asked};
 pub use attached::{Attach, ChatFile};
 use clock::Tz;
 use errors::{describe, redact};
 pub use sessions::{Answer, Block, Entry, SessionInfo, Status};
 use sessions::{PARAGRAPH, Session, Sessions, drop_files, forget_thinking, tools_mark};
-use tools::{Apply, EmailFile, EmailRef, FileRef, Prepared};
+use tools::{Apply, EmailFile, EmailRef, FileRef, Outcome, Prepared};
 pub use tools::{Card, CardState, NewEvent};
 
 /// Model turns in one answer, so a confused model can't loop for ever.
@@ -211,7 +217,12 @@ impl Live {
 
     /// Whether the chat has room for `shown` too.
     fn fits(&self, shown: &Shown) -> bool {
-        self.session.lock().unwrap().files_size() + shown.data.len() <= MAX_FILES
+        self.has_room(shown.data.len())
+    }
+
+    /// Whether it has room for files of `size` more.
+    fn has_room(&self, size: usize) -> bool {
+        self.session.lock().unwrap().files_size() + size <= MAX_FILES
     }
 
     /// Adds a tool's result to the results turn being filled, so results
@@ -304,6 +315,19 @@ pub trait App: Send + Sync + 'static {
     /// Mail changed, so the lists reload.
     fn mail_changed(&self);
     fn calendar_changed(&self) {}
+    /// The other apps the user connected.
+    fn apps(&self) -> Vec<ConnectedApp> {
+        Vec::new()
+    }
+    /// Runs a tool of one of them. Err says why it couldn't.
+    fn ask_app(
+        &self,
+        app: &str,
+        _tool: &str,
+        _input: &Value,
+    ) -> impl Future<Output = Result<AppAnswer, String>> + Send {
+        std::future::ready(Err(format!("{app} isn't connected.")))
+    }
 }
 
 /// A chat to show again.
@@ -417,7 +441,7 @@ impl Assistant {
                 now,
             ),
         };
-        chat.resume(tools_mark(&tools_for(&client)));
+        chat.resume(tools_mark(&tools_for(&client, &app.apps())));
         let taken = attached::take(&self.sessions, &mut chat, files, |email, index| {
             let files = tools::files(&app.engine().store(), email);
             let found = files.into_iter().find(|f| f.file.index == Some(index));
@@ -575,8 +599,9 @@ trait Model {
 }
 
 /// What the model can use.
-fn tools_for(model: &impl Model) -> Vec<Tool> {
+fn tools_for(model: &impl Model, apps: &[ConnectedApp]) -> Vec<Tool> {
     let mut tools = tools::catalog();
+    tools.extend(apps::catalog(apps));
     if model.holds_text() {
         tools.push(tools::answer());
     }
@@ -630,6 +655,10 @@ trait Host {
     fn new_event(&self) -> NewEvent;
     /// Mail changed, so the lists reload.
     fn mail_changed(&self);
+    /// The other apps the user connected.
+    fn apps(&self) -> Vec<ConnectedApp>;
+    /// Runs a tool of one of them.
+    async fn ask_app(&self, run: &AppCall) -> Result<AppAnswer, String>;
     fn save(&self, live: &Live);
 }
 
@@ -726,6 +755,14 @@ impl<A: App> Host for AppHost<'_, A> {
         self.app.mail_changed();
     }
 
+    fn apps(&self) -> Vec<ConnectedApp> {
+        self.app.apps()
+    }
+
+    async fn ask_app(&self, run: &AppCall) -> Result<AppAnswer, String> {
+        self.app.ask_app(&run.app, &run.tool, &run.input).await
+    }
+
     fn save(&self, live: &Live) {
         self.assistant.save(live);
     }
@@ -740,7 +777,7 @@ async fn answer(
     live: &Live,
     emit: &(impl Fn(AssistantEvent) + Sync),
 ) -> (Status, Option<String>) {
-    let tools = tools_for(model);
+    let tools = tools_for(model, &host.apps());
     // A chat may have calls of it from when another model was chosen.
     let answers = tools.iter().any(|t| t.name == tools::ANSWER);
     let mut sees = Sees {
@@ -1206,7 +1243,16 @@ async fn run_tool(
     if name == "read_attachment" && input.is_object() {
         return read_attachment(host, live, emit, sees, id, input).await;
     }
-    show_step(live, emit, tools::label(name).into());
+    let apps = match name {
+        apps::FIND | apps::USE => host.apps(),
+        _ => Vec::new(),
+    };
+    let label = if apps.is_empty() {
+        tools::label(name).into()
+    } else {
+        apps::label(&apps, name, input)
+    };
+    show_step(live, emit, label);
     if let Some(invalid) = Part::invalid_input(id, input) {
         return live.push_result(invalid);
     }
@@ -1230,12 +1276,29 @@ async fn run_tool(
         _ => Vec::new(),
     };
     let new_event = host.new_event();
-    let prepared =
-        host.with_store(|store| tools::prepare(store, id, name, input, now_ms(), &new_event));
+    let prepared = match name {
+        apps::FIND => Prepared::Ran(match apps::find(&apps, input) {
+            Ok(text) => Outcome {
+                text,
+                ..Outcome::default()
+            },
+            Err(e) => Outcome::error(e),
+        }),
+        apps::USE => match apps::prepare(&apps, id, input) {
+            Ok(Asked::Runs(run)) => Prepared::Ran(ask_app(host, &run).await),
+            Ok(Asked::Waits { card, run }) => Prepared::Confirm {
+                card: *card,
+                apply: Apply::App(run),
+            },
+            Err(e) => Prepared::Ran(Outcome::error(e)),
+        },
+        _ => host.with_store(|store| tools::prepare(store, id, name, input, now_ms(), &new_event)),
+    };
     let outcome = match prepared {
         Prepared::Ran(outcome) => {
             let outcome = tools::note_stale(outcome, &stale);
-            live.push_result(result_part(id, outcome.text.clone(), outcome.is_error));
+            let result = outcome_part(live, sees, id, &outcome);
+            live.push_result(result);
             outcome
         }
         Prepared::Draft { card, result } => {
@@ -1268,10 +1331,12 @@ async fn run_tool(
                 Apply::Event { draft, made } => {
                     tools::event_made(made, host.make_event(draft).await)
                 }
+                Apply::App(run) => ask_app(host, run).await,
             };
+            let result = outcome_part(live, sees, id, &outcome);
             if outcome.is_error {
                 if let Card::Action { note, .. } = &mut card {
-                    *note = Some(outcome.text.clone());
+                    *note = Some(outcome.why.clone().unwrap_or_else(|| outcome.text.clone()));
                 }
                 card.settle(CardState::Failed);
             } else {
@@ -1281,8 +1346,7 @@ async fn run_tool(
                 let mut session = live.session.lock().unwrap();
                 session.answer().update_card(&card);
                 if let Some(turn) = session.turns.last_mut() {
-                    turn.parts
-                        .push(result_part(id, outcome.text.clone(), outcome.is_error));
+                    turn.parts.push(result);
                 }
             }
             emit(AssistantEvent::Card { card });
@@ -1297,6 +1361,42 @@ async fn run_tool(
         emit(AssistantEvent::Emails {
             emails: outcome.emails,
         });
+    }
+}
+
+/// Runs a tool of an app the user connected.
+async fn ask_app(host: &impl Host, run: &AppCall) -> Outcome {
+    match host.ask_app(run).await {
+        Ok(answer) => Outcome {
+            text: apps::heard(&run.app, &answer.text),
+            why: answer.is_error.then_some(answer.text),
+            is_error: answer.is_error,
+            pictures: answer.pictures,
+            ..Outcome::default()
+        },
+        Err(e) => Outcome::error(e),
+    }
+}
+
+/// What a tool returned, for the model, with the pictures it can take.
+fn outcome_part(live: &Live, sees: Sees, id: &str, outcome: &Outcome) -> Part {
+    let mut content = outcome.text.clone();
+    let mut files = Vec::new();
+    let mut size = 0;
+    for shown in &outcome.pictures {
+        size += shown.data.len();
+        let known = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+        if sees.pictures && known.contains(&shown.mime.as_str()) && live.has_room(size) {
+            files.push(live.file_part("picture", shown.clone()));
+        } else {
+            content.push_str("\n\n[It returned a picture that can't be shown to you.]");
+        }
+    }
+    Part::ToolResult {
+        id: id.to_owned(),
+        content,
+        is_error: outcome.is_error,
+        files,
     }
 }
 
@@ -1494,6 +1594,9 @@ mod tests {
         kept: Vec<Vec<u8>>,
         /// The emails whose text was asked for.
         loaded: Mutex<Vec<i64>>,
+        /// The connected apps, and what ran in them.
+        apps: Vec<ConnectedApp>,
+        asked_app: Mutex<Vec<AppCall>>,
     }
 
     impl Host for TestHost {
@@ -1547,6 +1650,22 @@ mod tests {
             self.changed.fetch_add(1, Ordering::Relaxed);
         }
 
+        fn apps(&self) -> Vec<ConnectedApp> {
+            self.apps.clone()
+        }
+
+        async fn ask_app(&self, run: &AppCall) -> Result<AppAnswer, String> {
+            self.asked_app.lock().unwrap().push(run.clone());
+            Ok(AppAnswer {
+                text: format!("{} ran", run.tool),
+                pictures: vec![Shown {
+                    mime: "image/png".into(),
+                    data: "aGk=".into(),
+                }],
+                is_error: run.input["fails"] == true,
+            })
+        }
+
         fn save(&self, _: &Live) {
             self.saves.fetch_add(1, Ordering::Relaxed);
         }
@@ -1596,6 +1715,8 @@ mod tests {
             files: Vec::new(),
             kept: Vec::new(),
             loaded: Mutex::default(),
+            apps: Vec::new(),
+            asked_app: Mutex::default(),
         };
         (host, id)
     }
@@ -2180,6 +2301,115 @@ mod tests {
             assert_eq!(cards[0], CardState::Waiting);
             assert_eq!(cards.len(), 2);
         }
+    }
+
+    #[test]
+    fn an_apps_lookups_run_and_its_changes_wait() {
+        let (mut host, _) = host();
+        assert!(
+            tools_for(&Script::new(vec![]), &host.apps)
+                .iter()
+                .all(|t| t.name != apps::USE)
+        );
+        host.apps = vec![apps::tests::shop()];
+        let uses = |id: &str, tool: &str, input: Value| {
+            call(
+                id,
+                apps::USE,
+                json!({ "app": "Shop", "tool": tool, "input": input }),
+            )
+        };
+        let model = Script::new(vec![
+            (
+                vec![],
+                reply(
+                    StopReason::ToolUse,
+                    vec![call("t1", apps::FIND, json!({ "task": "job details" }))],
+                ),
+            ),
+            (
+                vec![],
+                reply(
+                    StopReason::ToolUse,
+                    vec![
+                        uses("t2", "get-job-details", json!({ "jobId": "1001" })),
+                        uses("t3", "update-job-due-date", json!({ "fails": true })),
+                        uses("t4", "update-job-due-date", json!({ "jobId": "1001" })),
+                    ],
+                ),
+            ),
+            (
+                vec!["Okay."],
+                reply(StopReason::EndTurn, vec![Part::text("Okay.")]),
+            ),
+        ]);
+        let live = live("Where's job 1001? Move it to Friday.");
+        let decider = async {
+            for (card, approve) in [("t3", true), ("t4", false)] {
+                let decide = loop {
+                    if let Some(decide) = live.waiting.lock().unwrap().remove(card) {
+                        break decide;
+                    }
+                    tokio::task::yield_now().await;
+                };
+                decide.send(approve).unwrap();
+            }
+        };
+        let (ended, ()) =
+            block_on(async { futures_util::join!(answer(&model, &host, &live, &|_| {}), decider) });
+        assert_eq!(ended.0, Status::Done);
+        let ran = host.asked_app.lock().unwrap();
+        let ran: Vec<&str> = ran.iter().map(|r| r.tool.as_str()).collect();
+        assert_eq!(
+            ran,
+            ["get-job-details", "update-job-due-date"],
+            "the skipped one never ran"
+        );
+
+        let mut session = live.session.lock().unwrap();
+        let results: Vec<(String, bool, usize)> = session.turns[4]
+            .parts
+            .iter()
+            .map(|p| match p {
+                Part::ToolResult {
+                    content,
+                    is_error,
+                    files,
+                    ..
+                } => (content.clone(), *is_error, files.len()),
+                _ => panic!("results only"),
+            })
+            .collect();
+        assert!(results[0].0.starts_with("From Shop."), "{}", results[0].0);
+        assert!(results[0].0.ends_with("get-job-details ran"));
+        assert_eq!((results[0].1, results[0].2), (false, 1), "with its picture");
+        assert!(results[1].1);
+        assert!(results[2].0.contains("skipped"));
+        let answer = session.answer();
+        assert_eq!(
+            answer.steps,
+            [
+                "Looking at what Shop can do",
+                "Shop: Get job details",
+                "Shop: Update job due date",
+                "Shop: Update job due date"
+            ]
+        );
+        let cards: Vec<_> = answer
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Card {
+                    card: Card::Action { state, note, .. },
+                } => Some((*state, note.clone())),
+                _ => None,
+            })
+            .collect();
+        let failed = Some("update-job-due-date ran".to_owned());
+        assert_eq!(
+            cards,
+            [(CardState::Failed, failed), (CardState::Skipped, None)]
+        );
     }
 
     #[test]

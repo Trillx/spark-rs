@@ -210,6 +210,51 @@
 
       <div id="chats" hidden></div>
 
+      <div id="connect" hidden>
+        <section class="card">
+          <form id="connect-form">
+            <p class="quiet">Any app with an MCP server on the web works. Its help pages have the address, often under “MCP” or “Connect to Claude”.</p>
+            <label for="connect-url">The app's MCP address</label>
+            <input id="connect-url" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://example.com/mcp" required />
+            <label for="connect-key">API key, if it gave you one</label>
+            <input id="connect-key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Leave empty to sign in" />
+            <button class="primary">Connect</button>
+          </form>
+          <div id="connect-sign-in"></div>
+        </section>
+        <p class="quiet">Connect only apps you trust. What the assistant finds in them goes to your AI provider, like your emails, and it may send an app what it needs to look something up. The sign-in stays on your server, encrypted.</p>
+      </div>
+
+      <div id="connection" hidden>
+        <div id="connection-body" hidden>
+          <section class="card">
+            <p id="connection-state"></p>
+            <div id="connection-sign-in"></div>
+            <button id="connection-again" class="primary" hidden>Sign in</button>
+            <div id="connection-rules">
+              <label for="connection-lookups">To look something up, the assistant</label>
+              <select id="connection-lookups">
+                <option value="allow">Goes ahead</option>
+                <option value="ask">Asks me first</option>
+                <option value="off">Can't</option>
+              </select>
+              <label for="connection-changes">To change something, it</label>
+              <select id="connection-changes">
+                <option value="ask">Asks me first</option>
+                <option value="off">Can't</option>
+              </select>
+            </div>
+            <div class="buttons">
+              <button id="connection-read">Check for new tools</button>
+              <button id="connection-rename">Rename</button>
+              <button id="connection-remove">Disconnect</button>
+            </div>
+          </section>
+          <input id="tool-search" type="search" placeholder="Find a tool" aria-label="Find a tool" autocomplete="off" hidden />
+          <div id="connection-tools"></div>
+        </div>
+      </div>
+
       <div id="settings" hidden>
         <section class="card">
           <h2>Notifications</h2>
@@ -276,6 +321,13 @@
             <div class="buttons"><button id="ai-forget">Remove the key</button></div>
           </div>
           <p class="quiet">What you ask goes to this provider, with the emails and files it opens to answer you. The key stays on your server, encrypted.</p>
+        </section>
+
+        <section class="card" id="apps">
+          <h2>Connections</h2>
+          <p class="quiet">Let the assistant look things up in your other apps, and change things there when you approve it. An app you connect here is there on all your devices.</p>
+          <div id="connections" hidden></div>
+          <a class="go again" href="#connect">Connect an app</a>
         </section>
 
         <section class="card">
