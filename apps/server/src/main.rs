@@ -6,6 +6,8 @@ mod accounts;
 #[cfg(unix)]
 mod ai;
 #[cfg(unix)]
+mod alerts;
+#[cfg(unix)]
 mod brief;
 #[cfg(unix)]
 mod calendar;

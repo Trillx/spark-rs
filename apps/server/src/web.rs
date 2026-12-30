@@ -25,6 +25,7 @@ use spark_store::{Decision, Folder, GatekeeperMode, NewTemplate, ReminderChange,
 use url::Url;
 
 use crate::ai::{Asked, Refused, Setup};
+use crate::alerts::PhoneClock;
 use crate::brief;
 use crate::calendar::{self, Span};
 use crate::devices::Device;
@@ -83,6 +84,7 @@ pub fn app(server: Arc<Server>) -> Router {
         .route("/api/push", put(push_on).delete(push_off))
         .route("/api/test", post(test))
         .route("/api/settings", put(settings))
+        .route("/api/clock", put(clock))
         .route("/api/devices/{id}", delete(forget))
         .route("/api/inbox", get(inbox))
         .route("/api/brief", post(catch_up).delete(put_brief_away))
@@ -427,6 +429,7 @@ async fn state(State(server): State<Arc<Server>>, Extension(device): Extension<D
         "pushKey": server.pusher.public_key(),
         "pushEndpoint": device.push.map(|p| p.endpoint),
         "settings": server.settings()?,
+        "clock": server.event_alerts.clock()?,
         "ai": server.ai.ready(),
         "calendar": calendar::any(&server)?,
         "gatekeeper": server.engine.store().gatekeeper_mode()?,
@@ -462,6 +465,7 @@ async fn test(State(server): State<Arc<Server>>, Extension(device): Extension<De
         body: "New mail will look like this.".into(),
         tag: "test".into(),
         badge: None,
+        until: None,
     };
     let sent = server
         .notify_one(device.id, &note)
@@ -472,6 +476,11 @@ async fn test(State(server): State<Arc<Server>>, Extension(device): Extension<De
 
 async fn settings(State(server): State<Arc<Server>>, Json(new): Json<Settings>) -> Answer {
     server.set_settings(new)?;
+    Ok(Json(json!({})))
+}
+
+async fn clock(State(server): State<Arc<Server>>, Json(clock): Json<PhoneClock>) -> Answer {
+    server.event_alerts.set_clock(clock)?;
     Ok(Json(json!({})))
 }
 
@@ -1283,6 +1292,11 @@ mod tests {
             (Method::DELETE, "/api/push", None),
             (Method::POST, "/api/test", None),
             (Method::PUT, "/api/settings", Some(json!({"notify": "off"}))),
+            (
+                Method::PUT,
+                "/api/clock",
+                Some(json!({"zone": "Asia/Tokyo", "hour12": false})),
+            ),
             (Method::DELETE, "/api/devices/1", None),
             (Method::GET, "/api/inbox", None),
             (Method::POST, "/api/brief", Some(json!({}))),
@@ -1390,7 +1404,20 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(state["devices"][0]["name"], "Phone");
         assert_eq!(state["settings"]["notify"], "people");
+        assert_eq!(state["settings"]["events"], true);
         assert_eq!(state["pushEndpoint"], Value::Null);
+
+        let clock = json!({"zone": "Asia/Tokyo", "hour12": false});
+        ask(
+            at,
+            Method::PUT,
+            "/api/clock",
+            credential,
+            Some(clock.clone()),
+        )
+        .await;
+        let (_, state) = ask(at, Method::GET, "/api/state", credential, None).await;
+        assert_eq!(state["clock"], clock);
 
         let elsewhere = json!(subscription("https://pve01/a"));
         let (status, _) = ask(at, Method::PUT, "/api/push", credential, Some(elsewhere)).await;

@@ -543,8 +543,13 @@ which are full. Tap an event for who's coming, its notes and the map, and to
 accept or decline it. The plus adds one, with people to invite, a Teams or Meet
 call, an alert and a repeat, and your own can be changed or deleted: only that
 day, those after it too, or all. The three dots hide a calendar or go to a date.
-An invitation in your mail has a link to its day, to see what else is on. The
-phone doesn't alert you before an event yet.
+An invitation in your mail has a link to its day, to see what else is on.
+
+At the alert time each event has, your phone says what starts, when and where;
+tap that to open the event. As on the PC, only your own calendars alert, not the
+ones others share with you. Your PC still alerts too, and Snooze there puts off
+only its own. **Alert me before events**, in the gear's settings, turns the
+phone's off.
 
 AI writes with you, too. Under an email from someone, **Write a reply…** turns a
 few of your words into an answer, and Interested, Not interested and Thanks need
@@ -971,7 +976,7 @@ crates/mail               IMAP/SMTP and Microsoft Graph: sync, sending, Microsof
 crates/ai                 bring-your-own-key AI client (Anthropic, OpenAI-compatible)
 crates/assistant          the AI Assistant for the desktop app and the phone app: its chats, tools and settings
 crates/documents          reads attachments for the AI Assistant: pictures, PDFs, Office files, text
-crates/alerts             which new mail notifies, and what the notification says
+crates/alerts             which new mail and events notify, and what the notification says
 crates/agent              how spark-cli reaches the running app (loopback port + token)
 apps/cli                  spark-cli: the command line and MCP server for AI agents, plus headless dev checks
 apps/desktop              desktop app UI: React + Tailwind + daisyUI (Vite)

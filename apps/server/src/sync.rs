@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use spark_alerts::{Alert, NotifyFor, Told};
+use spark_alerts::{Alert, NotifyFor, Told, events};
 use spark_mail::draft::Draft;
 use spark_mail::engine::{SETTLE_MS, SendOutcome, password_key, token_key};
 use spark_mail::{AccountConfig, CutShort, Engine, Round, Watch};
@@ -22,7 +22,9 @@ use spark_store::{Account, Folder, Message, Store, now_ms};
 use tokio::sync::Notify;
 
 use crate::ai::Ai;
+use crate::alerts::EventAlerts;
 use crate::brief::Briefs;
+use crate::calendar::{self, Span};
 use crate::devices::Devices;
 use crate::files::{JsonFile, Secrets};
 use crate::mail::{self, Badge};
@@ -33,6 +35,8 @@ use crate::write::Uploads;
 const INBOX_EVERY: Duration = Duration::from_secs(30);
 /// How often one it does watch is, and every account's folders are listed.
 const SWEEP_EVERY: Duration = Duration::from_secs(5 * 60);
+/// How often the calendars' coming two weeks are read, for alerts before events.
+const CALENDARS_EVERY: Duration = Duration::from_secs(5 * 60);
 /// How long after a failure the next try is, doubling up to `SWEEP_EVERY`.
 const RETRY_AFTER: Duration = Duration::from_secs(30);
 /// How often to look for accounts the user added or signed in to beside the
@@ -62,11 +66,23 @@ const RECENT: usize = 50;
 /// Of a notification's text, so it fits what push services take (4 KB).
 const BODY_CHARS: usize = 400;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub notify: NotifyFor,
     pub badge: Badge,
+    /// Alerts before events.
+    pub events: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            notify: NotifyFor::default(),
+            badge: Badge::default(),
+            events: true,
+        }
+    }
 }
 
 /// A notification that went out, for the app's list.
@@ -110,6 +126,10 @@ pub struct Server {
     pub sent_keys: Mutex<VecDeque<(String, i64)>>,
     pub ai: Ai,
     pub briefs: Briefs,
+    pub event_alerts: EventAlerts,
+    /// The calendars were read since the start, so an event canceled while
+    /// the server was off won't alert.
+    calendars_read: AtomicBool,
     secrets: Arc<Secrets>,
     settings: JsonFile,
     recent: JsonFile,
@@ -133,6 +153,8 @@ impl Server {
             sent_keys: Mutex::new(VecDeque::new()),
             ai: Ai::open(data, secrets.clone()),
             briefs: Briefs::default(),
+            event_alerts: EventAlerts::open(data),
+            calendars_read: AtomicBool::new(false),
             secrets,
             settings: JsonFile::new(data.join("settings.json")),
             recent: JsonFile::new(data.join("recent.json")),
@@ -166,6 +188,8 @@ impl Server {
         self.engine.store().requeue_interrupted_sends()?;
         let mut known = HashSet::new();
         let mut tasks = tokio::task::JoinSet::new();
+        let server = self.clone();
+        tasks.spawn(async move { server.keep_calendars_read().await });
         loop {
             let accounts = self.engine.store().accounts()?;
             for account in accounts {
@@ -176,6 +200,7 @@ impl Server {
             }
             self.wake_snoozed()?;
             self.wake_reminders()?;
+            self.alert_events()?;
             tokio::select! {
                 Some(ended) = tasks.join_next() => ended?,
                 () = tokio::time::sleep(LOOK_EVERY) => {}
@@ -220,6 +245,33 @@ impl Server {
             self.tell(spark_alerts::reminder_alerts(&woken.due));
         }
         Ok(())
+    }
+
+    /// Tells the devices of the events whose alert time has come.
+    fn alert_events(self: &Arc<Self>) -> Result<()> {
+        if self.settings()?.events && self.calendars_read.load(Ordering::Relaxed) {
+            let due = self.event_alerts.due(&self.engine.store(), now_ms())?;
+            due.into_iter().for_each(|note| self.tell_note(note));
+        }
+        Ok(())
+    }
+
+    /// Reads the coming weeks of every calendar now and then, while events
+    /// alert: their times change elsewhere.
+    async fn keep_calendars_read(&self) {
+        let mut read: Option<Instant> = None;
+        loop {
+            let due = read.is_none_or(|at| at.elapsed() >= CALENDARS_EVERY);
+            if due && self.settings().unwrap_or_default().events {
+                let (start, end) = events::span(now_ms());
+                if let Err(e) = calendar::refresh(self, Span { start, end }).await {
+                    eprintln!("spark-server: reading the calendars: {e}");
+                }
+                read = Some(Instant::now());
+                self.calendars_read.store(true, Ordering::Relaxed);
+            }
+            tokio::time::sleep(LOOK_EVERY).await;
+        }
     }
 
     /// Checks for new mail now, along with `folders`, and with `older` for
@@ -621,6 +673,7 @@ pub fn short_note(title: &str, text: &str, tag: String) -> Note {
         body,
         tag,
         badge: None,
+        until: None,
     }
 }
 

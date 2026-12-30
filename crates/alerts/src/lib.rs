@@ -1,6 +1,9 @@
 //! What new mail, returning snoozes and reminders say in a notification, and
-//! which new mail gets one. The desktop app shows these as Windows toasts
-//! (`notify.rs`) and the server pushes them to phones (`apps/server`).
+//! which new mail gets one, and the same for alerts before events (`events`).
+//! The desktop app shows these as Windows toasts (`notify.rs`, `alerts.rs`)
+//! and the server pushes them to phones (`apps/server`).
+
+pub mod events;
 
 use std::collections::BTreeSet;
 

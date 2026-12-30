@@ -38,7 +38,7 @@ const LIST = /^list-(.+)$/;
 /** A chat's, for the notification of its answer. */
 const CHAT = /^chat-(\w+)$/;
 /** The notifications that open something. */
-const OPENS = /^(?:(?:mail|draft)-\d+|scheduled)$/;
+const OPENS = /^(?:(?:mail|draft|event)-\d+|scheduled)$/;
 /** The ones about an email that didn't go out. */
 const UNSENT = /^(?:draft-\d+|scheduled|unsent)$/;
 
@@ -91,6 +91,8 @@ function showPush(on) {
 
 function showSettings() {
   $("notify").value = state.settings.notify;
+  $("events").value = state.settings.events ? "on" : "off";
+  $("events-row").hidden = !state.calendar;
   $("gatekeeper").value = state.gatekeeper;
   $("badge").value = state.settings.badge;
   $("recent").replaceChildren(
@@ -305,6 +307,17 @@ function showPairing() {
   $("pair").hidden = ios && !installed;
 }
 
+/** This device's clock, once the server knows it. */
+let clock;
+
+/** Tells the server this device's clock, which alerts before events go by. */
+async function tellClock() {
+  const { timeZone: zone, hour12 } = new Intl.DateTimeFormat(undefined, { hour: "numeric" }).resolvedOptions();
+  if (clock?.zone === zone && clock.hour12 === hour12) return;
+  if (state.clock?.zone !== zone || state.clock.hour12 !== hour12) await ask("PUT", "/api/clock", { zone, hour12 });
+  clock = { zone, hour12 };
+}
+
 /** What the server had of this app when it opened. */
 let version;
 
@@ -339,6 +352,7 @@ async function load({ sync = false } = {}) {
   if (typeof badge() === "number") navigator.setAppBadge?.(badge()).catch(() => {});
   showSettings();
   tellUnsent();
+  await tellClock();
   const mine = await subscription();
   let on = !!mine && !!state.pushEndpoint;
   // The browser gave this device a new address.
@@ -377,9 +391,13 @@ acts($("test"), "click", async () => {
   await load();
   if (!sent) throw new Error("This device's notifications had ended. Turn them on again.");
 });
-const settings = () => ask("PUT", "/api/settings", { notify: $("notify").value, badge: $("badge").value });
-acts($("notify"), "change", settings);
-acts($("badge"), "change", settings);
+const settings = () =>
+  ask("PUT", "/api/settings", {
+    notify: $("notify").value,
+    badge: $("badge").value,
+    events: $("events").value === "on",
+  });
+for (const name of ["notify", "badge", "events"]) acts($(name), "change", settings);
 acts($("gatekeeper"), "change", async () => {
   await ask("PUT", "/api/gatekeeper", { mode: $("gatekeeper").value });
   await refreshLists();

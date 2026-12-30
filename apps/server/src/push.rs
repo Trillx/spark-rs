@@ -25,7 +25,7 @@ const KEY_NAME: &str = "push-key";
 /// runs the server isn't the push service's to know.
 const CONTACT: &str = "https://github.com/Trillx/spark-rs";
 /// How long a push service keeps a notification for a phone that's off.
-const KEEP_SECONDS: u32 = 24 * 60 * 60;
+const KEEP_SECONDS: i64 = 24 * 60 * 60;
 /// How long a signature is good for; RFC 8292 allows a day.
 const SIGNED_SECONDS: i64 = 12 * 60 * 60;
 const RECORD_SIZE: u32 = 4096;
@@ -55,6 +55,19 @@ pub struct Note {
     /// The number for the app's icon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub badge: Option<usize>,
+    /// When it's no longer worth showing (Unix ms), if that's before
+    /// `KEEP_SECONDS`.
+    #[serde(skip)]
+    pub until: Option<i64>,
+}
+
+impl Note {
+    /// How long a push service keeps it, in seconds; with 0 it reaches only
+    /// a phone that's on.
+    fn keep(&self, now_ms: i64) -> i64 {
+        let left = self.until.map(|until| (until - now_ms) / 1000);
+        left.unwrap_or(KEEP_SECONDS).clamp(0, KEEP_SECONDS)
+    }
 }
 
 /// How a delivery ended.
@@ -160,7 +173,7 @@ impl Pusher {
             .header("Authorization", self.signature(&origin, now_ms / 1000)?)
             .header("Content-Encoding", "aes128gcm")
             .header("Content-Type", "application/octet-stream")
-            .header("TTL", KEEP_SECONDS)
+            .header("TTL", note.keep(now_ms))
             .header("Urgency", "high")
             .body(body)
             .send()
@@ -325,6 +338,23 @@ pub mod tests {
         let claims: serde_json::Value = serde_json::from_slice(&claims).unwrap();
         assert_eq!(claims["aud"], "https://web.push.apple.com");
         assert_eq!(claims["exp"], 1_000 + 12 * 60 * 60);
+    }
+
+    #[test]
+    fn a_push_service_keeps_an_alert_until_its_event_starts() {
+        let note = |until| Note {
+            title: "Review".into(),
+            body: String::new(),
+            tag: String::new(),
+            badge: None,
+            until,
+        };
+        assert_eq!(note(None).keep(5_000), KEEP_SECONDS);
+        assert_eq!(note(Some(605_000)).keep(5_000), 600);
+        assert_eq!(note(Some(1_000)).keep(5_000), 0, "past it");
+        assert_eq!(note(Some(i64::MAX)).keep(5_000), KEEP_SECONDS);
+        let told = serde_json::to_string(&note(Some(1))).unwrap();
+        assert!(!told.contains("until"), "the phone needn't know");
     }
 
     #[test]

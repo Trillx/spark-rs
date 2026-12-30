@@ -21,9 +21,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use std::{fs, io};
 
-use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Utc};
+use chrono::{Local, TimeZone};
 use serde::{Deserialize, Serialize};
-use spark_mail::calendar::{Event, Response};
+use spark_alerts::events::{self, Clock, Due, GRACE_MS, on_time};
+use spark_mail::calendar::Event;
 use spark_store::now_ms;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::Notify;
@@ -36,21 +37,11 @@ use crate::prefs::PrefsState;
 const FILE_NAME: &str = "calendar-alerts.json";
 
 const MINUTE_MS: i64 = 60_000;
-const DAY_MS: i64 = 24 * 60 * MINUTE_MS;
-/// Outlook's longest reminder is two weeks; a day more covers all-day
-/// events, whose reminders count from the midnight before.
-const AHEAD_MS: i64 = 15 * DAY_MS;
 const CHECK_EVERY: Duration = Duration::from_secs(5);
 /// How often the due alerts are worked out again from the store; a wake
 /// (new events, a snooze, a changed setting) does it sooner.
 const SCAN_EVERY_MS: i64 = 60_000;
 const REFRESH_EVERY: Duration = Duration::from_secs(60 * 60);
-
-/// An alert shows this long after its time at most: on time, give or take
-/// the timer and a slow first refresh, not after a night asleep.
-const GRACE_MS: i64 = 2 * MINUTE_MS;
-/// Alerts further ahead than this say the day and time, not how long.
-const SAY_DAY_MS: i64 = 6 * 60 * MINUTE_MS;
 
 /// The Snooze drop-down, as Spark's snoozes: id, label and minutes. The
 /// first is the default, as Spark's automatic snooze is 5 minutes.
@@ -129,23 +120,6 @@ impl Record {
     }
 }
 
-/// An event's alert, due at `at`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Due {
-    /// The event's calendar, id there and start: a moved event alerts
-    /// again, and loses its snooze.
-    key: String,
-    at: i64,
-    /// The stored event's.
-    id: i64,
-    event: Event,
-}
-
-/// Whether an alert at `at` shows at `now`: on time, not late.
-fn on_time(at: i64, now: i64) -> bool {
-    at <= now && now < at + GRACE_MS
-}
-
 impl Alerts {
     /// Looks again now, e.g. after the settings or the events changed.
     pub fn changed(&self) {
@@ -221,11 +195,9 @@ async fn refresh(app: &AppHandle) {
     }
     let engine = mailbox.live.engine.clone();
     let accounts = engine.store().accounts().unwrap_or_default();
-    let now = now_ms();
+    let (start, end) = events::span(now_ms());
     for account in accounts {
-        let _ = engine
-            .refresh_calendar(account.id, now - DAY_MS, now + AHEAD_MS)
-            .await;
+        let _ = engine.refresh_calendar(account.id, start, end).await;
     }
 }
 
@@ -268,8 +240,13 @@ fn check(app: &AppHandle) {
             record.shown.insert(d.key.clone(), d.event.end);
         }
     });
+    let clock = Clock {
+        zone: Local,
+        time: clock::time,
+        date: clock::date,
+    };
     for (d, when) in due {
-        let xml = toast_xml(&d.event, when, &Local);
+        let xml = toast_xml(&d.event, when, &clock);
         let end = d.event.end;
         let clicked = app.clone();
         let shown = notify::show_xml(app, &xml, Some(end), move |click| {
@@ -282,137 +259,22 @@ fn check(app: &AppHandle) {
     }
 }
 
-/// The alerts of the stored events in the user's own calendars, of every
-/// account, that haven't ended, earliest first. Calendars others share with
-/// them don't alert.
+/// The alerts to come of every account's events.
 fn coming(mailbox: &Mailbox, now: i64) -> Vec<Due> {
     if !mailbox.live() {
         return Vec::new();
     }
     let store = mailbox.live.engine.store();
-    let (Ok(calendars), Ok(events)) = (
-        store.calendars(),
-        store.events_between(now - DAY_MS, now + AHEAD_MS),
-    ) else {
-        return Vec::new();
-    };
-    let mut coming: Vec<Due> = events
-        .into_iter()
-        .filter(|e| calendars.iter().any(|c| c.id == e.calendar_id && c.own))
-        .filter_map(|stored| {
-            let event = Event::from_json(&stored.data);
-            let at = alert_time(&event, &Local)?;
-            if !wanted(&event, now) {
-                return None;
-            }
-            Some(Due {
-                key: format!(
-                    "{}/{}/{}",
-                    stored.calendar_id, stored.remote_id, event.start
-                ),
-                at,
-                id: stored.id,
-                event,
-            })
-        })
-        .collect();
-    coming.sort_by_key(|d| d.at);
-    coming
-}
-
-/// When `e`'s alert goes off (Unix ms), if it has one. An all-day event's
-/// counts back from the midnight its day starts on the user's clock.
-fn alert_time(e: &Event, tz: &impl TimeZone) -> Option<i64> {
-    let before = e.reminder? * MINUTE_MS;
-    let start = if e.all_day {
-        local_midnight(utc_date(e.start)?, tz)?
-    } else {
-        e.start
-    };
-    Some(start - before)
-}
-
-/// Whether `e` alerts at all: not declined, canceled or over.
-fn wanted(e: &Event, now: i64) -> bool {
-    !e.canceled && e.response != Response::Declined && now < e.end
-}
-
-/// The calendar date an all-day event's UTC-midnight time stands for.
-fn utc_date(ms: i64) -> Option<NaiveDate> {
-    DateTime::<Utc>::from_timestamp_millis(ms).map(|t| t.date_naive())
-}
-
-/// The start of `date` on the clock of `tz` (Unix ms).
-fn local_midnight(date: NaiveDate, tz: &impl TimeZone) -> Option<i64> {
-    let midnight = date.and_hms_opt(0, 0, 0)?;
-    tz.from_local_datetime(&midnight)
-        .earliest()
-        .map(|t| t.timestamp_millis())
-}
-
-/// What the alert says under the event's title at `when`, as Spark words
-/// it, on the clock of `tz`.
-fn starts(e: &Event, when: i64, tz: &impl TimeZone) -> String {
-    let local = |ms: i64| {
-        DateTime::<Utc>::from_timestamp_millis(ms).map(|t| t.with_timezone(tz).naive_local())
-    };
-    let Some(now) = local(when) else {
-        return String::new();
-    };
-    // The year only when it isn't this one.
-    let date = |d: NaiveDate| clock::date(&d, d.year() != now.year());
-    if e.all_day {
-        let Some(day) = utc_date(e.start) else {
-            return String::new();
-        };
-        return match (day - now.date()).num_days() {
-            ..=0 => "Starts today".into(),
-            1 => "Starts tomorrow".into(),
-            _ => format!("Starts on {}", date(day)),
-        };
-    }
-    let left = e.start - when;
-    if left < MINUTE_MS {
-        return "Starts now".into();
-    }
-    let Some(start) = local(e.start) else {
-        return String::new();
-    };
-    let at = clock::time(&start);
-    if left <= SAY_DAY_MS {
-        return format!("Starts in {} at {at}", duration(left));
-    }
-    match (start.date() - now.date()).num_days() {
-        0 => format!("Starts Today at {at}"),
-        1 => format!("Starts Tomorrow at {at}"),
-        _ => format!("Starts on {} at {at}", date(start.date())),
-    }
-}
-
-/// "15 minutes", "1 hour", "2 hours 5 minutes"; seconds are dropped.
-fn duration(ms: i64) -> String {
-    let minutes = ms / MINUTE_MS;
-    let (h, m) = (minutes / 60, minutes % 60);
-    let plural = |n: i64, unit: &str| format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
-    match (h, m) {
-        (0, m) => plural(m, "minute"),
-        (h, 0) => plural(h, "hour"),
-        (h, m) => format!("{} {}", plural(h, "hour"), plural(m, "minute")),
-    }
+    events::coming(&store, now, &Local).unwrap_or_default()
 }
 
 /// The toast: Spark's 📅 and the title, when it starts, then Snooze, for
 /// as long as picked, and Dismiss. Spark plays the notification sound.
-fn toast_xml(e: &Event, when: i64, tz: &impl TimeZone) -> String {
-    let title = if e.title.trim().is_empty() {
-        "No Title"
-    } else {
-        e.title.trim()
-    };
+fn toast_xml(e: &Event, when: i64, clock: &Clock<impl TimeZone>) -> String {
     let texts = format!(
-        "<text>📅 {}</text><text>{}</text>",
-        notify::escape(title),
-        notify::escape(&starts(e, when, tz))
+        "<text>{}</text><text>{}</text>",
+        notify::escape(&events::title(e)),
+        notify::escape(&events::starts(e, when, clock))
     );
     let items: String = SNOOZES
         .iter()
@@ -563,141 +425,31 @@ mod clock {
 
 #[cfg(test)]
 mod tests {
-    use chrono::FixedOffset;
+    use chrono::Utc;
 
     use super::*;
 
     const MIN: i64 = MINUTE_MS;
-    const HOUR: i64 = 60 * MIN;
+    const DAY_MS: i64 = 24 * 60 * MIN;
     /// 2026-10-28T10:00:00Z, a Wednesday.
     const TEN: i64 = 1_793_181_600_000;
-    /// Its day, all day.
-    const MIDNIGHT: i64 = TEN - 10 * HOUR;
 
     fn standup() -> Event {
         Event {
             title: "Standup".into(),
             start: TEN,
             end: TEN + 15 * MIN,
-            response: Response::Accepted,
             reminder: Some(15),
             ..Default::default()
         }
     }
 
-    fn offsite() -> Event {
-        Event {
-            title: "Offsite".into(),
-            all_day: true,
-            start: MIDNIGHT,
-            end: MIDNIGHT + DAY_MS,
-            reminder: Some(18 * 60),
-            ..standup()
+    fn utc() -> Clock<Utc> {
+        Clock {
+            zone: Utc,
+            time: clock::time,
+            date: clock::date,
         }
-    }
-
-    #[test]
-    fn alerts_go_off_the_reminder_before_the_start() {
-        assert_eq!(alert_time(&standup(), &Utc), Some(TEN - 15 * MIN));
-        let at_start = Event {
-            reminder: Some(0),
-            ..standup()
-        };
-        assert_eq!(alert_time(&at_start, &Utc), Some(TEN));
-        let none = Event {
-            reminder: None,
-            ..standup()
-        };
-        assert_eq!(alert_time(&none, &Utc), None);
-    }
-
-    #[test]
-    fn all_day_alerts_count_from_midnight_on_the_users_clock() {
-        // Outlook's 18 hours: 6 AM the day before.
-        let six_am = MIDNIGHT - 18 * HOUR;
-        assert_eq!(alert_time(&offsite(), &Utc), Some(six_am));
-        let pacific = FixedOffset::west_opt(7 * 3600).unwrap();
-        assert_eq!(alert_time(&offsite(), &pacific), Some(six_am + 7 * HOUR));
-    }
-
-    #[test]
-    fn alerts_come_on_time_and_never_late() {
-        let at = TEN - 15 * MIN;
-        assert!(!on_time(at, at - 1));
-        assert!(on_time(at, at));
-        assert!(on_time(at, at + MIN), "the timer, a slow first refresh");
-        // Missed while the app was closed or the computer asleep: dropped, as in Spark.
-        assert!(!on_time(at, at + GRACE_MS));
-        assert!(!on_time(at, TEN - 2 * MIN));
-    }
-
-    #[test]
-    fn declined_canceled_and_ended_events_dont_alert() {
-        assert!(wanted(&standup(), TEN));
-        let declined = Event {
-            response: Response::Declined,
-            ..standup()
-        };
-        let canceled = Event {
-            canceled: true,
-            ..standup()
-        };
-        assert!(!wanted(&declined, TEN - 15 * MIN));
-        assert!(!wanted(&canceled, TEN - 15 * MIN));
-        assert!(!wanted(&standup(), TEN + 15 * MIN));
-    }
-
-    #[test]
-    fn timed_alerts_say_how_long_up_to_six_hours_then_the_day() {
-        let e = standup();
-        let says = |when: i64| starts(&e, when, &Utc);
-        assert_eq!(says(TEN - 15 * MIN), "Starts in 15 minutes at 10:00");
-        // Seconds are dropped, not rounded up.
-        assert_eq!(
-            says(TEN - 15 * MIN + 1_000),
-            "Starts in 14 minutes at 10:00"
-        );
-        assert_eq!(says(TEN - 90 * MIN), "Starts in 1 hour 30 minutes at 10:00");
-        assert_eq!(says(TEN - 6 * HOUR), "Starts in 6 hours at 10:00");
-        assert_eq!(says(TEN - 30_000), "Starts now");
-        assert_eq!(says(TEN + 3 * MIN), "Starts now", "a snooze past the start");
-        let early = Event {
-            start: TEN + 10 * HOUR,
-            end: TEN + 11 * HOUR,
-            ..standup()
-        };
-        assert_eq!(
-            starts(&early, TEN - 3 * HOUR, &Utc),
-            "Starts Today at 20:00"
-        );
-        assert_eq!(starts(&e, TEN - DAY_MS, &Utc), "Starts Tomorrow at 10:00");
-        assert_eq!(
-            starts(&e, TEN - 7 * DAY_MS, &Utc),
-            "Starts on Wed, Oct 28 at 10:00"
-        );
-        let next_year = Event {
-            start: TEN + 70 * DAY_MS,
-            end: TEN + 70 * DAY_MS + HOUR,
-            ..standup()
-        };
-        assert_eq!(
-            starts(&next_year, TEN, &Utc),
-            "Starts on Wed, Jan 6, 2027 at 10:00"
-        );
-    }
-
-    #[test]
-    fn all_day_alerts_say_the_day() {
-        let e = offsite();
-        assert_eq!(starts(&e, MIDNIGHT + 9 * HOUR, &Utc), "Starts today");
-        assert_eq!(starts(&e, MIDNIGHT - 18 * HOUR, &Utc), "Starts tomorrow");
-        assert_eq!(
-            starts(&e, MIDNIGHT - 7 * DAY_MS, &Utc),
-            "Starts on Wed, Oct 28"
-        );
-        // The day is the user's: 6 PM the evening before in UTC−7 is still the day before.
-        let pacific = FixedOffset::west_opt(7 * 3600).unwrap();
-        assert_eq!(starts(&e, MIDNIGHT + HOUR, &pacific), "Starts tomorrow");
     }
 
     #[test]
@@ -706,7 +458,7 @@ mod tests {
             title: "Q&A <prep>".into(),
             ..standup()
         };
-        let xml = toast_xml(&e, TEN - 15 * MIN, &Utc);
+        let xml = toast_xml(&e, TEN - 15 * MIN, &utc());
         assert!(xml.starts_with(
             r#"<toast><visual><binding template="ToastGeneric"><text>📅 Q&amp;A &lt;prep&gt;</text><text>Starts in 15 minutes at 10:00</text></binding></visual>"#
         ));
@@ -717,7 +469,7 @@ mod tests {
             title: " ".into(),
             ..standup()
         };
-        assert!(toast_xml(&untitled, TEN, &Utc).contains("<text>📅 No Title</text>"));
+        assert!(toast_xml(&untitled, TEN, &utc()).contains("<text>📅 No Title</text>"));
     }
 
     #[test]
