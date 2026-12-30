@@ -260,7 +260,7 @@ export const HINTS = {
       example: "Turn Personal off, and the badge only counts work mail.",
     },
     eventAlerts: {
-      text: "For your own Microsoft 365 calendars, not the ones others share with you. An alert you missed while the computer was off isn't shown later.",
+      text: "For your own Microsoft 365 and Google calendars, not the ones others share with you. An alert you missed while the computer was off isn't shown later.",
       example: "\"Budget review\" is at 10:00 AM with a 15-minute alert. At 9:45 AM, a notification says it starts in 15 minutes.",
     },
     eventAlert: {
@@ -272,7 +272,7 @@ export const HINTS = {
       example: "At 1 day before, a new all-day event on Friday alerts you on Thursday at noon.",
     },
     meetingPopup: {
-      text: "For your own Microsoft 365 calendars. It leaves out all-day events and meetings you declined, and stays until the meeting ends unless you dismiss it.",
+      text: "For your own Microsoft 365 and Google calendars. It leaves out all-day events and meetings you declined, and stays until the meeting ends unless you dismiss it.",
       example: "At 1 minute before, your 10:00 AM call with Ana Ruiz shows at 9:59 AM, with Join one click away.",
     },
     keepRunning: {

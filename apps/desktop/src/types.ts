@@ -505,7 +505,7 @@ export interface CalendarEvent {
   callLink?: string;
   /** The description, as plain text. */
   notes?: string;
-  /** The event in Outlook on the web. */
+  /** The event in Outlook on the web, or in Google Calendar. */
   webLink?: string;
   organizer?: InvitePerson;
   /** Everyone else invited, rooms left out. */
@@ -517,13 +517,13 @@ export interface CalendarEvent {
   showAs: "free" | "tentative" | "busy" | "oof" | "workingElsewhere" | "unknown";
   private: boolean;
   /**
-   * Outlook reminds the user this many minutes before the start (0: as it starts); absent for no reminder.
+   * The calendar reminds the user this many minutes before the start (0: as it starts); absent for no reminder.
    * All-day events count back from the midnight their day starts.
    */
   reminder?: number;
   /** The repeating event an occurrence is of, for a change to all of them. */
   series?: string;
-  /** A Teams meeting Outlook made for it (`callLink` is its link). */
+  /** A Teams or Meet call the calendar made for it (`callLink` is its link). */
   onlineMeeting: boolean;
 }
 
@@ -543,9 +543,9 @@ export interface EventDraft {
   /** As `CalendarEvent.reminder`; null for none. */
   reminder: number | null;
   showAs: CalendarEvent["showAs"];
-  /** With a Teams meeting. */
+  /** With the calendar's own video call: Teams in Microsoft 365, Meet in Google. */
   teams: boolean;
-  /** Private in Outlook: people who share the calendar see only "Busy". The editor keeps it as it is. */
+  /** Private: people who share the calendar see only "Busy". The editor keeps it as it is. */
   private: boolean;
   /** How it repeats; null if it doesn't. */
   repeat: Repeat | null;

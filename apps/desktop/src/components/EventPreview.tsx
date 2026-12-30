@@ -167,7 +167,7 @@ export default function EventPreview({
             </IconButton>
           )}
           {e.webLink && (
-            <IconButton tip="Open in Outlook" onClick={() => void openExternal(e.webLink!)}>
+            <IconButton tip={account?.kind === "gmail" ? "Open in Google Calendar" : "Open in Outlook"} onClick={() => void openExternal(e.webLink!)}>
               <ExternalLink size={15} />
             </IconButton>
           )}

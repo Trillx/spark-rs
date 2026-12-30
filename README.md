@@ -71,8 +71,8 @@ Created in [T3 Code](https://t3.codes).
 - **Rules and labels of your own.** Sort new mail into folders in every kind of
   account, with rules you build, describe in your own words, or make from an
   email, and undo what they did. Labels go to Gmail and Outlook too.
-- **Calendar.** Microsoft 365 calendars by day, week or month, invitations you
-  answer from the email, event alerts with Snooze, and a pop-up before
+- **Calendar.** Microsoft 365 and Google calendars by day, week or month,
+  invitations you answer from the email, event alerts with Snooze, and a pop-up before
   meetings, with Join for Teams, Zoom and Meet calls.
 - **Search.** A full-text index on your computer answers as you type, and the
   servers are searched too, for mail that isn't downloaded yet.
@@ -218,9 +218,9 @@ is deleted on the server.
   <https://myaccount.google.com/apppasswords>, then choose **Gmail** and enter
   your address and the 16 letters.
 - **With Google**, in your browser: choose **Gmail** → **Sign in with Google**.
-  Leave the Gmail box ticked on Google's page. This takes a Google client,
-  which some builds come with; for the others,
-  [make your own](#sign-in-with-google).
+  Leave every box ticked on Google's page: one opens your mail, the others your
+  calendar, which an app password can't. This takes a Google client, which some
+  builds come with; for the others, [make your own](#sign-in-with-google).
 
 To move an account from its app password to Google sign-in, choose **Sign in
 with Google** in its **…** menu in Settings → Accounts, or add it again with
@@ -376,8 +376,9 @@ in your time zone, who's invited and how they answered, the call to join,
 the place and the description. Accept, Maybe or Decline emails your answer to
 the organizer at once (there's no undo window), and Change lets you pick
 another. Replies and cancellations show as a banner over the event. The email
-itself is behind the ⋯ button under the card. Answering doesn't change your
-own calendar: on Microsoft 365, Outlook keeps showing the meeting as tentative.
+itself is behind the ⋯ button under the card. Where spark-rs shows the
+account's calendar (Microsoft 365, or Gmail signed in with Google), the answer
+goes in that calendar, which tells the organizer.
 
 ### Sign in with Google
 
@@ -391,9 +392,11 @@ password first) can use one of your own. Making one is free:
 2. Under **Audience**, publish the app, so its status is **In production**.
    While it's **Testing**, only the test users you list can sign in, and
    Google signs them out every 7 days.
-3. Under **Clients**, create a client of the type **Desktop app**, and copy its
+3. Turn on the [Google Calendar API](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com)
+   for the project. Mail works without it; the calendar doesn't.
+4. Under **Clients**, create a client of the type **Desktop app**, and copy its
    client ID and client secret.
-4. In spark-rs, choose **Gmail** → **Sign in with Google, using your own Google
+5. In spark-rs, choose **Gmail** → **Sign in with Google, using your own Google
    Cloud client**, and enter both.
 
 Unless the app is internal or Google has verified it, Google warns that it
@@ -408,20 +411,20 @@ still doesn't belong in the repository.
 ## Calendar
 
 The Calendar button in the sidebar (it shows today's date) opens your
-Microsoft 365 calendars in Day, Week or Month view, with the calendars you
-pick under Calendars. Clicking an event shows its details, a Join button for
+Microsoft 365 and Google calendars in Day, Week or Month view, with the
+calendars you pick under Calendars. Clicking an event shows its details, a Join button for
 Teams, Zoom or Meet calls, and Yes / Maybe / No, which answers it in your
-calendar and tells the organizer. The calendar is read from Microsoft when you
+calendar and tells the organizer. The calendar is read from Microsoft or Google when you
 open it, every five minutes while it's open, and as you move to other weeks;
 what was read stays on this computer, so it opens at once.
 
 New event (Ctrl+E) opens Spark's editor: the calendar, title, all day or
 the times, how it repeats (every day, week, month or year, or a custom rule,
 ending never, after some times or on a date), an alert, free or busy, a
-Teams call, the people to invite, the place and a note. An event of your own
+Teams call (Google Meet in a Google calendar), the people to invite, the place and a note. An event of your own
 shows Edit and Delete in its details; for a repeating event they ask whether
-to change only that occurrence, all of them, or it and those after it. Saving writes to your Microsoft 365 calendar at once, and Outlook
-mails the invitations and updates. Settings → Calendar has the length and
+to change only that occurrence, all of them, or it and those after it. Saving writes to your calendar at once, and Outlook
+or Google mails the invitations and updates. Settings → Calendar has the length and
 alerts new events start with.
 
 On the grid, drag across empty time (or double-click it) for a new event
@@ -429,13 +432,20 @@ there; drag your own events to move them, by their top or bottom edge to
 change their length, or into the all-day row and out of it. In Month view
 they move to another day. Right-click an event for Edit, Duplicate, Copy,
 Delete, your answer to an invitation and Show only this calendar, and
-empty time for New Event and Paste Event. Gmail calendars aren't there yet.
+empty time for New Event and Paste Event.
+
+Gmail accounts show their calendar when they're signed in with Google; one with
+an app password shows only mail. If you signed in before spark-rs had Google
+calendars, or left the calendar boxes on Google's page unticked, choose Sign in
+on the calendar screen and tick them. If it says the Google Calendar API is
+off, turn it on in the Google Cloud project
+([step 3](#sign-in-with-google)).
 
 Microsoft 365 accounts added before the calendar arrived signed in without
 the calendar permission: add `Calendars.ReadWrite` to the app registration
 (see above), then choose Sign in on the calendar screen.
 
-At each event's alert time (the reminder Outlook has for it), a Windows
+At each event's alert time (the reminder Outlook or Google has for it), a Windows
 notification says what starts and when, such as "Starts in 15 minutes at
 10:00 AM". Snooze puts it off for 5, 10 or 30 minutes, and clicking it opens
 the event in the calendar. An alert missed while spark-rs was closed or the
@@ -448,7 +458,7 @@ Join, which opens the call. Its other buttons open the meeting in the calendar,
 copy the call link, snooze it for a minute and dismiss it; drag it to move it.
 It stays until the meeting ends unless you dismiss it; once you've joined,
 Join turns into a button that opens the call again. Your own Microsoft 365
-calendars pop up and alert, not the ones others share with you, and the pop-up
+and Google calendars pop up and alert, not the ones others share with you, and the pop-up
 leaves out declined, canceled and all-day events, and by default events that
 have no one else and no call link, like focus time. To catch meetings added
 since you last looked, spark-rs reads the next two hours of your calendar every
@@ -741,7 +751,7 @@ snooze, pin, set aside or delete them, set or clear reminders, or accept or
 block senders. Ask it to add something to your calendar, such as a webinar
 from an email, and the card shows the event, when it is on your clock and which calendar it goes in; it
 gets your usual length and alert from Settings → Calendar, and invites no one.
-Events go in Microsoft 365 calendars only. Nothing changes until you click
+Events go in Microsoft 365 and Google calendars. Nothing changes until you click
 Approve. When it writes an email or a reply, it
 shows a draft with **Open Draft**, which opens it in the composer for you to
 edit and send. The assistant can't send email itself.

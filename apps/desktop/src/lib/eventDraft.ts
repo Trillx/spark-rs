@@ -75,8 +75,8 @@ export function draftOf(e: CalendarEvent): EventDraft {
 }
 
 /**
- * A copy of `e` (Duplicate, Paste Event). A call link that isn't a Teams meeting Outlook makes
- * (Zoom, Meet) goes in its note, where the people invited to the copy find it.
+ * A copy of `e` (Duplicate, Paste Event). A call link the calendar doesn't make itself
+ * (Zoom) goes in its note, where the people invited to the copy find it.
  */
 export function copyOf(e: CalendarEvent): EventDraft {
   const d = draftOf(e);
@@ -255,7 +255,7 @@ const TIMED_ALERTS = [null, 0, 5, 10, 15, 30, 60, 120, 24 * 60, 48 * 60];
 /** All day, at noon: the day before, two days before, a week before. */
 const ALL_DAY_ALERTS = [null, 12 * 60, 36 * 60, (7 * 24 - 12) * 60];
 
-/** The alerts to choose from, with `current` among them if it's another (one Outlook set). */
+/** The alerts to choose from, with `current` among them if it's another (one set in Outlook or Google Calendar). */
 export function alertChoices(allDay: boolean, current?: number | null) {
   const values: (number | null)[] = [...(allDay ? ALL_DAY_ALERTS : TIMED_ALERTS)];
   if (current !== undefined && !values.includes(current)) {

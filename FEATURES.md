@@ -23,7 +23,7 @@ Last full check: 2026-10-26.
 
 | Feature | spark-rs | Notes |
 |---|:-:|---|
-| Unlimited Email Accounts | ✅ | Microsoft 365 through Microsoft Graph, Gmail, and any IMAP server. Gmail signs in with an app password or with Google in the browser (Google sign-in isn't tried with a real account yet, and needs a Google Cloud client: your own, or one in the build) |
+| Unlimited Email Accounts | ✅ | Microsoft 365 through Microsoft Graph, Gmail, and any IMAP server. Gmail signs in with an app password or with Google in the browser (Google sign-in isn't tried with a real account yet, and needs a Google Cloud client: your own, or one in the build), which also opens its calendar |
 | Cross-Device Sync | 🟡 | Mail, read, Done, pins and folders go through your mail servers, so every device sees them, and so do your own labels in Gmail and Microsoft 365 accounts. `spark-server`, on a Linux computer of your own that's always on, notifies your phone of new mail and has the Inbox in a web app: reading, attachments, Done, delete, pin and unread. One command installs it and sets it up step by step. Missing: answering, snoozing, searching and folders on the phone, and syncing snooze, Set Aside, reminders, rules, Priority and Gatekeeper decisions, which stay on the computer you set them on |
 | Smart Inbox | ✅ | Priority, Pins, Invitations, People, Responses, Notifications and Newsletters as cards (each can be turned off or show more), or as one focused list; a sender can be moved to another category; a starred folder's unread mail shows as a card of its own, unless Settings → Inbox turns that off |
 | Unified Inbox | ✅ | Every account in one inbox, with a row per account to see one alone; Set Aside, Reminders and the other lists then show only that account's mail too |
@@ -60,11 +60,11 @@ Last full check: 2026-10-26.
 
 | Feature | spark-rs | Notes |
 |---|:-:|---|
-| Unlimited Calendar Connections | ✅ | Every calendar of every Microsoft 365 account you add |
-| Multi-Provider Support | 🟡 | Microsoft 365 only; Google sign-in opens your mail, but not Google calendars yet |
-| Create Events | 🟡 | New Event (Ctrl+E), dragging on the grid, Edit, Delete, Duplicate and Copy/Paste in Microsoft 365 calendars, with people to invite, an alert, a Teams call and repeat rules (presets and Custom, with All Future); events move and resize by dragging; not yet tried with a real Microsoft 365 account |
+| Unlimited Calendar Connections | ✅ | Every calendar of every Microsoft 365 account you add, and of every Gmail account signed in with Google |
+| Multi-Provider Support | 🟡 | Microsoft 365, and Google for Gmail accounts signed in with Google (not with an app password); Google calendars aren't tried with a real account yet. No iCloud or other CalDAV calendars |
+| Create Events | 🟡 | New Event (Ctrl+E), dragging on the grid, Edit, Delete, Duplicate and Copy/Paste in Microsoft 365 and Google calendars, with people to invite, an alert, a Teams or Meet call and repeat rules (presets and Custom, with All Future); events move and resize by dragging; not yet tried with a real Microsoft 365 or Google account |
 | Zoom Integration | 🟡 | Join from the calendar and the meeting pop-up; adding a Zoom call to an event needs a Zoom sign-in spark-rs doesn't have |
-| Google Meet Integration | 🟡 | Join from the calendar and the meeting pop-up; adding a Meet call needs a Google calendar |
+| Google Meet Integration | 🟡 | Join from the calendar and the meeting pop-up, and add a Meet call to events in Google calendars; adding one isn't tried with a real account yet |
 | Microsoft Teams Integration | 🟡 | Join from the calendar and the meeting pop-up, and add a Teams call to events in Microsoft 365 calendars |
 
 ## Spark +AI
@@ -76,7 +76,7 @@ Last full check: 2026-10-26.
 | Quick Replies | ✅ | Interested, Not interested and Thanks, written by AI |
 | Email Summaries | 🟡 | Short, detailed or action-point summaries of one email, not of a whole conversation |
 | Translations | ❌ | |
-| AI Assistant | 🟡 | A chat beside your mail that searches and reads your email and calendar on your own AI provider, opens attachments and the pictures in emails (images, PDFs, Word, Excel, PowerPoint and OpenDocument files, text and attached emails), takes files you attach to a question (from the open conversation, your computer or the clipboard), cites the emails and lists the files it used, proposes changes for you to approve, adds events to Microsoft 365 calendars once you approve them, drafts emails to open in the composer, and keeps past chats. Selecting text in an email offers Explain, Ask AI and Reply to this (a reply AI writes about it). No memories, web search or meeting notes yet; it can't read HEIC photos, old Word and PowerPoint files (.doc, .ppt) or CAD files; it can't add events to Gmail calendars, invite people, or change or delete events; and it's been tried with a real AI provider and a test mail server, but not yet with a real mail account |
+| AI Assistant | 🟡 | A chat beside your mail that searches and reads your email and calendar on your own AI provider, opens attachments and the pictures in emails (images, PDFs, Word, Excel, PowerPoint and OpenDocument files, text and attached emails), takes files you attach to a question (from the open conversation, your computer or the clipboard), cites the emails and lists the files it used, proposes changes for you to approve, adds events to Microsoft 365 and Google calendars once you approve them, drafts emails to open in the composer, and keeps past chats. Selecting text in an email offers Explain, Ask AI and Reply to this (a reply AI writes about it). No memories, web search or meeting notes yet; it can't read HEIC photos, old Word and PowerPoint files (.doc, .ppt) or CAD files; it can't invite people, or change or delete events; and it's been tried with a real AI provider and a test mail server, but not yet with a real mail account |
 | Meeting Notes | ❌ | |
 | Autopilot | ❌ | |
 | Auto-Drafts | 🟡 | New mail that needs an answer gets a reply waiting in Drafts and in the conversation, written with your own AI provider: up to three options to pick from, your custom instructions, senders to leave out, and cleanup of drafts you didn't use. Auto-Labels sort new mail into To respond, FYI and Spark's other labels, kept on Gmail and in Outlook too, on a small, fast model of their own (Claude Haiku 5.5 on Anthropic's API) while drafts keep the stronger one. AI can put labels of your own on new mail too, by your description of each. Drafts don't learn your writing style yet |

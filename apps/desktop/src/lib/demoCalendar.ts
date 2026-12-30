@@ -69,7 +69,7 @@ function demoEvents(now: number): CalendarEvent[] {
       repeats: spec.repeats ?? false,
       showAs: spec.showAs ?? (response === "tentative" ? "tentative" : "busy"),
       private: spec.private ?? false,
-      onlineMeeting: spec.onlineMeeting ?? spec.callLink === TEAMS,
+      onlineMeeting: spec.onlineMeeting ?? spec.callLink === (calendar === 3 ? MEET : TEAMS),
       // Outlook's default reminder, unless the event sets its own.
       reminder: "reminder" in spec ? spec.reminder : allDay ? undefined : 15,
     });
@@ -253,6 +253,8 @@ function ruleDays(rule: Repeat, first: number) {
   return days;
 }
 
+const calendarOf = (draft: EventDraft) => CALENDARS.find((c) => c.id === draft.calendar)!;
+
 /** As `saveEvent`, in the demo: made or changed here, the series moving by as much as the occurrence did. */
 export function demoSaveEvent(id: number | null, draft: EventDraft, scope: EventScope): Promise<void> {
   const fields = {
@@ -265,14 +267,14 @@ export function demoSaveEvent(id: number | null, draft: EventDraft, scope: Event
     reminder: draft.reminder ?? undefined,
     showAs: draft.showAs,
     onlineMeeting: draft.teams,
-    callLink: draft.teams ? TEAMS : undefined,
+    callLink: draft.teams ? (calendarOf(draft).account === PERSONAL ? MEET : TEAMS) : undefined,
     private: draft.private,
   };
   const make = (start: number, series?: string) =>
     made.push({
       ...fields,
       id: 10_000 + made.length,
-      account: CALENDARS.find((c) => c.id === draft.calendar)!.account,
+      account: calendarOf(draft).account,
       start,
       end: start + (draft.end - draft.start),
       response: "organizer",

@@ -9,6 +9,7 @@ pub mod draft;
 pub mod drafts;
 pub mod engine;
 pub mod google;
+mod google_calendar;
 pub mod graph;
 pub mod imap;
 pub mod invite;

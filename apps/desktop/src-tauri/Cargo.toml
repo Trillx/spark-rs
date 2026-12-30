@@ -8,6 +8,8 @@ publish.workspace = true
 base64 = "0.22.1"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 futures-util = "0.3.34"
+# The time zone as Google Calendar names it; chrono already uses it.
+iana-time-zone = "0.1.65"
 keyring-core = "1.0.1"
 serde = { version = "1.0.229", features = ["derive"] }
 # The app version (`X.Y.Z+N` for CI builds) is a `semver::Version`.

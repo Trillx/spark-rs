@@ -857,6 +857,14 @@ fn utc_stamp(ms: i64) -> String {
     )
 }
 
+/// Whether an invitation is to one occurrence of an event that repeats,
+/// rather than to all of it.
+pub(crate) fn one_occurrence(ics: &str) -> bool {
+    parse_calendar(ics)
+        .and_then(|cal| Some(cal.child("VEVENT")?.prop("RECURRENCE-ID").is_some()))
+        .unwrap_or(false)
+}
+
 // ---- descriptions and call links ----
 
 /// Calendars append a block of joining instructions to the description

@@ -250,7 +250,7 @@ pub fn days_between(from: &str, to: &str) -> i64 {
 }
 
 /// `date`'s weekday, 0 (Sunday) to 6.
-fn weekday(date: &str) -> usize {
+pub(crate) fn weekday(date: &str) -> usize {
     // 1970-01-01 was a Thursday.
     day_number(date).map_or(0, |n| (n + 4).rem_euclid(7) as usize)
 }

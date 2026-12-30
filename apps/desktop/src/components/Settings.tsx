@@ -1036,7 +1036,7 @@ function GoogleForm({ own, other, onAdded, onCancel }: FormProps & { own: boolea
         ) : (
           "You sign in on Google's own page, in your browser. spark-rs never sees your password."
         )}{" "}
-        If Google warns that it hasn't verified the app, choose Advanced, then "Go to spark-rs".
+        Leave every box ticked there, so your mail and calendar both show. If Google warns that it hasn't verified the app, choose Advanced, then "Go to spark-rs".
       </Intro>
       <fieldset disabled={signIn.waiting}>
         <Group title="Gmail">
@@ -2256,7 +2256,7 @@ function NotificationsPage() {
       <Group title="Calendar">
         <Row
           label="Event alerts"
-          description="A notification at each event's alert time, as set in Outlook, with Snooze. Clicking it opens the event."
+          description="A notification at each event's alert time, as set in Outlook or Google Calendar, with Snooze. Clicking it opens the event."
           htmlFor="event-alerts"
           hint={HINTS.notifications.eventAlerts}
         >

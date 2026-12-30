@@ -217,8 +217,8 @@ pub fn catalog() -> Value {
         tool("template", "Shows one template: its subject, text and placeholders, auto ones (the recipient's and user's names) and the manual ones draft's placeholder must fill.", true, vec![
             param("ref", "string", "The template's ID or name."),
         ], &["ref"]),
-        tool("events", "Lists calendar events in a range, today's remaining ones by default, with their IDs (e42), times, places, call links and attendees. Calendars are Microsoft 365's.", true, events, &[]),
-        tool("event", "Makes, changes or deletes an event in the user's own Microsoft 365 calendar, or answers an invitation. Changes to events with attendees send them updates, and answers tell the organizer, so this needs send access. For rsvp, event_id is an event ID (e42) or an invitation email's ID.", false, vec![
+        tool("events", "Lists calendar events in a range, today's remaining ones by default, with their IDs (e42), times, places, call links and attendees. Calendars are those of Microsoft 365 accounts and of Gmail accounts signed in with Google.", true, events, &[]),
+        tool("event", "Makes, changes or deletes an event in the user's own calendar (Microsoft 365 or Google), or answers an invitation. Changes to events with attendees send them updates, and answers tell the organizer, so this needs send access. For rsvp, event_id is an event ID (e42) or an invitation email's ID.", false, vec![
             param("mode", "string", "create, update, delete or rsvp."),
             param("event_id", "string", "For update, delete and rsvp: an event ID from events (e42). For rsvp also an invitation email's ID."),
             param("status", "string", "For rsvp: accept, decline or maybe."),
@@ -229,7 +229,7 @@ pub fn catalog() -> Value {
             param("description", "string", "Notes."),
             param("location", "string", "Where."),
             param("alerts", "string", "When to remind: 300s for five minutes before, or a time."),
-            param("video_conference", "string", "teams (or auto) adds a Teams call."),
+            param("video_conference", "string", "auto adds the calendar's own video call: Teams in Microsoft 365 (or teams), Meet in Google (or meet)."),
             param("show_as", "string", "How it shows on the user's schedule: busy (the default), free, tentative, oof or working-elsewhere. Free time isn't blocked by it."),
             param("calendar", "string", "For create: user@example.com (its default calendar) or user@example.com:Name."),
             param("add", "array", "People to invite."),

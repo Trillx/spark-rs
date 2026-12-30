@@ -17,7 +17,8 @@ use lettre::message::Mailbox;
 use serde::{Deserialize, Serialize};
 use spark_store::{
     Account, AccountKind, Folder, FolderRole, LabelNews, Location, NewAccount, NewReminder,
-    Pending, Place, Query, SentCopy, Store, is_forward, now_ms,
+    Pending, Place, Query, RemoteCalendar, RemoteEvent, SentCopy, Store, StoredEvent, is_forward,
+    now_ms,
 };
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 
@@ -27,6 +28,7 @@ use crate::calendar::{self, Event, EventDraft, Response, Scope, Zone};
 use crate::draft::{self, Draft, Original, OutgoingAttachment};
 use crate::drafts::{self, DraftsReport};
 use crate::google;
+use crate::google_calendar::{self, GoogleCalendar};
 use crate::graph::{self, Graph};
 use crate::imap::{self, Server};
 use crate::invite::{self, Answer, Invite};
@@ -98,6 +100,9 @@ pub enum AccountConfig {
         /// it was with (`google::Client`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         google: Option<String>,
+        /// Signed in with Google's calendar permission too.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        google_calendar: bool,
     },
     #[serde(rename_all = "camelCase")]
     Microsoft {
@@ -337,10 +342,11 @@ impl Drop for Trying<'_> {
 #[serde(tag = "status", rename_all = "camelCase")]
 pub enum CalendarStatus {
     Ready,
-    /// Signed in before the calendar permission was asked for, or Microsoft
+    /// Signed in without the calendar permission, or Microsoft or Google
     /// wants the user to sign in again.
     SignIn,
-    /// Gmail and IMAP accounts, for now.
+    /// Accounts that sign in with a password: IMAP ones, and Gmail with an
+    /// app password, which opens only the mail.
     Unsupported,
     /// The last refresh failed.
     Error {
@@ -452,6 +458,8 @@ pub struct Engine {
     graph_base: String,
     /// Where Google's sign-in is: Google, or a stand-in in tests.
     google: google::Endpoints,
+    /// Where Google Calendar is: Google, or a stand-in in tests.
+    google_calendar_base: String,
     /// Each account's background download pace (`backfill`), in memory only:
     /// a restart starts it again where the sync state says it got to.
     paces: Mutex<HashMap<i64, Pace>>,
@@ -485,6 +493,7 @@ impl Engine {
             files: None,
             graph_base: graph::GRAPH.to_owned(),
             google: google::Endpoints::default(),
+            google_calendar_base: google_calendar::BASE.to_owned(),
             paces: Mutex::new(HashMap::new()),
             bodies: Mutex::new(HashMap::new()),
             failing_sends: Mutex::new(HashMap::new()),
@@ -582,6 +591,7 @@ impl Engine {
             imap,
             smtp,
             google: None,
+            google_calendar: false,
         };
         let account = self.store().add_account(&NewAccount {
             kind,
@@ -606,28 +616,28 @@ impl Engine {
         label: &str,
         open_browser: impl FnOnce(&str) -> Result<(), String>,
     ) -> Result<Account> {
-        let (tokens, person) = google::sign_in(&self.google, client, None, open_browser).await?;
+        let signed_in = google::sign_in(&self.google, client, None, open_browser).await?;
         let (imap, smtp) = gmail_servers();
-        self.keep_google_account(client, label, tokens, person, imap, smtp)
+        self.keep_google_account(client, label, signed_in, imap, smtp)
             .await
     }
 
-    /// `add_google_account` once `person` has signed in.
+    /// `add_google_account` once the person has signed in.
     async fn keep_google_account(
         &self,
         client: &google::Client,
         label: &str,
-        tokens: oauth::Tokens,
-        person: google::Person,
+        signed_in: google::SignedIn,
         imap: Server,
         smtp: Server,
     ) -> Result<Account> {
+        let google::SignedIn { tokens, person, .. } = &signed_in;
         let known =
             self.store().accounts()?.into_iter().find(|a| {
                 a.kind == AccountKind::Gmail && a.email.eq_ignore_ascii_case(&person.email)
             });
         if let Some(account) = known {
-            return self.keep_google_sign_in(account, client, &tokens).await;
+            return self.keep_google_sign_in(account, client, &signed_in).await;
         }
         let token = Credential::Token(tokens.access_token.clone());
         let mut session = imap::login(&imap, &person.email, token).await?;
@@ -637,6 +647,7 @@ impl Engine {
             imap,
             smtp,
             google: Some(client.id.clone()),
+            google_calendar: signed_in.calendar,
         };
         let account = self.store().add_account(&NewAccount {
             kind: AccountKind::Gmail,
@@ -645,7 +656,7 @@ impl Engine {
             label: &default_label(label, AccountKind::Gmail, &person.email),
             config: &to_json(&config),
         })?;
-        if let Err(e) = self.save_google_sign_in(account.id, client, &tokens) {
+        if let Err(e) = self.save_google_sign_in(account.id, client, tokens) {
             let _ = self.remove_account(account.id);
             return Err(e);
         }
@@ -680,24 +691,25 @@ impl Engine {
             })?,
         };
         let hint = Some(account.email.as_str());
-        let (tokens, person) = google::sign_in(&self.google, &client, hint, open_browser).await?;
-        if !person.email.eq_ignore_ascii_case(&account.email) {
+        let signed_in = google::sign_in(&self.google, &client, hint, open_browser).await?;
+        if !signed_in.person.email.eq_ignore_ascii_case(&account.email) {
             return Err(Error::Auth(format!(
                 "That was another account. Sign in as {}.",
                 account.email
             )));
         }
-        self.keep_google_sign_in(account, &client, &tokens).await
+        self.keep_google_sign_in(account, &client, &signed_in).await
     }
 
-    /// Has a Gmail account sign in with `tokens` from now on, once they
-    /// open it: its app password goes.
+    /// Has a Gmail account sign in with `signed_in` from now on, once it
+    /// opens it: its app password goes.
     async fn keep_google_sign_in(
         &self,
         account: Account,
         client: &google::Client,
-        tokens: &oauth::Tokens,
+        signed_in: &google::SignedIn,
     ) -> Result<Account> {
+        let tokens = &signed_in.tokens;
         let AccountConfig::Imap {
             username,
             imap,
@@ -718,10 +730,12 @@ impl Engine {
             imap,
             smtp,
             google: Some(client.id.clone()),
+            google_calendar: signed_in.calendar,
         };
         self.store()
             .set_account_config(account.id, &to_json(&config))?;
         let _ = self.secrets.set(&password_key(account.id), "");
+        self.calendars_lock().remove(&account.id);
         self.account(account.id)
     }
 
@@ -935,6 +949,7 @@ impl Engine {
             mut imap,
             mut smtp,
             google,
+            google_calendar,
         } = config(&account)?
         else {
             return Err(Error::Config(
@@ -951,6 +966,7 @@ impl Engine {
             imap,
             smtp,
             google,
+            google_calendar,
         };
         self.store()
             .set_account_config(account_id, &to_json(&config))?;
@@ -2719,12 +2735,23 @@ impl Engine {
     /// Whether the account's calendar can show, as of its last refresh.
     pub fn calendar_status(&self, account: &Account) -> CalendarStatus {
         match config(account) {
-            Ok(AccountConfig::Microsoft { calendar: true, .. }) => self
+            Ok(
+                AccountConfig::Microsoft { calendar: true, .. }
+                | AccountConfig::Imap {
+                    google_calendar: true,
+                    ..
+                },
+            ) => self
                 .calendars_lock()
                 .get(&account.id)
                 .cloned()
                 .unwrap_or(CalendarStatus::Ready),
-            Ok(AccountConfig::Microsoft { .. }) => CalendarStatus::SignIn,
+            Ok(
+                AccountConfig::Microsoft { .. }
+                | AccountConfig::Imap {
+                    google: Some(_), ..
+                },
+            ) => CalendarStatus::SignIn,
             Ok(AccountConfig::Imap { .. }) => CalendarStatus::Unsupported,
             Err(e) => CalendarStatus::Error {
                 message: e.to_string(),
@@ -2739,31 +2766,21 @@ impl Engine {
     /// away) is left as it was.
     pub async fn refresh_calendar(&self, account_id: i64, start: i64, end: i64) -> Result<()> {
         let account = self.account(account_id)?;
-        let AccountConfig::Microsoft {
-            client_id,
-            tenant,
-            calendar: true,
-            ..
-        } = config(&account)?
-        else {
-            return Ok(());
+        let google = match config(&account)? {
+            AccountConfig::Microsoft { calendar: true, .. } => false,
+            AccountConfig::Imap {
+                google_calendar: true,
+                ..
+            } => true,
+            _ => return Ok(()),
         };
         let end = end.min(start + CALENDAR_STRETCH_MS);
-        let result = async {
-            let graph = self.graph(account_id, &client_id, &tenant).await?;
-            let listed = graph.calendars(&account.email).await?;
-            self.store().replace_calendars(account_id, &listed)?;
-            let calendars = self.store().calendars()?;
-            for c in calendars.iter().filter(|c| c.account_id == account_id) {
-                match graph.events(&c.remote_id, start, end).await {
-                    Ok(events) => self.store().replace_events(c.id, start, end, &events)?,
-                    Err(Error::Gone | Error::Auth(_)) => {}
-                    Err(e) => return Err(e),
-                }
-            }
-            Ok(())
+        let mut result = self.fetch_calendar(&account, start, end).await;
+        if google && matches!(result, Err(Error::Auth(_))) {
+            // A token can be refused before its time (`try_new_token`).
+            self.tokens_lock().remove(&account_id);
+            result = self.fetch_calendar(&account, start, end).await;
         }
-        .await;
         let status = match &result {
             Ok(()) => CalendarStatus::Ready,
             Err(Error::Auth(_)) => CalendarStatus::SignIn,
@@ -2775,6 +2792,23 @@ impl Engine {
         result
     }
 
+    async fn fetch_calendar(&self, account: &Account, start: i64, end: i64) -> Result<()> {
+        let server = self.calendar_server(account.id, "").await?;
+        let listed = server.calendars(&account.email).await?;
+        self.store().replace_calendars(account.id, &listed)?;
+        let calendars = self.store().calendars()?;
+        for c in calendars.iter().filter(|c| c.account_id == account.id) {
+            match server.events(&c.remote_id, start, end).await {
+                Ok(events) => self.store().replace_events(c.id, start, end, &events)?,
+                Err(Error::Gone | Error::Auth(_)) => {}
+                // One of someone else's that Google won't show.
+                Err(Error::Server(_)) if !c.own => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
     /// Answers a stored event in its calendar, telling the organizer if
     /// they asked to hear back, and keeps the answer.
     pub async fn answer_event(&self, event_id: i64, answer: Answer) -> Result<()> {
@@ -2782,17 +2816,8 @@ impl Engine {
             .store()
             .event(event_id)?
             .ok_or_else(|| Error::Config("That event is no longer here.".into()))?;
-        let account = self.account(stored.account_id)?;
-        let AccountConfig::Microsoft {
-            client_id, tenant, ..
-        } = config(&account)?
-        else {
-            return Err(Error::Config(
-                "Only Microsoft 365 events can be answered here.".into(),
-            ));
-        };
         let mut event = Event::from_json(&stored.data);
-        self.graph(account.id, &client_id, &tenant)
+        self.event_server(&stored)
             .await?
             .answer_event(&stored.remote_id, answer, event.response_requested)
             .await?;
@@ -2806,7 +2831,7 @@ impl Engine {
     }
 
     /// Makes an event in the user's calendar `draft.calendar`, written in
-    /// `zone`; Outlook sends the invitations. The calendar's next refresh
+    /// `zone`; its server sends the invitations. The calendar's next refresh
     /// brings it in.
     pub async fn create_event(&self, draft: &EventDraft, zone: Zone<'_>) -> Result<()> {
         let calendar = self
@@ -2815,7 +2840,9 @@ impl Engine {
             .into_iter()
             .find(|c| c.id == draft.calendar)
             .ok_or_else(|| Error::Config("That calendar is no longer here.".into()))?;
-        let graph = self.calendar_graph(calendar.account_id).await?;
+        let graph = self
+            .calendar_server(calendar.account_id, &calendar.remote_id)
+            .await?;
         graph
             .create_event(&calendar.remote_id, &calendar::new_event_body(draft, zone))
             .await?;
@@ -2925,7 +2952,7 @@ impl Engine {
         };
         let opened = EventDraft::of(&event, draft.calendar);
         let before = before.unwrap_or(&opened);
-        let graph = self.calendar_graph(stored.account_id).await?;
+        let graph = self.event_server(&stored).await?;
         let master = graph.event_json(&series, calendar::MASTER_SELECT).await?;
         let old = master["recurrence"].clone();
         let clock = series_clock(&graph, &stored.remote_id, stored.start, &master, zone).await?;
@@ -3036,7 +3063,8 @@ impl Engine {
                     }
                     return Err(Error::Config(format!(
                         "Couldn't change the series ({e}), and couldn't tell whether its \
-                         meetings from {split} on are still there. Check it in Outlook."
+                         meetings from {split} on are still there. Check it in {}.",
+                        graph.name()
                     )));
                 }
             }
@@ -3058,13 +3086,17 @@ impl Engine {
                 }
                 return Err(Error::Config(format!(
                     "Couldn't make the new series ({e}), nor put the old one back: its meetings from \
-                     {split} on are gone. Put them back in Outlook."
+                     {split} on are gone. Put them back in {}.",
+                    graph.name()
                 )));
             }
         };
         // Its files (an agenda) go with it, those Graph takes in one go (up
         // to 3 MB each); an update then sends them to the people invited.
-        if master["hasAttachments"] == true {
+        // Google's are links, made with the series.
+        if let CalendarServer::Microsoft(graph) = &graph
+            && master["hasAttachments"] == true
+        {
             let copied = async {
                 let mut any = false;
                 for file in graph.event_attachments(&series).await? {
@@ -3112,7 +3144,7 @@ impl Engine {
         let Some(series) = Event::from_json(&stored.data).series else {
             return Ok(None);
         };
-        let graph = self.calendar_graph(stored.account_id).await?;
+        let graph = self.event_server(&stored).await?;
         let master = graph.event_json(&series, "recurrence").await?;
         Ok(Repeat::from_graph(&master["recurrence"]))
     }
@@ -3131,7 +3163,7 @@ impl Engine {
             .store()
             .event(event_id)?
             .ok_or_else(|| Error::Config("That event is no longer here.".into()))?;
-        let graph = self.calendar_graph(stored.account_id).await?;
+        let graph = self.event_server(&stored).await?;
         let Some(series) = Event::from_json(&stored.data).series else {
             return graph.delete_event(&stored.remote_id).await;
         };
@@ -3149,9 +3181,13 @@ impl Engine {
     }
 
     /// What a change to stored event `event_id` goes to on the server (the
-    /// occurrence, or for `Scope::All` its series), the event, and its
-    /// account's Graph.
-    async fn event_target(&self, event_id: i64, scope: Scope) -> Result<(String, Event, Graph)> {
+    /// occurrence, or for `Scope::All` its series), the event, and the
+    /// server.
+    async fn event_target(
+        &self,
+        event_id: i64,
+        scope: Scope,
+    ) -> Result<(String, Event, CalendarServer)> {
         let stored = self
             .store()
             .event(event_id)?
@@ -3161,30 +3197,54 @@ impl Engine {
             (Scope::All, Some(series)) => series.clone(),
             _ => stored.remote_id.clone(),
         };
-        let graph = self.calendar_graph(stored.account_id).await?;
+        let graph = self.event_server(&stored).await?;
         Ok((target, event, graph))
     }
 
-    /// Graph for changing the calendar of `account_id`, a Microsoft 365
-    /// account's.
-    async fn calendar_graph(&self, account_id: i64) -> Result<Graph> {
+    /// The server `stored` is on, for its calendar.
+    async fn event_server(&self, stored: &StoredEvent) -> Result<CalendarServer> {
+        let calendar = self
+            .store()
+            .calendars()?
+            .into_iter()
+            .find(|c| c.id == stored.calendar_id)
+            .ok_or_else(|| Error::Config("That calendar is no longer here.".into()))?;
+        self.calendar_server(stored.account_id, &calendar.remote_id)
+            .await
+    }
+
+    /// The server with the calendars of `account_id`, for events in the one
+    /// with id `calendar` there.
+    async fn calendar_server(&self, account_id: i64, calendar: &str) -> Result<CalendarServer> {
         let account = self.account(account_id)?;
-        let AccountConfig::Microsoft {
-            client_id, tenant, ..
-        } = config(&account)?
-        else {
-            return Err(Error::Config(
-                "Only Microsoft 365 calendars can be changed here.".into(),
-            ));
-        };
-        self.graph(account.id, &client_id, &tenant).await
+        match config(&account)? {
+            AccountConfig::Microsoft {
+                client_id, tenant, ..
+            } => Ok(CalendarServer::Microsoft(
+                self.graph(account.id, &client_id, &tenant).await?,
+            )),
+            AccountConfig::Imap {
+                google: Some(_), ..
+            } => {
+                let (Credential::Password(token) | Credential::Token(token)) =
+                    self.credential(account_id).await?;
+                let base = &self.google_calendar_base;
+                Ok(CalendarServer::Google(GoogleCalendar::new(
+                    base, &token, calendar,
+                )))
+            }
+            AccountConfig::Imap { .. } => Err(Error::Config(
+                "Only Microsoft 365 and Google calendars can be used here.".into(),
+            )),
+        }
     }
 
     /// Answers the invitation message `message_id` carries. In a Microsoft
-    /// 365 calendar, the event the invitation put there is answered, as
-    /// Outlook does, and the calendar refreshed around it; otherwise by
-    /// email: a REPLY to its organizer, sent at once rather than through
-    /// the outbox. The answer is kept with the message for its card.
+    /// 365 or Google calendar, the event the invitation put there is
+    /// answered, as Outlook does, and the calendar refreshed around it;
+    /// otherwise by email: a REPLY to its organizer, sent at once rather
+    /// than through the outbox. The answer is kept with the message for its
+    /// card.
     pub async fn answer_invite(&self, message_id: i64, answer: Answer) -> Result<()> {
         let (account_id, invite, original, remote_id) = {
             let store = self.store();
@@ -3223,6 +3283,36 @@ impl Engine {
                 self.store().set_rsvp(message_id, answer.as_str())?;
                 // Its day as the calendar has it now; the calendar's own
                 // refresh brings in the rest of a series.
+                let end = invite.end.unwrap_or(invite.start).max(invite.start);
+                let _ = self
+                    .refresh_calendar(account.id, invite.start - DAY, end + DAY)
+                    .await;
+                return Ok(());
+            }
+        }
+        if let (
+            AccountConfig::Imap {
+                google_calendar: true,
+                ..
+            },
+            invite::Kind::Invitation,
+        ) = (config(&account)?, invite.kind)
+        {
+            // Google puts invitations in the main calendar, "primary".
+            let server = self.calendar_server(account.id, "primary").await?;
+            let occurrence = invite::one_occurrence(&invite.ics).then_some(invite.start);
+            let CalendarServer::Google(google) = &server else {
+                return Err(not_an_invitation());
+            };
+            let event = match google.invited_event(&invite.uid, occurrence).await {
+                // The calendar can't be used, such as with Google's Calendar
+                // API off: email still can.
+                Err(Error::Auth(_) | Error::Server(_)) => None,
+                found => found?,
+            };
+            if let Some(event) = event {
+                google.answer_event(&event, answer).await?;
+                self.store().set_rsvp(message_id, answer.as_str())?;
                 let end = invite.end.unwrap_or(invite.start).max(invite.start);
                 let _ = self
                     .refresh_calendar(account.id, invite.start - DAY, end + DAY)
@@ -3938,6 +4028,91 @@ impl Engine {
     }
 }
 
+/// The server an account's calendars are on. Events go in and out in Graph's
+/// shapes, which `google_calendar` puts in Google's words.
+enum CalendarServer {
+    Microsoft(Graph),
+    Google(GoogleCalendar),
+}
+
+/// Asks whichever server it is.
+macro_rules! ask {
+    ($self:ident, $server:ident => $ask:expr) => {
+        match $self {
+            CalendarServer::Microsoft($server) => $ask.await,
+            CalendarServer::Google($server) => $ask.await,
+        }
+    };
+}
+
+impl CalendarServer {
+    async fn calendars(&self, me: &str) -> Result<Vec<RemoteCalendar>> {
+        match self {
+            Self::Microsoft(graph) => graph.calendars(me).await,
+            Self::Google(google) => google.calendars().await,
+        }
+    }
+
+    async fn events(&self, calendar: &str, start: i64, end: i64) -> Result<Vec<RemoteEvent>> {
+        match self {
+            Self::Microsoft(graph) => graph.events(calendar, start, end).await,
+            Self::Google(google) => google.of(calendar).events(start, end).await,
+        }
+    }
+
+    async fn answer_event(&self, id: &str, answer: Answer, tell_organizer: bool) -> Result<()> {
+        match self {
+            Self::Microsoft(graph) => graph.answer_event(id, answer, tell_organizer).await,
+            Self::Google(google) => google.answer_event(id, answer).await,
+        }
+    }
+
+    async fn event_json(&self, id: &str, select: &str) -> Result<serde_json::Value> {
+        match self {
+            Self::Microsoft(graph) => graph.event_json(id, select).await,
+            Self::Google(google) => google.event_json(id).await,
+        }
+    }
+
+    async fn event_details(&self, id: &str) -> Result<calendar::EventDetails> {
+        ask!(self, server => server.event_details(id))
+    }
+
+    async fn start_in(&self, id: &str, zone: &str) -> Result<(String, Option<i64>, bool)> {
+        ask!(self, server => server.start_in(id, zone))
+    }
+
+    async fn occurrence_span(
+        &self,
+        id: &str,
+        start: i64,
+        end: i64,
+        zone: &str,
+    ) -> Result<Option<(String, String)>> {
+        ask!(self, server => server.occurrence_span(id, start, end, zone))
+    }
+
+    async fn create_event(&self, calendar: &str, body: &serde_json::Value) -> Result<String> {
+        ask!(self, server => server.create_event(calendar, body))
+    }
+
+    async fn update_event(&self, id: &str, body: &serde_json::Value) -> Result<()> {
+        ask!(self, server => server.update_event(id, body))
+    }
+
+    async fn delete_event(&self, id: &str) -> Result<()> {
+        ask!(self, server => server.delete_event(id))
+    }
+
+    /// Where the user finds it, for what they have to look at there.
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Microsoft(_) => "Outlook",
+            Self::Google(_) => "Google Calendar",
+        }
+    }
+}
+
 /// Where the background download's window starts, at `now` (Unix ms).
 fn backfill_since(now: i64) -> i64 {
     now - BACKFILL_DAYS * 86_400_000
@@ -3972,7 +4147,7 @@ impl SeriesClock {
 /// `start` (Unix ms; an all-day one's date), against the user's `zone`, and
 /// where in the series that occurrence is.
 async fn series_clock(
-    graph: &Graph,
+    graph: &CalendarServer,
     id: &str,
     start: i64,
     master: &serde_json::Value,
@@ -4020,7 +4195,7 @@ async fn series_clock(
 
 /// Puts series `series` back to repeating by `old` (Graph's recurrence),
 /// waiting out Graph's pauses for a couple of minutes. Whether it took.
-async fn put_back(graph: &Graph, series: &str, old: &serde_json::Value) -> bool {
+async fn put_back(graph: &CalendarServer, series: &str, old: &serde_json::Value) -> bool {
     let restore = serde_json::json!({ "recurrence": old });
     for wait in [0, 10, 30, 60] {
         tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
@@ -4036,7 +4211,7 @@ async fn put_back(graph: &Graph, series: &str, old: &serde_json::Value) -> bool 
 /// start, or before any occurrence it has, as a range can start days before
 /// the first day its pattern has.
 async fn begins_on(
-    graph: &Graph,
+    graph: &CalendarServer,
     series: &str,
     old: &serde_json::Value,
     split: &str,
@@ -4350,6 +4525,7 @@ mod tests {
                     imap: Server::new("127.0.0.1", 993),
                     smtp,
                     google: None,
+                    google_calendar: false,
                 }),
             })
             .unwrap();
@@ -4642,6 +4818,7 @@ mod tests {
             imap: Server::new("imap.gmail.com", 993),
             smtp: Server::new("smtp.gmail.com", 465),
             google: None,
+            google_calendar: false,
         };
         let json = to_json(&imap);
         assert_eq!(
@@ -4684,6 +4861,7 @@ mod tests {
             imap: Server::new("imap.x.com", 993),
             smtp: Server::new("smtp.x.com", 465),
             google: None,
+            google_calendar: false,
         };
         let microsoft = AccountConfig::Microsoft {
             client_id: "c".into(),
@@ -5200,6 +5378,7 @@ mod tests {
                     imap: server.clone(),
                     smtp: server.clone(),
                     google: None,
+                    google_calendar: false,
                 }),
             })
             .unwrap();
@@ -5965,6 +6144,7 @@ mod tests {
                     imap: imap.server.clone(),
                     smtp,
                     google: None,
+                    google_calendar: false,
                 }),
             })
             .unwrap();
@@ -6017,6 +6197,7 @@ mod tests {
                     imap: imap.server.clone(),
                     smtp,
                     google: None,
+                    google_calendar: false,
                 }),
             })
             .unwrap();
@@ -8152,7 +8333,8 @@ mod tests {
         });
         // Stored as all-day, since made 09:00 to 10:00 in Outlook: Tokyo is
         // 16 hours ahead.
-        let graph = Graph::with_base(&tokyo_occurrence(false).await, "token");
+        let graph =
+            CalendarServer::Microsoft(Graph::with_base(&tokyo_occurrence(false).await, "token"));
         let start = graph::parse_iso_date("2026-10-15T00:00:00Z").unwrap();
         let clock = series_clock(&graph, "occ1", start, &master, zone)
             .await
@@ -8162,7 +8344,8 @@ mod tests {
             (16 * 60, "2026-10-15")
         );
         // Made all-day in Outlook: its date is the same on every clock.
-        let graph = Graph::with_base(&tokyo_occurrence(true).await, "token");
+        let graph =
+            CalendarServer::Microsoft(Graph::with_base(&tokyo_occurrence(true).await, "token"));
         let clock = series_clock(&graph, "occ1", start, &master, zone)
             .await
             .unwrap();
@@ -8235,7 +8418,11 @@ mod tests {
                 good: Arc::new(Mutex::new("token-1".into())),
                 asked: Arc::default(),
                 refusal: Arc::default(),
-                scope: Arc::new(Mutex::new("openid https://mail.google.com/")),
+                scope: Arc::new(Mutex::new(
+                    "openid https://mail.google.com/ \
+                     https://www.googleapis.com/auth/calendar.events \
+                     https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+                )),
                 sent: Arc::default(),
             };
             for (i, listener) in listeners.into_iter().enumerate() {
@@ -8396,11 +8583,10 @@ mod tests {
 
         /// Adds an account as `add_google_account` does, at these servers.
         async fn add(&self, engine: &Engine) -> Result<Account> {
-            let (tokens, person) =
-                google::sign_in(&engine.google, &google_client(), None, agrees).await?;
+            let signed_in = google::sign_in(&engine.google, &google_client(), None, agrees).await?;
             let (imap, smtp) = (self.imap.clone(), self.smtp.clone());
             engine
-                .keep_google_account(&google_client(), "", tokens, person, imap, smtp)
+                .keep_google_account(&google_client(), "", signed_in, imap, smtp)
                 .await
         }
 
@@ -8505,6 +8691,7 @@ mod tests {
                 imap: google.imap.clone(),
                 smtp: google.smtp.clone(),
                 google: None,
+                google_calendar: false,
             });
             let account = engine.store().add_account(&NewAccount {
                 kind,
@@ -8559,17 +8746,442 @@ mod tests {
     #[test]
     fn password_accounts_save_nothing_about_google() {
         let (imap, smtp) = gmail_servers();
-        let config = |google| AccountConfig::Imap {
+        let config = |google: Option<String>| AccountConfig::Imap {
             username: "a@b.c".into(),
             imap: imap.clone(),
             smtp: smtp.clone(),
+            google_calendar: google.is_some(),
             google,
         };
         let plain = to_json(&config(None));
-        assert!(!plain.contains("google\""), "{plain}");
+        assert!(!plain.contains("google"), "{plain}");
         for saved in [config(None), config(Some("id".into()))] {
             let read: AccountConfig = serde_json::from_str(&to_json(&saved)).unwrap();
             assert_eq!(read, saved);
         }
+    }
+
+    // ---- Google Calendar ----
+
+    /// Google Calendar with the events in `.0` by id, in the calendar
+    /// "ana@gmail.example": it reads, makes and patches them as Google does,
+    /// and lists a series' occurrences from those that name it.
+    #[derive(Clone, Default)]
+    struct FakeCalendar(Arc<Mutex<HashMap<String, serde_json::Value>>>);
+
+    impl FakeCalendar {
+        fn put(&self, event: serde_json::Value) {
+            let id = event["id"].as_str().unwrap().to_owned();
+            self.0.lock().unwrap().insert(id, event);
+        }
+
+        fn at(&self, id: &str) -> serde_json::Value {
+            self.0.lock().unwrap().get(id).cloned().unwrap_or_default()
+        }
+
+        fn answer(&self, asked: &Asked) -> Answer {
+            use serde_json::{Value, json};
+            const OWN: &str = "/calendars/ana%40gmail.example/events";
+            let url = url::Url::parse(&format!("http://google{}", asked.path)).unwrap();
+            let query: HashMap<_, _> = url.query_pairs().into_owned().collect();
+            if url.path() == "/users/me/calendarList" {
+                return Answer::json(json!({ "items": [
+                    { "id": "holidays", "summary": "Holidays", "accessRole": "reader" },
+                    { "id": "ana@gmail.example", "summary": "ana@gmail.example",
+                      "primary": true, "accessRole": "owner", "backgroundColor": "#9FE1E7" }
+                ]}));
+            }
+            let path = url
+                .path()
+                .replace("/calendars/primary/", "/calendars/ana%40gmail.example/");
+            let Some(rest) = path.strip_prefix(OWN) else {
+                return Answer::json(json!({ "accessRole": "reader", "items": [] }));
+            };
+            let mut events = self.0.lock().unwrap();
+            let time = |v: &Value| {
+                let at = v["dateTime"].as_str().unwrap_or_default();
+                at.parse::<jiff::Timestamp>().unwrap().as_millisecond()
+            };
+            let listed = |keep: &dyn Fn(&Value) -> bool| {
+                let (from, to) = (query.get("timeMin"), query.get("timeMax"));
+                let edge =
+                    |t: Option<&String>, or| t.map_or(or, |t| graph::parse_iso_date(t).unwrap());
+                let (from, to) = (edge(from, 0), edge(to, i64::MAX));
+                let items: Vec<Value> = events
+                    .values()
+                    .filter(|e| keep(e) && time(&e["start"]) < to && time(&e["end"]) > from)
+                    .cloned()
+                    .collect();
+                Answer::json(json!({ "accessRole": "owner", "items": items }))
+            };
+            let id = rest.trim_start_matches('/').to_owned();
+            let body: Value = serde_json::from_str(&asked.body).unwrap_or_default();
+            if asked.method != "GET" {
+                assert_eq!(query["sendUpdates"], "all", "{}", asked.path);
+            }
+            match asked.method.as_str() {
+                "GET" if id.is_empty() => match query.get("iCalUID") {
+                    Some(uid) => listed(&|e| e["iCalUID"] == json!(uid)),
+                    None => listed(&|e| e["recurrence"].is_null()),
+                },
+                "GET" if id.ends_with("/instances") => {
+                    let series = json!(id.trim_end_matches("/instances"));
+                    listed(&|e| e["recurringEventId"] == series)
+                }
+                "GET" => events
+                    .get(&id)
+                    .map_or(Answer::status(404), |e| Answer::json(e.clone())),
+                "POST" => {
+                    let mut made = body;
+                    if made["id"].is_null() {
+                        made["id"] = json!("made");
+                    }
+                    let id = made["id"].as_str().unwrap().to_owned();
+                    if events.insert(id, made.clone()).is_some() {
+                        return Answer::status(409);
+                    }
+                    Answer::json(made)
+                }
+                "PATCH" => {
+                    let event = events.get_mut(&id).unwrap();
+                    for (key, value) in body.as_object().unwrap() {
+                        if value.is_null() {
+                            event.as_object_mut().unwrap().remove(key);
+                        } else {
+                            event[key] = value.clone();
+                        }
+                    }
+                    Answer::json(event.clone())
+                }
+                _ => {
+                    events.remove(&id);
+                    Answer::json(Value::Null)
+                }
+            }
+        }
+
+        /// An engine with a Google account whose calendar this is, read from
+        /// October 1 to December 31, 2026; its calendar's id, and what's
+        /// asked.
+        async fn engine(&self) -> (Engine, i64, Arc<graph::tests::Seen>) {
+            let google = FakeGoogle::start().await;
+            let (mut engine, _) = google.engine();
+            let fake = self.clone();
+            let (base, seen) = graph::tests::serve(move |asked, _| fake.answer(asked)).await;
+            engine.google_calendar_base = base;
+            let account = google.add(&engine).await.unwrap();
+            let (from, to) = (ms("2026-10-01T00:00:00Z"), ms("2026-12-31T00:00:00Z"));
+            engine.refresh_calendar(account.id, from, to).await.unwrap();
+            assert_eq!(engine.calendar_status(&account), CalendarStatus::Ready);
+            let calendars = engine.store().calendars().unwrap();
+            let own: Vec<_> = calendars.iter().map(|c| (&*c.name, c.own)).collect();
+            assert_eq!(own, [("Calendar", true), ("Holidays", false)]);
+            seen.take();
+            (engine, calendars[0].id, seen)
+        }
+    }
+
+    fn ms(utc: &str) -> i64 {
+        graph::parse_iso_date(utc).unwrap()
+    }
+
+    /// Los Angeles' clock, after November 1, 2026.
+    const WINTER: Zone<'static> = Zone {
+        name: "America/Los_Angeles",
+        wall: |ms| calendar::utc_wall(ms - 8 * 3_600_000),
+        shift: 0,
+    };
+
+    /// A weekly series on Tuesdays at 09:30 in Los Angeles from November 3,
+    /// 2026, six of them, with Sam invited.
+    fn weekly() -> FakeCalendar {
+        use serde_json::json;
+        let fake = FakeCalendar::default();
+        let common = json!({
+            "status": "confirmed",
+            "summary": "Standup",
+            "description": "Bring <b>numbers</b>",
+            "colorId": "7",
+            "iCalUID": "w@google.com",
+            "organizer": { "email": "ana@gmail.example", "self": true },
+            "attendees": [
+                { "email": "ana@gmail.example", "self": true, "organizer": true, "responseStatus": "accepted" },
+                { "email": "sam@example.com", "responseStatus": "accepted" }
+            ],
+            "reminders": { "useDefault": true },
+        });
+        let at = |ms: i64| {
+            json!({
+                "dateTime": graph::iso_date(ms), "timeZone": "America/Los_Angeles"
+            })
+        };
+        let first = ms("2026-11-03T17:30:00Z");
+        let hour = 3_600_000;
+        let mut series = common.clone();
+        series["id"] = json!("w");
+        series["start"] = at(first);
+        series["end"] = at(first + hour);
+        series["recurrence"] = json!(["RRULE:FREQ=WEEKLY;COUNT=6"]);
+        fake.put(series);
+        for week in 0..6 {
+            let start = first + week * 7 * DAY;
+            let mut one = common.clone();
+            one["id"] = json!(format!("w_{week}"));
+            one["recurringEventId"] = json!("w");
+            one["start"] = at(start);
+            one["end"] = at(start + hour);
+            one["originalStartTime"] = at(start);
+            fake.put(one);
+        }
+        fake
+    }
+
+    fn event_starting(engine: &Engine, utc: &str) -> (i64, Event) {
+        let start = ms(utc);
+        let stored = engine.store().events_between(start, start + 1).unwrap();
+        (stored[0].id, Event::from_json(&stored[0].data))
+    }
+
+    #[tokio::test]
+    async fn all_of_a_google_series_moves_with_one_of_it() {
+        let fake = weekly();
+        let (engine, calendar, _) = fake.engine().await;
+        let (id, event) = event_starting(&engine, "2026-11-17T17:30:00Z");
+        assert!(event.repeats && event.response == Response::Organizer);
+        let repeat = engine.event_repeat(id).await.unwrap().unwrap();
+        assert_eq!(repeat.weekdays, [2]);
+        // Tuesday 09:30 to Wednesday 10:00, every week.
+        let before = EventDraft {
+            repeat: Some(repeat),
+            ..EventDraft::of(&event, calendar)
+        };
+        let mut draft = before.clone();
+        draft.start += DAY + 1_800_000;
+        draft.end += DAY + 1_800_000;
+        engine
+            .update_event(id, &draft, Some(&before), Scope::All, WINTER)
+            .await
+            .unwrap();
+        let series = fake.at("w");
+        assert_eq!(series["start"]["dateTime"], "2026-11-04T10:00:00");
+        assert_eq!(series["start"]["timeZone"], "America/Los_Angeles");
+        assert_eq!(series["end"]["dateTime"], "2026-11-04T11:00:00");
+        assert_eq!(
+            series["recurrence"],
+            serde_json::json!(["RRULE:FREQ=WEEKLY;WKST=TU;BYDAY=WE;COUNT=6"])
+        );
+        assert_eq!(series["description"], "Bring <b>numbers</b>");
+    }
+
+    #[tokio::test]
+    async fn a_google_series_splits_for_all_future() {
+        let fake = weekly();
+        let (engine, calendar, seen) = fake.engine().await;
+        let (id, event) = event_starting(&engine, "2026-11-17T17:30:00Z");
+        let before = EventDraft::of(&event, calendar);
+        let mut draft = before.clone();
+        draft.title = "Planning".into();
+        engine
+            .update_event(id, &draft, Some(&before), Scope::Future, WINTER)
+            .await
+            .unwrap();
+        // The old one ends with November 16, there.
+        assert_eq!(
+            fake.at("w")["recurrence"],
+            serde_json::json!(["RRULE:FREQ=WEEKLY;WKST=MO;BYDAY=TU;UNTIL=20261117T075959Z"])
+        );
+        let asked = seen.take();
+        let made = asked.iter().find(|a| a.method == "POST").unwrap();
+        let made: serde_json::Value = serde_json::from_str(&made.body).unwrap();
+        assert_eq!(made["summary"], "Planning");
+        assert_eq!(made["description"], "Bring <b>numbers</b>");
+        assert_eq!(made["colorId"], "7");
+        assert_eq!(made["reminders"]["useDefault"], true);
+        assert_eq!(made["start"]["dateTime"], "2026-11-17T09:30:00");
+        // It ends where the old one would have: December 8.
+        assert_eq!(
+            made["recurrence"],
+            serde_json::json!(["RRULE:FREQ=WEEKLY;WKST=MO;BYDAY=TU;UNTIL=20261209T075959Z"])
+        );
+        assert_eq!(
+            made["attendees"],
+            serde_json::json!([
+                { "email": "ana@gmail.example", "responseStatus": "accepted" },
+                { "email": "sam@example.com" }
+            ])
+        );
+        let id = made["id"].as_str().unwrap();
+        assert!(id.len() == 32 && id.chars().all(|c| matches!(c, '0'..='9' | 'a'..='v')));
+    }
+
+    #[tokio::test]
+    async fn google_events_are_made_answered_and_deleted() {
+        use serde_json::json;
+        let fake = weekly();
+        fake.put(json!({
+            "id": "in1",
+            "iCalUID": "in1@example.com",
+            "summary": "Lunch",
+            "start": { "dateTime": "2026-11-05T20:00:00Z", "timeZone": "UTC" },
+            "end": { "dateTime": "2026-11-05T21:00:00Z", "timeZone": "UTC" },
+            "organizer": { "email": "bo@example.com" },
+            "attendees": [
+                { "email": "bo@example.com", "organizer": true, "responseStatus": "accepted" },
+                { "email": "ana@gmail.example", "self": true, "responseStatus": "needsAction" }
+            ],
+        }));
+        let (engine, calendar, seen) = fake.engine().await;
+        let (id, event) = event_starting(&engine, "2026-11-05T20:00:00Z");
+        assert_eq!(event.response, Response::None);
+        engine
+            .answer_event(id, crate::invite::Answer::Accepted)
+            .await
+            .unwrap();
+        let people = fake.at("in1")["attendees"].clone();
+        assert_eq!(people[1]["responseStatus"], "accepted");
+        assert_eq!(people.as_array().unwrap().len(), 2);
+        let (_, event) = event_starting(&engine, "2026-11-05T20:00:00Z");
+        assert_eq!(event.response, Response::Accepted);
+
+        let start = ms("2026-11-20T18:00:00Z");
+        let draft = EventDraft {
+            calendar,
+            title: "Call".into(),
+            start,
+            end: start + 1_800_000,
+            teams: true,
+            reminder: Some(10),
+            ..EventDraft::default()
+        };
+        engine.create_event(&draft, WINTER).await.unwrap();
+        let made = fake.at("made");
+        assert_eq!(made["start"]["dateTime"], "2026-11-20T10:00:00");
+        assert_eq!(
+            made["reminders"]["overrides"],
+            json!([{ "method": "popup", "minutes": 10 }])
+        );
+        let asked = seen.take();
+        let post = asked.iter().find(|a| a.method == "POST").unwrap();
+        assert!(
+            post.path.contains("conferenceDataVersion=1"),
+            "{}",
+            post.path
+        );
+
+        // This one and those after it, then all that's left.
+        let (id, _) = event_starting(&engine, "2026-11-24T17:30:00Z");
+        engine
+            .delete_event(id, Scope::Future, WINTER)
+            .await
+            .unwrap();
+        assert_eq!(
+            fake.at("w")["recurrence"],
+            json!(["RRULE:FREQ=WEEKLY;WKST=MO;BYDAY=TU;UNTIL=20261124T075959Z"])
+        );
+        engine.delete_event(id, Scope::All, WINTER).await.unwrap();
+        assert!(fake.at("w").is_null());
+    }
+
+    #[tokio::test]
+    async fn an_invitation_is_answered_in_the_google_calendar() {
+        use serde_json::json;
+        let fake = weekly();
+        let (mut engine, _, _) = fake.engine().await;
+        let google = |uid: &'static str, start: Option<i64>| {
+            let engine = &engine;
+            async move {
+                let account = engine.store().accounts().unwrap()[0].id;
+                let server = engine.calendar_server(account, "primary").await.unwrap();
+                let CalendarServer::Google(google) = server else {
+                    panic!("not Google");
+                };
+                google.invited_event(uid, start).await.unwrap()
+            }
+        };
+        assert_eq!(google("w@google.com", None).await.as_deref(), Some("w"));
+        let third = ms("2026-11-17T17:30:00Z");
+        let one = google("w@google.com", Some(third)).await;
+        assert_eq!(one.as_deref(), Some("w_2"));
+        assert_eq!(google("other", None).await, None);
+        // Not invited: left to an answer by email.
+        fake.put(json!({
+            "id": "mine", "iCalUID": "mine",
+            "start": { "dateTime": "2026-11-05T20:00:00Z" },
+            "end": { "dateTime": "2026-11-05T21:00:00Z" },
+        }));
+        assert_eq!(google("mine", None).await, None);
+
+        // The whole way, from the email that invites.
+        let ics = "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\n\
+            UID:in1@example.com\r\nSUMMARY:Lunch\r\n\
+            DTSTART:20261105T200000Z\r\nDTEND:20261105T210000Z\r\n\
+            ORGANIZER:mailto:bo@example.com\r\n\
+            ATTENDEE:mailto:ana@gmail.example\r\n\
+            END:VEVENT\r\nEND:VCALENDAR\r\n";
+        let account = engine.store().accounts().unwrap()[0].id;
+        let incoming = Incoming {
+            account_id: account,
+            remote_id: Some("m1".into()),
+            from_address: "bo@example.com".into(),
+            subject: "Lunch".into(),
+            date: 1,
+            invite: Some(Invite::parse(ics).unwrap().to_json()),
+            ..Default::default()
+        };
+        let (Added::New(id) | Added::Known(id)) =
+            engine.store().add_incoming(&incoming, false).unwrap();
+        fake.put(json!({
+            "id": "in1", "iCalUID": "in1@example.com",
+            "start": { "dateTime": "2026-11-05T20:00:00Z" },
+            "end": { "dateTime": "2026-11-05T21:00:00Z" },
+            "organizer": { "email": "bo@example.com" },
+            "attendees": [{ "email": "ana@gmail.example", "self": true, "responseStatus": "needsAction" }],
+        }));
+        let rsvp = |engine: &Engine| engine.store().content(id).unwrap().unwrap().rsvp;
+        let answer = crate::invite::Answer::Accepted;
+        engine.answer_invite(id, answer).await.unwrap();
+        assert_eq!(rsvp(&engine).as_deref(), Some("accepted"));
+        let answered = || fake.at("in1")["attendees"][0]["responseStatus"].clone();
+        assert_eq!(answered(), "accepted");
+
+        // With Google's Calendar API off, the answer goes by email.
+        let (base, _) = graph::tests::serve(|_, _| Answer::status(403)).await;
+        engine.google_calendar_base = base;
+        let answer = crate::invite::Answer::Declined;
+        engine.answer_invite(id, answer).await.unwrap();
+        assert_eq!(rsvp(&engine).as_deref(), Some("declined"));
+        assert_eq!(answered(), "accepted");
+    }
+
+    #[tokio::test]
+    async fn a_google_calendar_needs_its_permission() {
+        let google = FakeGoogle::start().await;
+        *google.scope.lock().unwrap() = "openid https://mail.google.com/";
+        let (mut engine, _) = google.engine();
+        let account = google.add(&engine).await.unwrap();
+        assert_eq!(engine.calendar_status(&account), CalendarStatus::SignIn);
+        engine.refresh_calendar(account.id, 0, DAY).await.unwrap();
+
+        // Given on signing in again; a token refused early is replaced.
+        *google.scope.lock().unwrap() = "https://mail.google.com/ \
+            https://www.googleapis.com/auth/calendar.events \
+            https://www.googleapis.com/auth/calendar.calendarlist.readonly";
+        *google.good.lock().unwrap() = "token-2".into();
+        let (base, seen) = graph::tests::serve(|_, attempt| {
+            if attempt == 0 {
+                Answer::status(401)
+            } else {
+                Answer::json(serde_json::json!({ "items": [] }))
+            }
+        })
+        .await;
+        engine.google_calendar_base = base;
+        let account = engine
+            .reconnect_google_account(account.id, None, agrees)
+            .await
+            .unwrap();
+        assert_eq!(engine.calendar_status(&account), CalendarStatus::Ready);
+        engine.refresh_calendar(account.id, 0, DAY).await.unwrap();
+        assert_eq!((seen.take().len(), google.asked()), (2, 3));
     }
 }

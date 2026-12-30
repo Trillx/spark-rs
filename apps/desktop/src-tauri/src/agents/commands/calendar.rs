@@ -1,5 +1,5 @@
 //! The calendar: `events`, `event` and `availability`. Calendars come from
-//! Microsoft 365 accounts; each command reads the range from the server
+//! Microsoft 365 and Google accounts; each command reads the range from the server
 //! first, so what it lists is current. Event IDs are `e` and a number
 //! (`e42`), so `event rsvp` can tell them from an invitation email's ID.
 
@@ -7,7 +7,7 @@ use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, NaiveTime, TimeZone
 use serde_json::{Value, json};
 use spark_mail::calendar::{Event, EventDraft, Scope, ShowAs, Zone};
 use spark_mail::invite::{Answer, Person};
-use spark_store::{Calendar, StoredEvent, now_ms};
+use spark_store::{AccountKind, Calendar, StoredEvent, now_ms};
 
 use super::{
     Args, Done, Env, Fail, Reply, count, db, is_date, iso, message_id, parse_time, refuse, text,
@@ -15,7 +15,7 @@ use super::{
 };
 use crate::agents::Access;
 use crate::agents::tools::Effect;
-use crate::calendar::{local_wall, zone_name};
+use crate::calendar::zone;
 
 const DAY: i64 = 86_400_000;
 /// The working day free slots are looked for in, as Spark does.
@@ -151,9 +151,6 @@ async fn fetch(
     let shared = env.readable()?;
     let mut problems = Vec::new();
     for (account, _) in &shared {
-        if account.kind != spark_store::AccountKind::Microsoft {
-            continue;
-        }
         if let Err(e) = env.engine.refresh_calendar(account.id, start, end).await {
             problems.push(format!(
                 "{}'s calendar couldn't be read just now ({e}); this is what spark-rs had.",
@@ -300,8 +297,13 @@ fn event_id(text: &str) -> Result<i64, Fail> {
     })
 }
 
-fn zone() -> (String, fn(i64) -> String) {
-    (zone_name(), local_wall)
+/// Who keeps the calendar of an account of this kind, and what mails the
+/// people invited.
+fn keeper(kind: AccountKind) -> (&'static str, &'static str) {
+    match kind {
+        AccountKind::Gmail => ("Google", "Google Calendar"),
+        _ => ("Microsoft", "Outlook"),
+    }
 }
 
 pub async fn event(env: &Env<'_>, a: &Args<'_>) -> Done {
@@ -351,15 +353,21 @@ fn target(env: &Env, calendars: &[Calendar], wanted: Option<&str>) -> Result<Cal
             })
             .ok_or_else(|| {
                 Fail::Blocked(
-                    "No calendar lets agents make events: that needs send access to a Microsoft 365 account, in spark-rs > Settings > Agents."
+                    "No calendar lets agents make events: that needs send access to an account with a calendar (Microsoft 365, or Gmail signed in with Google), in spark-rs > Settings > Agents."
                         .into(),
                 )
             }),
     }
 }
 
-/// Fields `create` and `update` share.
-fn apply_fields(a: &Args, draft: &mut EventDraft, creating: bool) -> Result<(), Fail> {
+/// Fields `create` and `update` share, for an event in the calendar of an
+/// account of this `kind`.
+fn apply_fields(
+    a: &Args,
+    draft: &mut EventDraft,
+    kind: AccountKind,
+    creating: bool,
+) -> Result<(), Fail> {
     if let Some(title) = a.str("title") {
         draft.title = title.to_owned();
     }
@@ -444,14 +452,17 @@ fn apply_fields(a: &Args, draft: &mut EventDraft, creating: bool) -> Result<(), 
             }
         };
     }
-    match a.str("video_conference") {
-        None => {}
-        Some("auto" | "teams") => draft.teams = true,
-        Some(other) => {
+    if let Some(call) = a.str("video_conference") {
+        let own = match kind {
+            AccountKind::Gmail => ["auto", "meet", "google meet"],
+            _ => ["auto", "teams", "microsoft teams"],
+        };
+        if !own.contains(&call.to_lowercase().as_str()) {
             return Err(Fail::Error(format!(
-                "spark-rs adds Teams calls to Microsoft 365 events; it can't add a {other} call yet."
+                "spark-rs adds Teams calls to Microsoft 365 events and Meet calls to Google ones; it can't add a {call} call to this one."
             )));
         }
+        draft.teams = true;
     }
     for address in a.addresses("remove") {
         draft
@@ -489,12 +500,13 @@ async fn create(env: &Env<'_>, a: &Args<'_>) -> Done {
         title: "New event".into(),
         ..EventDraft::default()
     };
-    apply_fields(a, &mut draft, true)?;
+    apply_fields(a, &mut draft, account.kind, true)?;
     // As the app's editor makes them: an all-day event doesn't block the day.
     if draft.all_day && a.str("show_as").is_none() {
         draft.show_as = ShowAs::Free;
     }
-    let (name, wall) = zone();
+    let (name, wall) = zone(account.kind);
+    let (server, mailer) = keeper(account.kind);
     let zone = Zone {
         name: &name,
         wall,
@@ -506,7 +518,7 @@ async fn create(env: &Env<'_>, a: &Args<'_>) -> Done {
     env.engine
         .create_event(&draft, zone)
         .await
-        .map_err(|e| Fail::Error(format!("Microsoft didn't take the event: {e}")))?;
+        .map_err(|e| Fail::Error(format!("{server} didn't take the event: {e}")))?;
     let _ = env
         .engine
         .refresh_calendar(account.id, draft.start - DAY, draft.end + DAY)
@@ -533,7 +545,7 @@ async fn create(env: &Env<'_>, a: &Args<'_>) -> Done {
     }
     if invited > 0 {
         out.push_str(&format!(
-            "\nOutlook invited {}.",
+            "\n{mailer} invited {}.",
             count(invited, "person", "people")
         ));
     }
@@ -593,11 +605,12 @@ async fn update(env: &Env<'_>, a: &Args<'_>) -> Done {
     let account = env.account(stored.account_id)?;
     let before = EventDraft::of(&event, calendar.id);
     let mut draft = before.clone();
-    apply_fields(a, &mut draft, false)?;
+    apply_fields(a, &mut draft, account.kind, false)?;
     if draft == before {
         return Err("Nothing to change: pass title, start, end, location, description, alerts, video_conference, add or remove.".into());
     }
-    let (name, wall) = zone();
+    let (name, wall) = zone(account.kind);
+    let (server, mailer) = keeper(account.kind);
     let zone = Zone {
         name: &name,
         wall,
@@ -609,7 +622,7 @@ async fn update(env: &Env<'_>, a: &Args<'_>) -> Done {
     env.engine
         .update_event(stored.id, &draft, Some(&before), Scope::One, zone)
         .await
-        .map_err(|e| Fail::Error(format!("Microsoft didn't take the change: {e}")))?;
+        .map_err(|e| Fail::Error(format!("{server} didn't take the change: {e}")))?;
     let _ = env
         .engine
         .refresh_calendar(
@@ -627,7 +640,7 @@ async fn update(env: &Env<'_>, a: &Args<'_>) -> Done {
     } == before;
     if told > 0 && !only_alert {
         out.push_str(&format!(
-            " Outlook tells the {} invited.",
+            " {mailer} tells the {} invited.",
             count(told, "person", "people")
         ));
     }
@@ -647,7 +660,8 @@ async fn update(env: &Env<'_>, a: &Args<'_>) -> Done {
 async fn delete(env: &Env<'_>, a: &Args<'_>) -> Done {
     let (stored, event, _) = own_event(env, a)?;
     let account = env.account(stored.account_id)?;
-    let (name, wall) = zone();
+    let (name, wall) = zone(account.kind);
+    let (server, mailer) = keeper(account.kind);
     let zone = Zone {
         name: &name,
         wall,
@@ -659,7 +673,7 @@ async fn delete(env: &Env<'_>, a: &Args<'_>) -> Done {
     env.engine
         .delete_event(stored.id, Scope::One, zone)
         .await
-        .map_err(|e| Fail::Error(format!("Microsoft didn't delete it: {e}")))?;
+        .map_err(|e| Fail::Error(format!("{server} didn't delete it: {e}")))?;
     let _ = env
         .engine
         .refresh_calendar(account.id, event.start - DAY, event.end + DAY)
@@ -667,7 +681,7 @@ async fn delete(env: &Env<'_>, a: &Args<'_>) -> Done {
     let mut out = format!("Event e{} \"{}\" deleted.", stored.id, event.title);
     if !event.attendees.is_empty() {
         out.push_str(&format!(
-            " Outlook tells the {} invited it's canceled.",
+            " {mailer} tells the {} invited it's canceled.",
             count(event.attendees.len(), "person", "people")
         ));
     }
@@ -721,7 +735,10 @@ async fn rsvp(env: &Env<'_>, a: &Args<'_>) -> Done {
         env.engine
             .answer_event(stored.id, answer)
             .await
-            .map_err(|e| Fail::Error(format!("Microsoft didn't take the answer: {e}")))?;
+            .map_err(|e| {
+                let (server, _) = keeper(account.kind);
+                Fail::Error(format!("{server} didn't take the answer: {e}"))
+            })?;
         let summary = format!("{word} \"{}\"", event.title);
         return Ok(Reply {
             summary: summary.clone(),
@@ -885,7 +902,7 @@ mod tests {
     fn all_day_dates_are_utc_midnights_and_local_days() {
         let mut draft = EventDraft::default();
         let args = serde_json::json!({ "start": "2026-11-05", "end": "2026-11-06" });
-        apply_fields(&Args(&args), &mut draft, true).unwrap();
+        apply_fields(&Args(&args), &mut draft, AccountKind::Microsoft, true).unwrap();
         let midnight = NaiveDate::from_ymd_opt(2026, 11, 5)
             .unwrap()
             .and_time(NaiveTime::MIN)
@@ -923,11 +940,31 @@ mod tests {
         apply_fields(
             &Args(&serde_json::json!({ "start": "2026-11-05T09:00" })),
             &mut timed,
+            AccountKind::Microsoft,
             true,
         )
         .unwrap();
         assert!(!timed.all_day);
         assert_eq!(timed.end - timed.start, 30 * 60_000);
+    }
+
+    #[test]
+    fn video_calls_are_the_calendars_own() {
+        for (kind, call, taken) in [
+            (AccountKind::Microsoft, "teams", true),
+            (AccountKind::Microsoft, "meet", false),
+            (AccountKind::Gmail, "Meet", true),
+            (AccountKind::Gmail, "auto", true),
+            (AccountKind::Gmail, "teams", false),
+        ] {
+            let mut draft = EventDraft {
+                end: 1,
+                ..EventDraft::default()
+            };
+            let args = serde_json::json!({ "video_conference": call });
+            let made = apply_fields(&Args(&args), &mut draft, kind, true);
+            assert_eq!((made.is_ok(), draft.teams), (taken, taken), "{call}");
+        }
     }
 
     #[test]

@@ -6,7 +6,8 @@
 //!
 //! Times are asked for in UTC. All-day events keep their days as written,
 //! read as UTC midnights, like all-day invites. Events are written in the
-//! user's own time zone (`Zone`), as Outlook writes them.
+//! user's own time zone (`Zone`), as Outlook writes them. Google's calendar
+//! (`google_calendar`) makes the same events, from the same changes.
 
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
@@ -83,7 +84,7 @@ pub struct Event {
     pub repeats: bool,
     pub show_as: ShowAs,
     pub private: bool,
-    /// Outlook reminds the user this many minutes before the start (0: as
+    /// The calendar reminds the user this many minutes before the start (0: as
     /// it starts); `None` for no reminder. For an all-day event it counts
     /// back from the midnight its day starts, on the user's clock.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -92,7 +93,7 @@ pub struct Event {
     /// a change to all of them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub series: Option<String>,
-    /// A Teams meeting Outlook made for it (`call_link` is its link).
+    /// A Teams or Meet call the calendar made for it (`call_link` is its link).
     pub online_meeting: bool,
 }
 
@@ -203,8 +204,9 @@ pub enum Scope {
     Future,
 }
 
-/// The user's time zone, as an event is written in it: its Windows name,
-/// which Graph takes, and the wall-clock time there of a Unix ms time.
+/// The user's time zone, as an event is written in it: its name as the
+/// calendar's server takes it (Windows' for Microsoft, the tz database's for
+/// Google), and the wall-clock time there of a Unix ms time.
 #[derive(Clone, Copy, Debug)]
 pub struct Zone<'a> {
     pub name: &'a str,
@@ -267,9 +269,10 @@ pub struct EventDraft {
     /// As `Event::reminder`.
     pub reminder: Option<i64>,
     pub show_as: ShowAs,
-    /// With a Teams meeting.
+    /// With the calendar's own video call: Teams in Microsoft 365, Meet in
+    /// Google.
     pub teams: bool,
-    /// Private in Outlook: people who share the calendar see only "Busy".
+    /// Private: people who share the calendar see only "Busy".
     pub private: bool,
     /// How it repeats; `None` if it doesn't (or, for an event the editor
     /// didn't read the rule of, isn't changed).
@@ -577,6 +580,8 @@ pub fn series_from(
         "importance",
         "responseRequested",
         "allowNewTimeProposals",
+        // What Graph has no word for (`google_calendar`).
+        "google",
     ] {
         if let Some(value) = master.get(key).filter(|v| !v.is_null()) {
             body.insert(key.into(), value.clone());

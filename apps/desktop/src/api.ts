@@ -184,8 +184,8 @@ export function addMicrosoftAccount(
 
 /**
  * Signs in again for an existing account, in the system browser: to
- * Microsoft, which also grants the calendar permission, or to Google, instead
- * of the app password a Gmail account may have. Resolves once it's done,
+ * Microsoft, or to Google (instead of the app password a Gmail account may
+ * have). Either also grants the calendar permission. Resolves once it's done,
  * which can take minutes; `cancelSignIn` abandons it.
  */
 export function reconnectAccount(id: AccountId): Promise<AccountView> {
@@ -337,7 +337,7 @@ export function answerEvent(id: number, answer: InviteAnswer): Promise<void> {
 /**
  * Makes an event (`id` null) or changes the user's event `id` (`scope`: that occurrence or the whole
  * series; `before`: as the editor opened it, so only what the user changed is sent), then reads its
- * calendar for [start, end) again. Resolves once the server has it; Outlook mails the people invited.
+ * calendar for [start, end) again. Resolves once the server has it, which mails the people invited.
  */
 export function saveEvent(
   id: number | null,

@@ -59,8 +59,8 @@ function zoneName(t: number) {
 
 /**
  * Spark's event editor, beside the event (or centred, in Day view or for New Event): the
- * calendar, title, all day and the times, the alert, how it shows (free or busy), a Teams
- * call, who's invited, the place and a note. Its one button creates, updates, or sends the
+ * calendar, title, all day and the times, the alert, how it shows (free or busy), a Teams or
+ * Meet call, who's invited, the place and a note. Its one button creates, updates, or sends the
  * invitations when there are people to tell. Closing it with changes asks whether to save them.
  */
 export default function EventEditor({
@@ -111,6 +111,7 @@ export default function EventEditor({
   latest.current = { changed: changed || unsaved, busy };
   const own = calendars.filter((c) => c.own);
   const calendar = calendars.find((c) => c.id === draft.calendar);
+  const google = accounts.find((a) => a.id === calendar?.account)?.kind === "gmail";
 
   useLayoutEffect(() => {
     const box = title.current;
@@ -363,7 +364,7 @@ export default function EventEditor({
                   else set({ repeat: presetRule(chosen, draft) });
                 }}
               >
-                {unknownRule && <option value="unknown">Repeats (change it in Outlook)</option>}
+                {unknownRule && <option value="unknown">Repeats (change it in {google ? "Google Calendar" : "Outlook"})</option>}
                 <option value="none">None</option>
                 <option value="day">Every day</option>
                 <option value="week">Every week</option>
@@ -429,12 +430,12 @@ export default function EventEditor({
                   aria-label="Video conference"
                   className="select select-sm h-8 min-h-8 w-full rounded-lg border-hairline text-[13px]"
                   value={draft.teams ? "teams" : "none"}
-                  // Outlook keeps a Teams meeting once it's made.
+                  // The calendar keeps its call once it's made.
                   disabled={initial.teams}
                   onChange={(e) => set({ teams: e.target.value === "teams" })}
                 >
                   <option value="none">No conference call</option>
-                  <option value="teams">Microsoft Teams</option>
+                  <option value="teams">{google ? "Google Meet" : "Microsoft Teams"}</option>
                 </select>
               )}
             </IconRow>
@@ -553,7 +554,7 @@ const monthLong = (month: number) => new Intl.DateTimeFormat(undefined, { month:
 /**
  * Spark's Custom repeat: how often (daily, weekly, monthly, yearly) and every how many; weekly, its
  * days; monthly or yearly, on a day of the month or "on the second Tuesday"; yearly, its month.
- * A day of the month and a month each, as Microsoft 365 keeps them.
+ * A day of the month and a month each, as Microsoft 365 keeps them; Google can too.
  */
 function RepeatDialog({
   rule,

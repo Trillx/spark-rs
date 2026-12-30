@@ -1,6 +1,6 @@
 //! Calendar alerts, Spark's event notifications: at the alert time Outlook
-//! keeps for an event in one of the user's own calendars, a notification
-//! says what starts and when ("Starts in 15 minutes at 10:00 AM"), worded as
+//! or Google keeps for an event in one of the user's own calendars, a
+//! notification says what starts and when ("Starts in 15 minutes at 10:00 AM"), worded as
 //! Spark words it. Clicking it opens the event in the calendar.
 //!
 //! Spark's core snoozes an alert for 5, 10 or 30 minutes, but its Windows

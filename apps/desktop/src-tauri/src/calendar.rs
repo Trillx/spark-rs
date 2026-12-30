@@ -1,5 +1,5 @@
-//! What the calendar screen talks to: the Microsoft 365 calendars and events
-//! in the store, refreshed from the servers when the screen asks, answering
+//! What the calendar screen talks to: the Microsoft 365 and Google calendars
+//! and events in the store, refreshed from the servers when the screen asks, answering
 //! events, making, changing and deleting the user's own, and signing in
 //! again to grant the calendar permission. Types here are the UI's shapes
 //! (`src/types.ts` mirrors them). The demo calendar lives in the UI, which
@@ -162,7 +162,7 @@ pub async fn answer_event(
 /// (`scope`: that occurrence or the whole series; `before`: as the editor
 /// opened it, so only what the user changed is sent), then reads its
 /// account's calendar for [start, end) (what the screen shows) again.
-/// Resolves once the server has it; Outlook mails the people invited.
+/// Resolves once the server has it, which mails the people invited.
 #[tauri::command]
 pub async fn save_event(
     mailbox: State<'_, Mailbox>,
@@ -188,10 +188,10 @@ pub async fn save_event(
             .map(|c| c.account_id)
             .ok_or("That calendar is no longer here.")?,
     };
-    let name = zone_name();
+    let (name, wall) = zone(account_kind(&mailbox, account)?);
     let zone = Zone {
         name: &name,
-        wall: local_wall,
+        wall,
         shift: 0,
     };
     match id {
@@ -221,10 +221,10 @@ pub async fn delete_event(
     }
     let account = event_account(&mailbox, id)?;
     let engine = &mailbox.live.engine;
-    let name = zone_name();
+    let (name, wall) = zone(account_kind(&mailbox, account)?);
     let zone = Zone {
         name: &name,
-        wall: local_wall,
+        wall,
         shift: 0,
     };
     engine
@@ -256,9 +256,29 @@ fn event_account(mailbox: &Mailbox, id: i64) -> Result<i64, String> {
         .account_id)
 }
 
-/// The user's time zone by Windows' name for it, which Graph takes; UTC
-/// where that isn't known.
-pub(crate) fn zone_name() -> String {
+fn account_kind(mailbox: &Mailbox, id: i64) -> Result<AccountKind, String> {
+    let account = mailbox.live.engine.store().account(id).map_err(text)?;
+    Ok(account.ok_or("That account is no longer here.")?.kind)
+}
+
+/// The user's time zone and a time on its clock, for a `Zone` in the
+/// calendar of an account of this kind: Microsoft takes Windows' name for
+/// it, Google the tz database's ("America/Chicago"). UTC where the name
+/// isn't known.
+pub(crate) fn zone(kind: AccountKind) -> (String, fn(i64) -> String) {
+    let name = if kind == AccountKind::Gmail {
+        iana_time_zone::get_timezone().ok()
+    } else {
+        windows_zone()
+    };
+    match name {
+        Some(name) => (name, local_wall),
+        None => ("UTC".into(), spark_mail::calendar::utc_wall),
+    }
+}
+
+/// Windows' name for the time zone; none on other systems.
+fn windows_zone() -> Option<String> {
     #[cfg(windows)]
     {
         let key = windows_registry::LOCAL_MACHINE
@@ -267,28 +287,25 @@ pub(crate) fn zone_name() -> String {
         if let Ok(name) = key {
             let name = name.trim_end_matches('\0').trim();
             if !name.is_empty() {
-                return name.to_owned();
+                return Some(name.to_owned());
             }
         }
     }
-    "UTC".to_owned()
+    None
 }
 
 /// `ms` on the user's clock, without the zone: "2026-10-27T09:30:00".
-pub(crate) fn local_wall(ms: i64) -> String {
-    #[cfg(windows)]
-    {
-        use chrono::TimeZone;
-        if let Some(t) = chrono::Local.timestamp_millis_opt(ms).single() {
-            return t.format("%Y-%m-%dT%H:%M:%S").to_string();
-        }
+fn local_wall(ms: i64) -> String {
+    use chrono::TimeZone;
+    match chrono::Local.timestamp_millis_opt(ms).single() {
+        Some(t) => t.format("%Y-%m-%dT%H:%M:%S").to_string(),
+        None => spark_mail::calendar::utc_wall(ms),
     }
-    spark_mail::calendar::utc_wall(ms)
 }
 
-/// Signs in again for an existing account, in the system browser: to
-/// Microsoft, granting the calendar permission, or to Google, which may be
-/// instead of the app password it had. `cancel_sign_in` stops it.
+/// Signs in again for an existing account, in the system browser, to
+/// Microsoft or Google, granting the calendar permission; at Google it may be
+/// instead of the app password the account had. `cancel_sign_in` stops it.
 #[tauri::command]
 pub async fn reconnect_account(
     app: AppHandle,
@@ -401,5 +418,15 @@ mod tests {
         assert!(draft.teams);
         let scope: Scope = serde_json::from_value(serde_json::json!("all")).unwrap();
         assert_eq!(scope, Scope::All);
+    }
+
+    #[test]
+    fn each_calendar_gets_the_time_zone_name_it_takes() {
+        let (google, wall) = zone(AccountKind::Gmail);
+        assert!(google == "UTC" || google.contains('/'), "{google}");
+        assert!(wall(0).starts_with("19"), "{}", wall(0));
+        if cfg!(not(windows)) {
+            assert_eq!(zone(AccountKind::Microsoft).0, "UTC");
+        }
     }
 }

@@ -396,7 +396,7 @@ pub fn catalog() -> Vec<Tool> {
         ),
         tool(
             "create_event",
-            "Adds an event to one of the user's calendars, such as a meeting, webinar or appointment from an email. The user sees a card with the event and approves or skips it, so call it as soon as they ask, without asking first in words. It invites no one. Only Microsoft 365 calendars can take events: list_accounts shows which accounts have one.",
+            "Adds an event to one of the user's calendars, such as a meeting, webinar or appointment from an email. The user sees a card with the event and approves or skips it, so call it as soon as they ask, without asking first in words. It invites no one. Only the calendars of Microsoft 365 accounts and of Gmail accounts signed in with Google can take events: list_accounts shows which accounts have one.",
             json!({ "type": "object", "properties": {
                 "title": { "type": "string", "description": "What the event is, short: \"Fulcrum livestream\"." },
                 "start": { "type": "string", "description": "An RFC 3339 time with the offset of the time zone it was given in, e.g. 2026-10-29T14:00:00-04:00 for 2pm Eastern Daylight Time; or a date such as 2026-10-29 for an all-day event." },
@@ -484,7 +484,7 @@ pub fn event_made(made: &str, result: Result<(), String>) -> Outcome {
             text: made.to_owned(),
             ..Outcome::default()
         },
-        Err(e) => Outcome::error(format!("Microsoft didn't take the event: {e}")),
+        Err(e) => Outcome::error(format!("The calendar didn't take the event: {e}")),
     }
 }
 
@@ -670,7 +670,7 @@ fn confirm_senders(id: &str, input: &Value) -> Prepared {
     }
 }
 
-const NO_CALENDAR: &str = "None of the user's accounts has a calendar spark-rs can add events to. It adds them to Microsoft 365 calendars only, once the calendar screen has them (it may ask to sign in again first); Gmail and other calendars aren't supported yet.";
+const NO_CALENDAR: &str = "None of the user's accounts has a calendar spark-rs can add events to. It adds them to the calendars of Microsoft 365 accounts and of Gmail accounts signed in with Google (not with an app password), once the calendar screen has them; it may ask to sign in again first. Other calendars aren't supported yet.";
 
 /// The user's own calendars, where events can be made: each account's
 /// default first.
@@ -827,7 +827,7 @@ fn event_calendar(store: &Store, input: &Value) -> Result<(Calendar, String), St
             .find_map(|a| fits.clone().find(|c| c.account_id == a.id))
             .ok_or_else(|| match account {
                 Some(a) => format!(
-                    "{}'s calendar can't take events from spark-rs: only Microsoft 365 calendars can so far.",
+                    "{}'s calendar can't take events from spark-rs: only those of Microsoft 365 accounts and of Gmail accounts signed in with Google can, once the calendar screen has them.",
                     a.email
                 ),
                 None => NO_CALENDAR.into(),

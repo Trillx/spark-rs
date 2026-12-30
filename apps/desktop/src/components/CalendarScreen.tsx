@@ -81,7 +81,7 @@ const SIDE_DOCK_MIN = 925;
 const HEADER_FULL_MIN = 870;
 /** Narrower than this (a small window with the sidebar locked open), the header takes two lines. */
 const HEADER_LINE_MIN = 480;
-const DISMISSED_KEY = "spark.calendarUnsupportedSeen";
+const DISMISSED_KEY = "spark.calendarUnsupportedSeen.2";
 const MINUTE = 60_000;
 
 const KINDS: { kind: CalendarKind; label: string; key: string }[] = [
@@ -422,7 +422,7 @@ export default function CalendarScreen({
     if (!target) {
       await ask({
         title: "Turn on calendars",
-        message: "To create events, add a Microsoft 365 account with its calendar in Settings → Accounts.",
+        message: "To create events, add a Microsoft 365 account, or a Gmail account by signing in with Google, in Settings → Accounts.",
         choices: [{ label: "Got it", value: "ok", primary: true }],
       });
     }
@@ -1175,6 +1175,7 @@ function Notices({
   const [waiting, setWaiting] = useState<AccountId | null>(null);
   const [failed, setFailed] = useState<{ account: AccountId; message: string } | null>(null);
   const label = (id: AccountId) => accounts.find((a) => a.id === id)?.label ?? "this account";
+  const isGmail = (id: AccountId) => accounts.find((a) => a.id === id)?.kind === "gmail";
 
   const reconnect = (id: AccountId) => {
     setWaiting(id);
@@ -1200,6 +1201,10 @@ function Notices({
   const errors = list.accounts.filter((a) => a.status === "error");
   const unsupported = list.accounts.filter((a) => a.status === "unsupported" && !seen.includes(a.account));
   if (!signIn.length && !errors.length && !unsupported.length) return null;
+  const names = (which: typeof unsupported) => which.map((a) => label(a.account)).join(", ");
+  // Gmail accounts here have an app password, which opens mail only.
+  const gmail = unsupported.filter((a) => isGmail(a.account));
+  const others = unsupported.filter((a) => !isGmail(a.account));
 
   return (
     <div className="shrink-0 space-y-1.5 px-4 pb-2">
@@ -1207,8 +1212,10 @@ function Notices({
         <div key={account} className="flex items-center gap-3 rounded-lg bg-primary/10 px-3 py-2 text-[13px]">
           <span className="min-w-0 flex-1">
             {waiting === account
-              ? "Waiting for the browser… Finish signing in to Microsoft there."
-              : `Sign in to Microsoft again to show ${label(account)}'s calendar.`}
+              ? `Waiting for the browser… Finish signing in to ${isGmail(account) ? "Google" : "Microsoft"} there.`
+              : isGmail(account)
+                ? `Sign in to Google again and tick the calendar boxes to show ${label(account)}'s calendar.`
+                : `Sign in to Microsoft again to show ${label(account)}'s calendar.`}
             {failed?.account === account && <span className="text-error"> {failed.message}</span>}
           </span>
           {waiting === account ? (
@@ -1229,9 +1236,10 @@ function Notices({
       ))}
       {unsupported.length > 0 && (
         <div className="flex items-center gap-2 text-xs text-text-2">
-          <span className="min-w-0 flex-1 truncate">
-            Calendars from {unsupported.map((a) => label(a.account)).join(", ")} aren't supported yet; Microsoft 365
-            calendars are.
+          <span className="min-w-0 flex-1">
+            {gmail.length > 0 && `To show the calendar of ${names(gmail)}, sign in with Google in Settings → Accounts. `}
+            {others.length > 0 &&
+              `Calendars from ${names(others)} aren't supported yet; Microsoft 365 and Google calendars are.`}
           </span>
           <button
             className="grid size-5 place-items-center rounded hover:bg-base-content/10"

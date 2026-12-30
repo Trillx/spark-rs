@@ -34,7 +34,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::oneshot;
 
 use super::{AiState, Unready, describe, redact};
-use crate::calendar::{local_wall, zone_name};
+use crate::calendar::zone;
 use crate::mailbox::{Mailbox, text};
 use crate::prefs::PrefsState;
 use attached::{Attach, ChatFile};
@@ -75,7 +75,7 @@ struct Live {
     /// Held while an approved change is made and its result goes in the
     /// chat. A Stop takes it before ending the task, so it lands either
     /// before the change, and nothing changes, or after it, with its
-    /// result in the chat: an event on its way to Microsoft isn't cut off.
+    /// result in the chat: an event on its way to the server isn't cut off.
     changing: tokio::sync::Mutex<()>,
     /// Set (under the session's lock) when the user stops the answer. The
     /// task ends at its next wait, but in the meantime it must not touch
@@ -625,25 +625,24 @@ impl Host for AppHost<'_> {
         const DAY: i64 = 86_400_000;
         let mailbox = self.0.state::<Mailbox>();
         let engine = &mailbox.live.engine;
-        let name = zone_name();
+        let account = {
+            let store = engine.store();
+            let calendars = store.calendars().map_err(text)?;
+            let calendar = calendars.iter().find(|c| c.id == draft.calendar);
+            let id = calendar.ok_or("That calendar is no longer here.")?.account_id;
+            let account = store.account(id).map_err(text)?;
+            account.ok_or("That account is no longer here.")?
+        };
+        let (name, wall) = zone(account.kind);
         let zone = Zone {
             name: &name,
-            wall: local_wall,
+            wall,
             shift: 0,
         };
         engine.create_event(draft, zone).await.map_err(text)?;
-        let account = engine
-            .store()
-            .calendars()
-            .map_err(text)?
-            .into_iter()
-            .find(|c| c.id == draft.calendar)
-            .map(|c| c.account_id);
-        if let Some(account) = account {
-            let _ = engine
-                .refresh_calendar(account, draft.start - DAY, draft.end + DAY)
-                .await;
-        }
+        let _ = engine
+            .refresh_calendar(account.id, draft.start - DAY, draft.end + DAY)
+            .await;
         let _ = self.0.emit("calendar-changed", ());
         Ok(())
     }
@@ -1377,7 +1376,7 @@ mod tests {
         /// The calendar ranges fetched, and the accounts that "fail".
         refreshed: Mutex<Vec<(i64, i64)>>,
         stale: Vec<String>,
-        /// The events made, and why Microsoft "refuses" them.
+        /// The events made, and why the server "refuses" them.
         made: Mutex<Vec<EventDraft>>,
         refuse: Option<String>,
         /// Set once an event is being made; with a gate, it's held there
@@ -1609,7 +1608,7 @@ mod tests {
                 Some(why) => {
                     assert!(made.is_empty());
                     assert!(is_error);
-                    assert_eq!(content, &format!("Microsoft didn't take the event: {why}"));
+                    assert_eq!(content, &format!("The calendar didn't take the event: {why}"));
                     assert_eq!(
                         card_state(said),
                         Some((CardState::Failed, Some(content.clone())))
@@ -1636,7 +1635,7 @@ mod tests {
                 }
                 tokio::task::yield_now().await;
             }
-            // Microsoft has the event but hasn't answered yet.
+            // The server has the event but hasn't answered yet.
             while !host.making.load(Ordering::Relaxed) {
                 tokio::task::yield_now().await;
             }

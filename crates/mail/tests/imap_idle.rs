@@ -96,6 +96,7 @@ async fn a_restart_ends_a_watch_on_a_server_that_stopped_answering() {
         imap: server.clone(),
         smtp: server,
         google: None,
+        google_calendar: false,
     })
     .unwrap();
     let account = store

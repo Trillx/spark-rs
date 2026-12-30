@@ -17,8 +17,11 @@ use crate::{Error, Result};
 
 /// The scope Gmail's IMAP and SMTP need.
 const MAIL_SCOPE: &str = "https://mail.google.com/";
-/// The mail, and whose it is.
-const SCOPES: &str = "openid email profile https://mail.google.com/";
+/// The user's calendars, and reading and changing their events.
+const CALENDAR_SCOPES: [&str; 2] = [
+    "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+    "https://www.googleapis.com/auth/calendar.events",
+];
 
 const SIGN_IN_AGAIN: &str =
     "Google needs you to sign in again. Open Settings → Accounts, and choose Sign in again.";
@@ -87,6 +90,14 @@ pub struct Person {
     pub name: String,
 }
 
+/// A finished sign-in.
+pub struct SignedIn {
+    pub tokens: Tokens,
+    pub person: Person,
+    /// With the calendar, which people can leave out on Google's page.
+    pub calendar: bool,
+}
+
 /// Opens Google's sign-in page and waits for the browser to come back.
 /// `login_hint` suggests the account. Dropping the future cancels it.
 pub async fn sign_in(
@@ -94,10 +105,14 @@ pub async fn sign_in(
     client: &Client,
     login_hint: Option<&str>,
     open_browser: impl FnOnce(&str) -> Result<(), String>,
-) -> Result<(Tokens, Person)> {
+) -> Result<SignedIn> {
+    let scopes = format!(
+        "openid email profile {MAIL_SCOPE} {}",
+        CALENDAR_SCOPES.join(" ")
+    );
     let mut params = vec![
         ("client_id", client.id.as_str()),
-        ("scope", SCOPES),
+        ("scope", scopes.as_str()),
         ("access_type", "offline"),
         // `consent`, as Google only gives a refresh token with it to someone
         // who has signed in with this client before.
@@ -119,11 +134,8 @@ pub async fn sign_in(
     )
     .await?;
     // Google lets people leave out a permission on its page.
-    if !answer
-        .scope
-        .split_whitespace()
-        .any(|scope| scope == MAIL_SCOPE)
-    {
+    let granted = |scope: &str| answer.scope.split_whitespace().any(|s| s == scope);
+    if !granted(MAIL_SCOPE) {
         return Err(Error::Auth(
             "Google signed you in without access to your mail. Try again, and tick the box for Gmail."
                 .into(),
@@ -134,7 +146,11 @@ pub async fn sign_in(
         .as_deref()
         .and_then(person)
         .ok_or_else(|| Error::Server("Google didn't say whose account this is.".into()))?;
-    Ok((answer.tokens, person))
+    Ok(SignedIn {
+        calendar: CALENDAR_SCOPES.into_iter().all(granted),
+        tokens: answer.tokens,
+        person,
+    })
 }
 
 /// Trades a refresh token for a new access token.
