@@ -9,6 +9,8 @@
   --primary: light-dark(#0062cc, #62aeff);
   --on-primary: light-dark(#ffffff, #0d1420);
   --error: light-dark(#c42525, #ff8080);
+  /* What's late, or waits for an answer. */
+  --late: light-dark(#a35200, #ffb257);
   --left: max(12px, env(safe-area-inset-left));
   --right: max(12px, env(safe-area-inset-right));
   --bottom: env(safe-area-inset-bottom);
@@ -437,6 +439,10 @@ time {
   color: #ffffff;
 }
 
+#cards .reminders .fold > .icon:first-child {
+  background: #e07000;
+}
+
 #cards :is(.priority, .pinned) .fold > .icon:first-child {
   background: #ffaa3b;
 }
@@ -845,7 +851,7 @@ button.mail {
   background: #dc3a3f;
 }
 
-.under.ready.snooze {
+.under.ready:is(.snooze, .remind) {
   background: #c96a00;
 }
 
@@ -993,6 +999,36 @@ button.mail {
 .choice .name ~ .icon {
   width: 16px;
   color: var(--quiet);
+}
+
+/* On or off, by its button's state. */
+.switch {
+  flex: none;
+  width: 46px;
+  height: 28px;
+  padding: 3px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--quiet) 45%, var(--card));
+  transition: background 0.18s;
+}
+
+.switch::before {
+  display: block;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 30%);
+  transition: translate 0.18s;
+  content: "";
+}
+
+[aria-checked="true"] > .switch {
+  background: var(--primary);
+}
+
+[aria-checked="true"] > .switch::before {
+  translate: 18px;
 }
 
 .choice:focus-visible {
@@ -1341,6 +1377,43 @@ button.mail {
   border-top: 1px solid var(--line);
 }
 
+/* Under the message, like the fields over it. */
+#remind {
+  display: flex;
+  border-top: 1px solid var(--line);
+}
+
+#remind button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--quiet);
+  font-size: 15px;
+  text-align: left;
+}
+
+#remind button:first-child {
+  flex: 1;
+}
+
+#remind .icon {
+  width: 19px;
+  height: 19px;
+}
+
+#remind.on button:first-child {
+  color: var(--primary);
+}
+
+#no-remind {
+  justify-content: center;
+  width: 44px;
+}
+
 #quoted summary {
   align-items: center;
   min-height: 48px;
@@ -1490,6 +1563,30 @@ body:has(#toast:not([hidden])) #new {
   font-size: 21px;
   line-height: 1.25;
   overflow-wrap: anywhere;
+}
+
+/* When it comes back, or why it did. */
+.reminder {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  margin: 0 0 12px;
+  padding: 0 14px;
+  border-radius: 999px;
+  color: var(--primary);
+  font-size: 15px;
+}
+
+.reminder .icon {
+  width: 17px;
+  height: 17px;
+}
+
+.reminder.due,
+.reminded,
+.reminded .icon {
+  color: var(--late);
 }
 
 #emails .more {
@@ -1859,6 +1956,7 @@ body:not(.picking):is(
     [data-view="inbox"],
     [data-view="list"],
     [data-view="scheduled"],
+    [data-view="reminders"],
     [data-view="folders"],
     [data-view="search"],
     [data-view="assistant"]:not(.within)
@@ -1869,7 +1967,14 @@ body:not(.picking):is(
   display: flex;
 }
 
-body:not(.picking):is([data-view="inbox"], [data-view="list"], [data-view="scheduled"], [data-view="folders"]) #new {
+body:not(.picking):is(
+    [data-view="inbox"],
+    [data-view="list"],
+    [data-view="scheduled"],
+    [data-view="reminders"],
+    [data-view="folders"]
+  )
+  #new {
   display: grid;
 }
 

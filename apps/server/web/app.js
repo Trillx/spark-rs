@@ -18,6 +18,7 @@ import {
 } from "./list.js";
 import { WRITES, leaveComposer, onClose, openComposer, unfinished } from "./compose.js";
 import { showOutbox } from "./outbox.js";
+import { showReminders } from "./reminders.js";
 import { showProvider } from "./provider.js";
 import { closeMail, onLeave, openMail } from "./reader.js";
 import { closeSheet } from "./sheet.js";
@@ -128,10 +129,11 @@ function showSettings() {
 
 // ---- getting around ----
 
-const VIEWS = ["inbox", "list", "scheduled", "folders", "search", "reader", "compose", "assistant", "chats", "settings"];
+const VIEWS = ["inbox", "list", "scheduled", "reminders", "folders", "search", "reader", "compose", "assistant", "chats", "settings"];
 const TITLES = {
   inbox: "Inbox",
   scheduled: "Scheduled",
+  reminders: "Reminders",
   folders: "Folders",
   assistant: "Assistant",
   chats: "Past chats",
@@ -145,6 +147,7 @@ const TABS = {
   folders: "folders",
   list: "folders",
   scheduled: "folders",
+  reminders: "folders",
   search: "search",
   assistant: "assistant",
 };
@@ -250,7 +253,8 @@ function showView(address, way) {
 
 function showTitle() {
   const address = location.hash.slice(1);
-  const root = view in TABS && view !== "list" && view !== "scheduled" && !document.body.classList.contains("within");
+  // Under Folders are lists of their own.
+  const root = view in TABS && (view === "folders" || TABS[view] !== "folders") && !document.body.classList.contains("within");
   $("title").textContent = view === "reader" ? "" : titleOf(address);
   $("back").hidden = root;
   $("back").lastChild.textContent = titleOf(trail.at(-2) ?? "");
@@ -310,6 +314,7 @@ async function load({ sync = false } = {}) {
   }
   if (view === "folders") await showFolders();
   if (view === "scheduled") await showOutbox();
+  if (view === "reminders") await showReminders();
   if (view === "list") showTitle();
   showAccounts();
   if (typeof badge() === "number") navigator.setAppBadge?.(badge()).catch(() => {});
@@ -404,7 +409,7 @@ onClose(() => {
 onChange(() => refresh(), redraw);
 pullToRefresh(
   $("pull"),
-  () => ["inbox", "list", "scheduled", "folders"].includes(view) && !picking() && !document.querySelector("dialog"),
+  () => ["inbox", "list", "scheduled", "reminders", "folders"].includes(view) && !picking() && !document.querySelector("dialog"),
   () => refresh({ sync: true }),
 );
 

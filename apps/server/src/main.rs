@@ -18,6 +18,8 @@ mod mail;
 #[cfg(unix)]
 mod push;
 #[cfg(unix)]
+mod reminders;
+#[cfg(unix)]
 mod senders;
 #[cfg(unix)]
 mod setup;

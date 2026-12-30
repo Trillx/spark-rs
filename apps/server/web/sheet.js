@@ -10,9 +10,10 @@ export const closeSheet = () => open?.close();
  * Asks to choose one of `items` ({ label, value, icon, detail, danger, on, types };
  * with an `href`, one is a link to another site),
  * or, with `field`, to fill in an input, which `done` confirms. Resolves to
- * the value, or to `undefined` if it's closed.
+ * the value, or to `undefined` if it's closed. Over the items, the user can
+ * turn `check` ({ label, on }) on or off, which says so in it.
  */
-export function sheet(title, items, { note, field, done } = {}) {
+export function sheet(title, items, { note, field, done, check } = {}) {
   closeSheet();
   const dialog = el("dialog", "asks");
   const heading = el("h2", "", title);
@@ -25,6 +26,13 @@ export function sheet(title, items, { note, field, done } = {}) {
     chosen = value;
     dialog.close();
   };
+  if (check) {
+    const button = el("button", "choice", el("span", "name", check.label), el("span", "switch"));
+    button.role = "switch";
+    button.ariaChecked = String(check.on);
+    button.addEventListener("click", () => (button.ariaChecked = String((check.on = !check.on))));
+    list.append(button);
+  }
   for (const item of items.filter(Boolean)) {
     const button = el(
       item.href ? "a" : "button",

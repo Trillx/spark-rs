@@ -1,13 +1,15 @@
 // The lists: the Inbox's cards, the other lists, and searches. What they show
 // comes from src/mail.rs.
 import { $, acts, ask, avatar, daysTo, el, holdKeys, icon, problem, setPref, still, when, whenDue } from "./common.js";
-import { ACTIONS, asTree, decide, leaving, perform, say, swipeAction } from "./actions.js";
+import { ACTIONS, asTree, decide, leaving, perform, remind, say, swipeAction } from "./actions.js";
 import { during, leave, rowGestures, touching } from "./gestures.js";
+import { remindText } from "./later.js";
 import { sheet } from "./sheet.js";
 import { prefetch } from "./reader.js";
 import { judge, judgeAway } from "./senders.js";
 
 const CARDS = {
+  reminders: "Reminders",
   priority: "Priority",
   newSenders: "New senders",
   pinned: "Pinned",
@@ -188,6 +190,10 @@ export class List {
       return true;
     }
     try {
+      if (action === "remind") {
+        await remind([row.id], row.reminder);
+        return false;
+      }
       const change = await decide(action, [row.account]);
       if (change === undefined) return false;
       const leaves = this.leaves(action);
@@ -253,6 +259,7 @@ function mailRow(row, accounts, draft, act) {
         row.count > 1 && el("span", "count", row.count),
         row.pinned && icon("pin", "Pinned"),
         row.muted && icon("mute", "Muted"),
+        row.reminder && !row.reminder.due && icon("remind", "Has a reminder"),
         row.files && icon("clip", "Has attachments"),
         accountMark(row, accounts),
         el("time", "", when(row.at)),
@@ -260,9 +267,11 @@ function mailRow(row, accounts, draft, act) {
       // Names are easily made up.
       row.waiting && el("span", "snippet", row.address),
       el("span", "subject", row.subject || "No subject"),
-      row.until === undefined
-        ? !row.waiting && el("span", "snippet", row.snippet)
-        : el("span", "snippet due", icon("snooze"), row.until ? whenDue(row.until) : "Someday"),
+      row.until !== undefined
+        ? el("span", "snippet due", icon("snooze"), row.until ? whenDue(row.until) : "Someday")
+        : row.reminder?.due
+          ? el("span", "snippet due reminded", icon("remind"), remindText(row.reminder))
+          : !row.waiting && el("span", "snippet", row.snippet),
       code,
       row.waiting && el("span", "screens", ...screens),
     ),
@@ -315,7 +324,7 @@ function inboxCard({ card, total, rows }, slot) {
   const fold = el(
     "button",
     "fold",
-    icon(card === "pinned" ? "pin" : card),
+    icon({ pinned: "pin", reminders: "remind" }[card] ?? card),
     CARDS[card],
     el("span", "total", left),
     shut && el("span", "whose", names.join(", ")),
@@ -585,6 +594,7 @@ export async function showFolders() {
   };
   const shared = Object.entries(LISTS).map(([name, { label, icon: mark }]) => row(`list-${name}`, label, mark));
   shared.splice(Object.keys(LISTS).indexOf("drafts") + 1, 0, row("scheduled", "Scheduled", "later"));
+  shared.splice(Object.keys(LISTS).indexOf("aside"), 0, row("reminders", "Reminders", "remind"));
   const tree = asTree(folders);
   const own = accounts.flatMap(({ id, label }) => {
     const rows = tree(id).map((f) =>
@@ -703,6 +713,7 @@ function showPicked() {
     ...Object.keys(buttons).map((action) => toolButton(action, () => actOnPicked(action))),
     toolButton("more", async () => {
       const action = await sheet(`${picked.size} selected`, [
+        name !== "drafts" && { label: "Remind me…", value: "remind", icon: "remind" },
         name !== "aside" && { label: "Set Aside", value: "aside", icon: "aside" },
         { label: "Move to a folder…", value: "move", icon: "move" },
         { label: "Mute", value: "mute", icon: "mute" },
@@ -720,9 +731,13 @@ export function toolButton(action, act, label = ACTIONS[action]?.label ?? "More"
   return button;
 }
 
+/** The first of `ids` with a reminder. */
+const rowOf = (ids) => ids.map((id) => known.get(id)).find((row) => row.reminder);
+
 async function actOnPicked(action) {
   const list = current;
   const ids = [...picked];
+  if (action === "remind") return void ((await remind(ids, rowOf(ids)?.reminder)) && stopPicking());
   const change = await decide(action, ids.map((id) => known.get(id).account));
   if (change === undefined) return;
   stopPicking();

@@ -1,6 +1,6 @@
 // Shows notifications while the app is closed, and opens the app from its own
 // copy when the server can't be reached.
-const SHELL = "shell-7";
+const SHELL = "shell-8";
 const FILES = [
   "/",
   "/app.js",
@@ -16,6 +16,7 @@ const FILES = [
   "/compose.js",
   "/polish.js",
   "/outbox.js",
+  "/reminders.js",
   "/markdown.js",
   "/assistant.js",
   "/answer.js",

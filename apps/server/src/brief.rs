@@ -198,6 +198,7 @@ fn cards(store: &Store, of: Of) -> Result<Vec<CardView>> {
 /// to the user.
 fn kind(card: Card) -> (&'static str, bool) {
     match card {
+        Card::Reminders => ("one the user asked to be reminded of", true),
         Card::Priority => ("one the user has as a priority", true),
         Card::Pinned => ("one the user pinned", true),
         Card::Invitations => ("an invitation", true),

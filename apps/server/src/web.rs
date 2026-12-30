@@ -21,7 +21,7 @@ use spark_mail::draft::{Draft, MAX_ATTACHMENTS_BYTES};
 use spark_mail::engine::{folder_has_older, inbox_has_older};
 use spark_mail::invite::{self, Invite};
 use spark_mail::{Error, QueuedChange, template, trackers};
-use spark_store::{Decision, Folder, GatekeeperMode, NewTemplate, now_ms};
+use spark_store::{Decision, Folder, GatekeeperMode, NewTemplate, ReminderChange, now_ms};
 use url::Url;
 
 use crate::ai::{Asked, Refused, Setup};
@@ -29,6 +29,7 @@ use crate::brief;
 use crate::devices::Device;
 use crate::mail::{self, Card, Change, List, Was};
 use crate::push::{Note, Subscription};
+use crate::reminders;
 use crate::sync::{Server, Settings};
 use crate::write::Start;
 use crate::writing;
@@ -91,6 +92,12 @@ pub fn app(server: Arc<Server>) -> Router {
         .route("/api/sync", post(sync))
         .route("/api/mail", post(change))
         .route("/api/undo", post(put_back))
+        .route("/api/reminders", get(reminders).post(remind))
+        .route("/api/reminders/undo", post(undo_remind))
+        .route(
+            "/api/reminders/{id}",
+            put(move_reminder).delete(remove_reminder),
+        )
         .route("/api/mail/{id}", get(conversation))
         .route("/api/mail/{id}/body", get(body))
         .route("/api/mail/{id}/images", get(images))
@@ -208,6 +215,11 @@ const FILES: &[(&str, &str, &[u8])] = &[
         "/outbox.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../web/outbox.js"),
+    ),
+    (
+        "/reminders.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../web/reminders.js"),
     ),
     (
         "/markdown.js",
@@ -675,6 +687,51 @@ async fn put_back(State(server): State<Arc<Server>>, Json(was): Json<Vec<Was>>) 
     Ok(Json(json!({})))
 }
 
+async fn reminders(State(server): State<Arc<Server>>) -> Answer {
+    Ok(Json(json!(reminders::list(&server.engine.store())?)))
+}
+
+async fn remind(State(server): State<Arc<Server>>, Json(asked): Json<reminders::Asked>) -> Answer {
+    let changes = reminders::remind(&mut server.engine.store(), &asked)?;
+    if changes.is_empty() {
+        return Err(no_email());
+    }
+    Ok(Json(json!(changes)))
+}
+
+async fn undo_remind(
+    State(server): State<Arc<Server>>,
+    Json(changes): Json<Vec<ReminderChange>>,
+) -> Answer {
+    reminders::undo(&mut server.engine.store(), &changes)?;
+    Ok(Json(json!({})))
+}
+
+#[derive(Deserialize)]
+struct RemindAt {
+    /// Unix ms, or none for done.
+    at: Option<i64>,
+}
+
+async fn move_reminder(
+    State(server): State<Arc<Server>>,
+    Path(id): Path<i64>,
+    Json(asked): Json<RemindAt>,
+) -> Answer {
+    reminders::move_to(&server.engine.store(), id, asked.at)?;
+    Ok(Json(json!({})))
+}
+
+/// Takes a reminder out. Returns what undoes it.
+async fn remove_reminder(State(server): State<Arc<Server>>, Path(id): Path<i64>) -> Answer {
+    let removed = server.engine.store().remove_reminder(id)?;
+    let change = ReminderChange {
+        added: None,
+        removed: removed.into_iter().collect(),
+    };
+    Ok(Json(json!([change])))
+}
+
 async fn body(State(server): State<Arc<Server>>, Path(id): Path<i64>) -> Answer {
     // Older mail is stored without its body until it's opened.
     server.engine.fetch_body(id).await?;
@@ -1130,6 +1187,11 @@ mod tests {
                 Some(json!({"ids": [1], "change": "done"})),
             ),
             (Method::POST, "/api/undo", Some(json!([]))),
+            (Method::GET, "/api/reminders", None),
+            (Method::POST, "/api/reminders", Some(json!({"ids": []}))),
+            (Method::POST, "/api/reminders/undo", Some(json!([]))),
+            (Method::PUT, "/api/reminders/1", Some(json!({"at": 1}))),
+            (Method::DELETE, "/api/reminders/1", None),
             (Method::GET, "/api/mail/1", None),
             (Method::GET, "/api/mail/1/body", None),
             (Method::GET, "/api/mail/1/images", None),
@@ -1311,6 +1373,74 @@ mod tests {
         let (status, gone) = get("/api/mail/999").await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert!(gone["error"].is_string());
+    }
+
+    #[tokio::test]
+    async fn a_phone_sets_reminders() {
+        let dir = TestDir::new("reminders");
+        let (server, at) = start(&dir).await;
+        let code = server.devices.new_code(now_ms()).unwrap();
+        let credential = server.devices.pair(&code, "Phone", now_ms()).unwrap();
+        let account = add_account(&server);
+        let incoming = spark_store::Incoming {
+            account_id: account.id,
+            mailbox: Some("INBOX".into()),
+            uid: Some(1),
+            message_id: Some("<1@x>".into()),
+            from_name: "Ana Ruiz".into(),
+            from_address: "ana@example.com".into(),
+            subject: "Lunch".into(),
+            date: 1,
+            ..Default::default()
+        };
+        let added = server.engine.store().add_incoming(&incoming, false);
+        let spark_store::Added::New(id) = added.unwrap() else {
+            panic!("it's new");
+        };
+        let ask = async |method, path: &str, body| {
+            let (status, answer) = ask(at, method, path, &credential, body).await;
+            assert_eq!(status, StatusCode::OK, "{path}: {answer}");
+            answer
+        };
+        let list = async || ask(Method::GET, "/api/reminders", None).await;
+        let mail = format!("/api/mail/{id}");
+
+        let later = now_ms() + 60_000;
+        let asked = json!({"ids": [id], "at": later, "ifNoReply": true});
+        let set = ask(Method::POST, "/api/reminders", Some(asked)).await;
+        let one = &list().await[0];
+        assert_eq!(
+            (&one["who"], &one["email"], &one["at"], &one["due"]),
+            (&json!("Ana Ruiz"), &json!(id), &json!(later), &json!(false))
+        );
+        assert_eq!(one["onReceived"], true);
+        assert_eq!(one["address"], "ana@example.com");
+        assert_eq!(ask(Method::GET, &mail, None).await["reminder"]["at"], later);
+        ask(Method::POST, "/api/reminders/undo", Some(set)).await;
+        assert_eq!(list().await, json!([]));
+
+        // Its time comes, and it's done, and that undone.
+        let asked = json!({"ids": [id], "at": 5, "ifNoReply": false});
+        ask(Method::POST, "/api/reminders", Some(asked)).await;
+        let reminder = format!("/api/reminders/{}", list().await[0]["id"]);
+        let synced = std::collections::HashMap::from([(account.id, now_ms())]);
+        let woken = server.engine.store().wake_reminders(now_ms(), &synced);
+        assert_eq!(woken.unwrap().due.len(), 1);
+        assert_eq!(list().await[0]["due"], true);
+        ask(Method::PUT, &reminder, Some(json!({"at": null}))).await;
+        assert_eq!(list().await, json!([]));
+        ask(Method::PUT, &reminder, Some(json!({"at": 5}))).await;
+        assert_eq!(list().await[0]["due"], true);
+        ask(Method::PUT, &reminder, Some(json!({"at": later}))).await;
+        assert_eq!(list().await[0]["due"], false);
+
+        let removed = ask(Method::DELETE, &reminder, None).await;
+        assert_eq!(list().await, json!([]));
+        ask(Method::POST, "/api/reminders/undo", Some(removed)).await;
+        assert_eq!(list().await[0]["at"], later);
+        let none = json!({"ids": [id], "at": null});
+        ask(Method::POST, "/api/reminders", Some(none)).await;
+        assert_eq!(list().await, json!([]));
     }
 
     #[tokio::test]

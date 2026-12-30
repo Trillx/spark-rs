@@ -196,6 +196,9 @@ export function whenDue(ms) {
   return `${on}, ${time(ms)}`;
 }
 
+/** `whenDue`, in the middle of a sentence. */
+export const byWhen = (ms) => whenDue(ms).replace(/^To/, "to");
+
 /** Brings up the keyboard right at a tap, which phones insist on, for a field that comes later. */
 export const holdKeys = () => $("hold").focus({ preventScroll: true });
 document.addEventListener("click", (e) => e.target.closest("[data-types]") && holdKeys(), true);

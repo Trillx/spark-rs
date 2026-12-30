@@ -528,6 +528,13 @@ unfinished goes to Drafts, where your PC finds it too. Messages waiting for
 their time are in Folders, under Scheduled, and go out with your phone and PC
 off.
 
+**Remind me if nobody replies**, under what you write, brings an email you send
+back at a time you choose, unless someone answers it first. **Remind me…** under
+More does it for one you have: only if you haven't replied, or either way. When
+its time comes, the email is in a Reminders card on top of the Inbox until you
+mark it Done, and your phone tells you. Folders has a list of all reminders, to
+change or remove them.
+
 AI writes with you, too. Under an email from someone, **Write a reply…** turns a
 few of your words into an answer, and Interested, Not interested and Thanks need
 none. While you write, the round button over the keyboard has Shorter,
@@ -536,16 +543,17 @@ anything else. They change the text you selected, or else all of it. Undo goes
 back a step at a time, and nothing is sent until you send it.
 
 **Assistant** is the AI Assistant your PC has, on your own AI key. Ask it to
-find things in your mail and calendar, or to read a photo or file you attach; its answers link to the emails they're based on. It writes
-drafts for you to open and send, and asks before it changes anything. Ask AI
-under an open email asks about that one. You read an answer while it's being
-written. Under it are the emails it used, what it did to find out, Copy, and
-what you might ask next. An answer goes on while the phone is locked, and a
-notification says when it's there. A new chat lists the last few to go on with,
-and the rest are under the clock. To set it up, open the gear's settings, paste
-your key under AI Assistant and tap Save. The server keeps its own copy of the
-key, encrypted: your PC's isn't used, and neither shows the other's chats. Catch
-me up and writing with AI use that key as well.
+find things in your mail and calendar, or to read a photo or file you attach;
+its answers link to the emails they're based on. It writes drafts for you to open
+and send, and asks before it changes anything. Ask AI under an open email asks
+about that one. You read an answer while it's being written. Under it are the
+emails it used, what it did to find out, Copy, and what you might ask next. An
+answer goes on while the phone is locked, and a notification says when it's
+there. A new chat lists the last few to go on with, and the rest are under the
+clock. To set it up, open the gear's settings, paste your key under AI Assistant
+and tap Save. The server keeps its own copy of the key, encrypted: your PC's
+isn't used, and neither shows the other's chats. Catch me up and writing with AI
+use that key as well.
 
 What you do reaches your PC through your mail servers, a few seconds later, and
 can be undone until then.
@@ -556,7 +564,9 @@ phone, and changes only what you do there. Your rules don't run on it yet, so
 mail a rule files away notifies too. What only spark-rs knows (snooze, Set
 Aside, muted conversations, reminders, Priority, templates and whom you accepted
 or blocked) is as it was when you brought the mailbox over, and what you snooze,
-set aside or mute on the phone stays in the Inbox on your PC.
+set aside or mute on the phone stays in the Inbox on your PC. A reminder comes
+only where you set it, and one from before you brought the mailbox over comes on
+both.
 
 On that computer, run:
 

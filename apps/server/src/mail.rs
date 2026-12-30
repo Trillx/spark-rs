@@ -1,8 +1,6 @@
 //! The mail a phone shows: the Smart Inbox, laid out as the desktop app does
 //! (apps/desktop/src/lib/layout.ts and conversation.ts), the other lists,
-//! searches, one conversation, and what the user does with it. Reminders
-//! stay on the computer they're set on, so mail that's only in its Inbox for
-//! one isn't here.
+//! searches, one conversation, and what the user does with it.
 
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
@@ -13,10 +11,14 @@ use spark_store::{
     Result, Store, domain_of, is_public_domain,
 };
 
+use crate::reminders::Reminded;
+
 /// The Inbox's cards, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Card {
+    /// Mail that reminders brought back.
+    Reminders,
     Priority,
     /// Mail from senders the Gatekeeper asks about first.
     NewSenders,
@@ -29,7 +31,8 @@ pub enum Card {
     Seen,
 }
 
-const CARDS: [Card; 9] = [
+const CARDS: [Card; 10] = [
+    Card::Reminders,
     Card::Priority,
     Card::NewSenders,
     Card::Pinned,
@@ -66,11 +69,13 @@ pub struct Row {
     pub to: Option<String>,
     pub subject: String,
     pub snippet: String,
-    /// When it came in, or came back from Snooze (Unix ms).
+    /// When it came in, or came back from Snooze or for a reminder (Unix ms).
     pub at: i64,
     /// While it's snoozed, when it comes back, or `None` in it for someday.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub until: Option<Option<i64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reminder: Option<Reminded>,
     /// The code it carries for signing in.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
@@ -90,8 +95,10 @@ pub struct Conversation {
     pub subject: String,
     pub pinned: bool,
     pub muted: bool,
-    /// Where the email it was opened with is kept.
+    /// Where the email it was opened with is kept, or the Inbox if a reminder
+    /// brought it back there.
     pub state: MessageState,
+    pub reminder: Option<Reminded>,
     /// Oldest first.
     pub emails: Vec<Email>,
     /// Answers still being written, such as the desktop app's Auto-Drafts.
@@ -147,10 +154,21 @@ pub enum Change {
     Unmute,
 }
 
-/// How an email was before a change, for `put_back`.
+/// How something was before a change, for `put_back`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Was {
+    Email(EmailWas),
+    /// A reminder that had come due, at `at`.
+    Due {
+        reminder: i64,
+        at: i64,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Was {
+pub struct EmailWas {
     id: i64,
     state: MessageState,
     folder: Option<i64>,
@@ -247,24 +265,35 @@ fn gone(m: &Message) -> bool {
 
 /// When it shows as, in the Inbox.
 fn inbox_time(m: &Message) -> i64 {
-    m.date.max(m.returned_at.unwrap_or(0))
+    let back = m.returned_at.max(m.reminder.map(|r| r.at));
+    m.date.max(back.unwrap_or(0))
 }
 
 /// What it takes to put mail in words: which emails are drafts still being
-/// written, and which are the user's own.
+/// written, which are the user's own, and what has a reminder.
 struct Words {
     /// The Drafts folders.
     drafts: HashSet<i64>,
     /// Drafts that may not be in one yet.
     waiting: HashSet<i64>,
     own: HashSet<String>,
+    reminders: HashMap<Key, Reminded>,
 }
 
 impl Words {
     fn new(store: &Store) -> Result<Self> {
         let folders = store.folders()?.into_iter();
         let accounts = store.accounts()?;
+        let mut reminders = HashMap::new();
+        for r in store.reminders()? {
+            let about = r.message.map(|id| store.message(id)).transpose()?;
+            if let Some(m) = about.flatten() {
+                // The soonest comes first.
+                reminders.entry(key(&m)).or_insert(Reminded::from(&r));
+            }
+        }
         Ok(Self {
+            reminders,
             drafts: folders
                 .filter(|f| f.role == Some(FolderRole::Drafts))
                 .map(|f| f.id)
@@ -311,6 +340,7 @@ impl Words {
             snippet: m.snippet.clone(),
             at: inbox_time(m),
             until: (m.state == MessageState::Snoozed).then_some(m.snoozed_until),
+            reminder: self.reminders.get(&key(m)).copied(),
             code: m.sign_in_code.clone(),
             unread: any(|m| m.unread),
             pinned: any(|m| m.pinned),
@@ -342,12 +372,12 @@ fn first_names(all: &[&str]) -> String {
 }
 
 /// Who an email is to, from entries like "Ana Ruiz <ana@example.com>".
-fn recipients(m: &Message) -> String {
+pub fn recipients(to: &[String]) -> String {
     let name = |entry: &String| match entry.split_once('<') {
         Some((name, _)) if !name.trim().is_empty() => name.trim().trim_matches('"').to_owned(),
         _ => entry.trim().trim_matches(['<', '>']).to_owned(),
     };
-    let names: Vec<String> = m.to.iter().map(name).collect();
+    let names: Vec<String> = to.iter().map(name).collect();
     first_names(&names.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
@@ -373,14 +403,14 @@ pub fn inbox(
         .values()
         .flatten()
         .copied()
-        .filter(|m| m.state == MessageState::Inbox)
+        .filter(|m| m.state == MessageState::Inbox || m.reminder.is_some())
         .collect();
     mail.sort_by_key(|m| (std::cmp::Reverse(inbox_time(m)), m.id));
 
     let mut cards: HashMap<Card, CardView> = HashMap::new();
     let mut listed = HashSet::new();
     for m in mail {
-        let waits = m.screening && screens;
+        let waits = m.screening && screens && m.state == MessageState::Inbox;
         if !listed.insert((key(m), waits)) {
             continue;
         }
@@ -389,6 +419,9 @@ pub fn inbox(
         let unread = any(|m| m.unread);
         let card = if waits {
             Card::NewSenders
+        } else if any(|m| m.reminder.is_some()) {
+            // Read as a rule, it would be last of all in Seen.
+            Card::Reminders
         } else if any(|m| m.priority) {
             Card::Priority
         } else if any(|m| m.pinned) {
@@ -461,7 +494,7 @@ pub fn list(
         let conversation = with(&words, m, store.conversation(m.id)?);
         let mut row = words.row(m, &conversation.iter().collect::<Vec<_>>());
         if matches!(list, List::Sent | List::Drafts) {
-            row.to = Some(recipients(m));
+            row.to = Some(recipients(&m.to));
         }
         if list == List::Drafts {
             row.count = 1;
@@ -577,11 +610,16 @@ pub fn conversation(store: &Store, id: i64) -> Result<Option<Conversation>> {
             });
         }
     }
+    let reminder = words.reminders.get(&key(&opened)).copied();
     Ok(Some(Conversation {
         account: opened.account_id,
         pinned: all.iter().any(|m| m.pinned),
         muted: opened.muted,
-        state: opened.state,
+        state: match reminder {
+            Some(r) if r.due && !gone(&opened) => MessageState::Inbox,
+            _ => opened.state,
+        },
+        reminder,
         subject: opened.subject,
         drafts,
         emails: all
@@ -606,8 +644,8 @@ pub fn conversation(store: &Store, id: i64) -> Result<Option<Conversation>> {
 }
 
 /// Changes the conversations of `ids`, as the desktop app would. Returns the
-/// accounts with something to tell their mail servers, and how the emails
-/// that changed were.
+/// accounts with something to tell their mail servers, and how what changed
+/// was.
 pub fn change(
     store: &mut Store,
     ids: &[i64],
@@ -653,11 +691,42 @@ pub fn change(
         let Some((opened, all)) = shown_with(store, &words, id)? else {
             continue;
         };
+        // What a reminder brought back is dealt with, wherever it goes. Of
+        // its emails only those in the Inbox go there, or about to be: the
+        // one it's about may be in Sent, and stays.
+        let due: Vec<_> = match change {
+            Change::Read | Change::Unread | Change::Pin | Change::Unpin => Vec::new(),
+            Change::Mute | Change::Unmute => Vec::new(),
+            _ => all.iter().filter_map(|m| m.reminder).collect(),
+        };
+        let here = |m: &Message| match m.state {
+            MessageState::Inbox => !m.screening,
+            MessageState::Aside | MessageState::Snoozed => true,
+            _ => false,
+        };
+        let reminded = !due.is_empty() && all.iter().any(here);
+        let only_reminded = !due.is_empty() && !reminded;
+        for r in due {
+            was.push(Was::Due {
+                reminder: r.id,
+                at: r.at,
+            });
+            match change {
+                Change::Snooze(Some(until)) if only_reminded => {
+                    store.set_reminder(r.id, Some(until))?
+                }
+                _ => store.finish_reminder(r.id, true)?,
+            }
+        }
+        if only_reminded && matches!(change, Change::Done | Change::Snooze(Some(_))) {
+            continue;
+        }
         let changes = |m: &Message| match change {
             Change::Read => m.unread,
             Change::Unpin => m.pinned,
             Change::Unread | Change::Pin => m.id == id,
             Change::Mute | Change::Unmute => false,
+            _ if reminded => here(m),
             // Your own replies stay in Sent while the rest leaves the Inbox.
             _ => {
                 (m.state, m.folder, m.screening) == (opened.state, opened.folder, opened.screening)
@@ -671,7 +740,7 @@ pub fn change(
                 continue;
             }
             accounts.insert(m.account_id);
-            was.push(Was {
+            was.push(Was::Email(EmailWas {
                 id: m.id,
                 state: m.state,
                 folder: m.folder,
@@ -679,18 +748,25 @@ pub fn change(
                 aside_at: m.aside_at,
                 unread: m.unread,
                 pinned: m.pinned,
-            });
+            }));
         }
     }
-    let changes: Vec<_> = was.iter().map(|w| (w.id, patch.clone())).collect();
+    let changes: Vec<_> = emails(&was).map(|w| (w.id, patch.clone())).collect();
     store.update_all(&changes, now)?;
     Ok((accounts, was))
 }
 
-/// Undoes a change: each email is again how it `was`. Returns their accounts.
+fn emails(was: &[Was]) -> impl Iterator<Item = &EmailWas> {
+    was.iter().filter_map(|w| match w {
+        Was::Email(email) => Some(email),
+        Was::Due { .. } => None,
+    })
+}
+
+/// Undoes a change: everything is again how it `was`. Returns the emails'
+/// accounts.
 pub fn put_back(store: &mut Store, was: &[Was], now: i64) -> Result<HashSet<i64>> {
-    let changes: Vec<_> = was
-        .iter()
+    let changes: Vec<_> = emails(was)
         .map(|w| {
             let filed = w.state == MessageState::Filed;
             let patch = Patch {
@@ -706,8 +782,14 @@ pub fn put_back(store: &mut Store, was: &[Was], now: i64) -> Result<HashSet<i64>
         })
         .collect();
     store.update_all(&changes, now)?;
-    let mut accounts = HashSet::new();
     for w in was {
+        // After the emails: moving one ends its reminder.
+        if let Was::Due { reminder, at } = w {
+            store.reopen_reminder(*reminder, *at)?;
+        }
+    }
+    let mut accounts = HashSet::new();
+    for w in emails(was) {
         accounts.extend(store.message(w.id)?.map(|m| m.account_id));
     }
     Ok(accounts)
@@ -801,7 +883,7 @@ mod tests {
         let ana = arrives(&mut store, account, 1, "Ana", None);
         let reply = arrives(&mut store, account, 2, "Ben", Some(1));
         let (of, was) = change(&mut store, &[reply, 999], Change::Done, 10).unwrap();
-        let ids: Vec<i64> = was.iter().map(|w| w.id).collect();
+        let ids: Vec<i64> = emails(&was).map(|w| w.id).collect();
         assert_eq!((of, ids), (HashSet::from([account]), vec![ana, reply]));
         assert!(cards(&store).is_empty());
         assert_eq!(store.pending(account, 100, 0).unwrap().len(), 2);
@@ -837,6 +919,60 @@ mod tests {
         change(&mut store, &[ana], Change::Inbox, 13).unwrap();
         assert_eq!(cards(&store), [(Card::People, vec![ana, ben])]);
         assert!(list(&store, List::Snoozed, None, 5).unwrap().0.is_empty());
+    }
+
+    #[test]
+    fn a_reminder_brings_mail_back_until_its_done() {
+        let (mut store, account) = store();
+        let ana = arrives(&mut store, account, 1, "Ana", None);
+        let ben = arrives(&mut store, account, 2, "Ben", None);
+        let sent = arrives(&mut store, account, 3, "Me", None);
+        change(&mut store, &[ana, sent], Change::Done, 10).unwrap();
+        change(&mut store, &[ana, ben, sent], Change::Read, 10).unwrap();
+        for id in [ana, sent] {
+            store.remind_about(id, 100, true, 10).unwrap();
+        }
+        let (rows, _) = list(&store, List::Done, None, 5).unwrap();
+        let told = rows[0].reminder.unwrap();
+        assert_eq!((told.at, told.due, told.on_received), (100, false, false));
+        assert_eq!(cards(&store), [(Card::Seen, vec![ben])]);
+
+        let synced = HashMap::from([(account, 100)]);
+        assert_eq!(store.wake_reminders(100, &synced).unwrap().due.len(), 2);
+        // First of all, though they were read.
+        let back = |store: &Store| match &cards(store)[..] {
+            [(Card::Reminders, ids), (Card::Seen, seen)] if *seen == [ben] => ids.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(back(&store), [ana, sent]);
+        let opened = conversation(&store, sent).unwrap().unwrap();
+        assert!(opened.reminder.unwrap().due);
+        assert_eq!(opened.state, MessageState::Inbox);
+
+        // Done ends it, and the email stays where it's kept.
+        let (of, was) = change(&mut store, &[sent], Change::Done, 110).unwrap();
+        assert!(of.is_empty() && matches!(was[..], [Was::Due { at: 100, .. }]));
+        assert_eq!(back(&store), [ana]);
+        put_back(&mut store, &was, 111).unwrap();
+        assert_eq!(back(&store), [ana, sent]);
+
+        // Snoozed, it comes again then; deleted, its email goes too.
+        let (_, was) = change(&mut store, &[sent], Change::Snooze(Some(200)), 120).unwrap();
+        assert_eq!(back(&store), [ana]);
+        assert_eq!(store.reminders().unwrap()[1].remind_at, 200);
+        put_back(&mut store, &was, 121).unwrap();
+        let (_, was) = change(&mut store, &[ana, sent], Change::Delete, 130).unwrap();
+        assert_eq!(was.len(), 4);
+        assert_eq!(cards(&store), [(Card::Seen, vec![ben])]);
+        put_back(&mut store, &was, 131).unwrap();
+        assert_eq!(back(&store), [ana, sent]);
+
+        // With an answer in the Inbox, that's what goes.
+        let answer = arrives(&mut store, account, 140, "Cy", Some(1));
+        let (_, was) = change(&mut store, &[answer], Change::Done, 150).unwrap();
+        let ids: Vec<i64> = emails(&was).map(|w| w.id).collect();
+        assert_eq!((ids, was.len()), (vec![answer], 2));
+        assert_eq!(back(&store), [sent]);
     }
 
     #[test]
@@ -893,15 +1029,7 @@ mod tests {
 
     #[test]
     fn recipients_go_by_name() {
-        let to = |to: &[&str]| {
-            let (mut store, account) = store();
-            let id = arrives(&mut store, account, 1, "Me", None);
-            let m = store.message(id).unwrap().unwrap();
-            recipients(&Message {
-                to: to.iter().map(|&to| to.to_owned()).collect(),
-                ..m
-            })
-        };
+        let to = |to: &[&str]| recipients(&to.iter().map(|&to| to.into()).collect::<Vec<_>>());
         assert_eq!(to(&["Ana Ruiz <ana@example.com>"]), "Ana Ruiz");
         assert_eq!(
             to(&["Ana Ruiz <a@example.com>", "b@example.com"]),

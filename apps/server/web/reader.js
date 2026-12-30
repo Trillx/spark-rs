@@ -1,8 +1,9 @@
 // The reader: one conversation, and what's done with it.
-import { ACTIONS, bringUpToDate, decide, leaving, perform } from "./actions.js";
+import { ACTIONS, bringUpToDate, decide, leaving, perform, remind } from "./actions.js";
 import { showBody } from "./body.js";
 import { $, acts, ask, avatar, download, el, holdKeys, icon, pref, problem, server, size, when, writes } from "./common.js";
 import { inviteCard } from "./invite.js";
+import { remindText } from "./later.js";
 import { copyCode, inOrder, known, leaves, redraw, toolButton } from "./list.js";
 import { quickReplies, replyWithAi } from "./polish.js";
 import { askBlock, judge, judgeAway, unsubscribe } from "./senders.js";
@@ -119,7 +120,8 @@ function show(id, conversation) {
     folded[0].before(all);
   }
   $("emails").append(el("div", "ends"));
-  $("emails").firstElementChild.after(el("div", "judged"));
+  $("emails").firstElementChild.after(el("div", "reminds"), el("div", "judged"));
+  showReminder();
   showSenders();
   showEnds();
   showTools();
@@ -140,9 +142,25 @@ function update(fresh) {
     if (!section.isConnected) after.before(section);
     after = section;
   }
+  showReminder();
   showSenders();
   showEnds();
   showTools();
+}
+
+/** Shows the conversation's reminder, to change it. */
+function showReminder() {
+  const { reminder } = mail;
+  const made = reminder && el("button", reminder.due ? "reminder due" : "reminder", icon("remind"), remindText(reminder));
+  if (made) acts(made, "click", askWhen);
+  $("emails").querySelector(".reminds").replaceChildren(...(made ? [made] : []));
+}
+
+async function askWhen() {
+  const id = opened;
+  const last = mail.emails.at(-1);
+  const unless = last.own ? "Only if nobody replies" : "Only if I haven’t replied";
+  if ((await remind([id], mail.reminder, unless)) && opened === id) await refreshMail();
 }
 
 /** Asks about the senders who wait to be accepted, over their emails, and says who's blocked. */
@@ -424,6 +442,7 @@ function showTools() {
       const from = mail.emails.findLast((e) => !e.own);
       const action = await sheet(mail.subject || "No subject", [
         mail.pinned ? { label: "Unpin", value: "unpin", icon: "unpin" } : { label: "Pin", value: "pin", icon: "pin" },
+        { label: mail.reminder ? "Change the reminder…" : "Remind me…", value: "remind", icon: "remind" },
         { label: "Mark unread", value: "unread", icon: "unread" },
         state !== "aside" && { label: "Set Aside", value: "aside", icon: "aside" },
         { label: "Move to a folder…", value: "move", icon: "move" },
@@ -434,7 +453,8 @@ function showTools() {
         from?.unsubscribe && { label: "Unsubscribe…", value: "unsubscribe", icon: "unsubscribe" },
         from && !from.waiting && !from.blocked && { label: "Block sender…", value: "block", icon: "block" },
       ]);
-      if (action === "unsubscribe") await unsubscribe(from);
+      if (action === "remind") await askWhen();
+      else if (action === "unsubscribe") await unsubscribe(from);
       else if (action === "block") await block(from);
       else if (action) await actOn(action);
     }),

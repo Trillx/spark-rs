@@ -4,8 +4,8 @@
 import { bringUpToDate, perform, say, toast } from "./actions.js";
 import { entryFor, isAddress, parseEntry, splitAddresses } from "./addresses.js";
 import { showBody } from "./body.js";
-import { $, acts, ask, avatar, el, icon, pref, problem, setPref, size, upload, whenDue } from "./common.js";
-import { askLater } from "./later.js";
+import { $, acts, ask, avatar, byWhen, el, icon, pref, problem, setPref, size, upload } from "./common.js";
+import { askLater, askReminder, remindSent } from "./later.js";
 import { askedAt, onPolish, polish, resetPolish, typed, unpolished } from "./polish.js";
 import { conversationOf, refreshMail } from "./reader.js";
 import { sheet } from "./sheet.js";
@@ -150,8 +150,8 @@ onPolish(
 );
 
 /** What a draft says, to tell if it changed. */
-const looks = ({ to, cc, bcc, subject, bodyHtml, attachments, signature, account }) =>
-  JSON.stringify([to, cc, bcc, subject, bodyHtml, attachments, signature, account]);
+const looks = ({ to, cc, bcc, subject, bodyHtml, attachments, signature, account, remind }) =>
+  JSON.stringify([to, cc, bcc, subject, bodyHtml, attachments, signature, account, ...(remind ? [remind] : [])]);
 
 const isEmpty = ({ to, cc, bcc, subject, bodyHtml, quote, attachments }) =>
   ![to, cc, bcc, subject, bodyHtml, quote].some((s) => s?.trim()) && !attachments.length;
@@ -266,7 +266,7 @@ async function deliver(sent, later) {
     if (id === null) return say("It was sent already");
     const done = !later && pref("afterReply") === "done" && draft.replyTo;
     if (done) await perform([draft.replyTo], "done", { quiet: true });
-    toast(later ? `Goes ${whenDue(later).replace(/^T/, "t")}` : "Sending…", {
+    toast(later ? `Goes ${byWhen(later)}` : "Sending…", {
       act: () => takeBack(id, sent, done),
       ms: later ? undefined : undo,
     });
@@ -306,9 +306,34 @@ function reopen(sent) {
 
 acts($("send"), "click", () => send());
 acts($("later"), "click", async () => {
-  const at = await askLater("Send later");
-  if (at) await send(at);
+  const others = [{ label: "Remind me if nobody replies…", value: "remind", icon: "remind" }];
+  const at = await askLater("Send later", { others });
+  if (at === "remind") await askRemind();
+  else if (at) await send(at);
 });
+
+// ---- a reminder ----
+
+async function askRemind() {
+  const chosen = await askReminder(message.draft.remind, "Only if nobody replies");
+  if (chosen) setRemind(chosen.at ? chosen : undefined);
+}
+
+/** Has the message come back once it's sent, or not. */
+function setRemind(remind) {
+  message.draft.remind = remind;
+  showRemind();
+  changed();
+}
+
+function showRemind() {
+  const { remind } = message.draft;
+  $("remind").classList.toggle("on", !!remind);
+  $("remind").querySelector(".name").textContent = remind ? remindSent(remind) : "Remind me if nobody replies";
+  $("no-remind").hidden = !remind;
+}
+acts($("remind").firstElementChild, "click", askRemind);
+acts($("no-remind"), "click", () => setRemind());
 
 // ---- who it's to ----
 
@@ -817,6 +842,7 @@ function show() {
   files = draft.attachments.map((file) => ({ ...file }));
   showFiles();
   showSignature();
+  showRemind();
   $("quoted").hidden = !(draft.quote || draft.replyTo);
   $("quoted").firstElementChild.textContent = draft.quote ? "Forwarded email" : "Email you're answering";
   showEmpty();

@@ -175,6 +175,7 @@ impl Server {
                 }
             }
             self.wake_snoozed()?;
+            self.wake_reminders()?;
             tokio::select! {
                 Some(ended) = tasks.join_next() => ended?,
                 () = tokio::time::sleep(LOOK_EVERY) => {}
@@ -197,6 +198,26 @@ impl Server {
         };
         if self.settings()?.notify != NotifyFor::Off {
             self.tell(spark_alerts::returned_alerts(&back));
+        }
+        Ok(())
+    }
+
+    /// Brings back mail with a reminder whose time has come, and tells the
+    /// devices. The mail servers are asked for an answer first.
+    fn wake_reminders(self: &Arc<Self>) -> Result<()> {
+        let synced = {
+            let status = self.status.lock().unwrap();
+            let synced = status
+                .iter()
+                .filter_map(|(&id, s)| Some((id, s.last_sync?)));
+            synced.collect()
+        };
+        let woken = self.engine.store().wake_reminders(now_ms(), &synced)?;
+        for account in woken.check {
+            self.waker(account).notify_one();
+        }
+        if self.settings()?.notify != NotifyFor::Off {
+            self.tell(spark_alerts::reminder_alerts(&woken.due));
         }
         Ok(())
     }

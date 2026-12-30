@@ -1484,14 +1484,15 @@ impl Store {
         message_in(&self.conn, id)
     }
 
-    /// The Inbox's emails, each with the rest of its conversation, wherever
-    /// that's kept. Newest first.
+    /// The Inbox's emails, and those a due reminder brought back to it, each
+    /// with the rest of its conversation, wherever that's kept. Newest first.
     pub fn inbox_conversations(&self) -> Result<Vec<Message>> {
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages
              WHERE {LISTED} AND (account_id, COALESCE(conversation, id)) IN (
                  SELECT account_id, COALESCE(conversation, id) FROM messages
-                 WHERE state = 'inbox')
+                 WHERE state = 'inbox'
+                    OR id IN (SELECT message_row FROM reminders WHERE state = 'due'))
              ORDER BY date DESC, id"
         ))?;
         stmt.query_map([], message_row)?.collect()

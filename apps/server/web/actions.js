@@ -1,6 +1,6 @@
 // What can be done with conversations, from a swipe, a selection or the reader.
-import { $, ask, pref, problem, whenDue } from "./common.js";
-import { askLater } from "./later.js";
+import { $, ask, byWhen, pref, problem } from "./common.js";
+import { askLater, askReminder } from "./later.js";
 import { sheet } from "./sheet.js";
 
 /** Their names, and what the message with Undo says; the ones without have none. */
@@ -18,15 +18,16 @@ export const ACTIONS = {
   mute: { label: "Mute", told: "Muted. New replies won’t notify you" },
   unmute: { label: "Unmute" },
   reply: { label: "Reply" },
+  remind: { label: "Remind me" },
 };
 
 /** What a swipe can do, for Settings. */
-export const SWIPES = ["done", "delete", "snooze", "reply", "pin", "read", "aside", "move", "none"];
+export const SWIPES = ["done", "delete", "snooze", "remind", "reply", "pin", "read", "aside", "move", "none"];
 
 /** The swipe `name` ("right", "farRight"…) as it goes for `row` in list `list`. */
 export function swipeAction(name, row, list) {
   let action = pref(name);
-  if (action === "none" || (action === "reply" && list === "drafts")) return undefined;
+  if (action === "none" || (["reply", "remind"].includes(action) && list === "drafts")) return undefined;
   if (action === "pin" && row.pinned) action = "unpin";
   if (action === "read" && !row.unread) action = "unread";
   if ((action === "done" && list === "done") || (action === "delete" && list === "trash")) action = "inbox";
@@ -90,7 +91,7 @@ export async function perform(ids, change, { many = ids.length, quiet = false } 
     if (done) await ask("POST", "/api/undo", done.was);
   };
   if (told && !quiet) {
-    const until = change.snooze ? ` until ${whenDue(change.snooze).replace(/^T/, "t")}` : "";
+    const until = change.snooze ? ` until ${byWhen(change.snooze)}` : "";
     toast((many > 1 ? `${many} conversations: ${told.toLowerCase()}` : told) + until, { act });
   }
   const failed = await request.then(() => undefined, (error) => error);
@@ -100,6 +101,26 @@ export async function perform(ids, change, { many = ids.length, quiet = false } 
   redraw();
   if (failed) problem(failed);
   return !failed;
+}
+
+/** Says when a reminder comes from now on, with `act` to undo that. */
+export const movedReminder = (at, act) => toast(`Reminder set for ${byWhen(at)}`, { act });
+
+/** What undoes `changes` to reminders. */
+export const undoRemind = (changes) => () => ask("POST", "/api/reminders/undo", changes);
+
+/**
+ * Asks when to be reminded of the conversations of `ids`, and sets that in
+ * place of the `reminder` one has. Resolves to whether anything changed.
+ */
+export async function remind(ids, reminder, unless = "Only if it isn’t answered") {
+  const chosen = await askReminder(reminder, unless);
+  if (!chosen) return false;
+  const undo = undoRemind(await ask("POST", "/api/reminders", { ids, ...chosen }));
+  if (chosen.at) movedReminder(chosen.at, undo);
+  else toast("Reminder removed", { act: undo });
+  await changed();
+  return true;
 }
 
 /**
