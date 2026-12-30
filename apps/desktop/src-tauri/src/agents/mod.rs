@@ -1,20 +1,20 @@
 //! AI agents on this computer (Claude Code, Codex, …) using the user's mail.
 //! Agents run `spark-cli`, which reaches this app over a loopback connection
 //! (the protocol is in the `spark-agent` crate). The app runs the commands
-//! in `commands/` (Spark's CLI commands) and the older tools in `tools.rs`
-//! against the access the user chose per account in Settings → Agents, and
+//! in `commands/` (Spark's CLI commands) and the older tools the AI Assistant
+//! has too (`spark_assistant::mail_tools`) against the access the user chose per account in Settings → Agents, and
 //! tells the UI what agents did.
 
 pub(crate) mod commands;
-pub(crate) mod tools;
 
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Value, json};
 use spark_agent::{ENDPOINT_FILE, Endpoint, Request, Response};
+pub(crate) use spark_assistant::mail_tools::{self as tools, Access};
 use spark_store::now_ms;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::net::TcpListener;
@@ -23,49 +23,6 @@ use crate::mailbox::Mailbox;
 use crate::notify;
 use crate::prefs::PrefsState;
 use tools::Effect;
-
-/// What agents may do in an account. Each level includes the ones before.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Access {
-    #[default]
-    None,
-    /// List, search and read mail.
-    Read,
-    /// Also mark mail Done, read, pinned, set aside, snoozed or deleted.
-    Triage,
-    /// Also send mail as the user.
-    Send,
-}
-
-impl Access {
-    /// As agents see it in `list_accounts`.
-    fn name(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::Read => "read",
-            Self::Triage => "triage",
-            Self::Send => "send",
-        }
-    }
-
-    /// "read access", for refusals.
-    fn label(self) -> String {
-        match self {
-            Self::None => "no access".into(),
-            other => format!("{} access", other.name()),
-        }
-    }
-
-    /// "for reading", for refusals when nothing is shared.
-    fn verb(self) -> &'static str {
-        match self {
-            Self::None | Self::Read => "reading",
-            Self::Triage => "triage",
-            Self::Send => "sending",
-        }
-    }
-}
 
 /// What the commands keep while the app runs.
 struct AgentState {

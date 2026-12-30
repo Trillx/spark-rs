@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use keyring_core::{CredentialStore, Entry, Error};
 
-use super::settings::Preset;
+use spark_assistant::settings::Preset;
 
 const SERVICE: &str = "spark-rs";
 

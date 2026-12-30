@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, SecondsFormat, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use spark_mail::draft::{self, Draft};
 use spark_mail::signature;
@@ -14,14 +15,55 @@ use spark_store::{
     Screen, Store, domain_of,
 };
 
-use super::Access;
-
 /// How long an agent's email waits before it goes out, so the user can undo.
 pub const SEND_DELAY_MS: i64 = 30_000;
 const DEFAULT_LIMIT: usize = 20;
 const MAX_LIMIT: usize = 100;
 /// Longer message text is cut here.
 const MAX_TEXT: usize = 50_000;
+
+/// What agents may do in an account. Each level includes the ones before.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Access {
+    #[default]
+    None,
+    /// List, search and read mail.
+    Read,
+    /// Also mark mail Done, read, pinned, set aside, snoozed or deleted.
+    Triage,
+    /// Also send mail as the user.
+    Send,
+}
+
+impl Access {
+    /// As agents see it in `list_accounts`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Read => "read",
+            Self::Triage => "triage",
+            Self::Send => "send",
+        }
+    }
+
+    /// "read access", for refusals.
+    pub fn label(self) -> String {
+        match self {
+            Self::None => "no access".into(),
+            other => format!("{} access", other.name()),
+        }
+    }
+
+    /// "for reading", for refusals when nothing is shared.
+    pub fn verb(self) -> &'static str {
+        match self {
+            Self::None | Self::Read => "reading",
+            Self::Triage => "triage",
+            Self::Send => "sending",
+        }
+    }
+}
 
 /// Who is asking and what they may touch.
 pub struct Context<'a> {

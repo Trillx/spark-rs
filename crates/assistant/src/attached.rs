@@ -164,7 +164,7 @@ mod tests {
             })
         };
         let attach = |files, chat: &mut Session| {
-            tauri::async_runtime::block_on(take(&sessions, chat, files, in_email))
+            crate::tests::block_on(take(&sessions, chat, files, in_email))
         };
         let on_disk = Attach::File {
             path: path.to_string_lossy().into_owned(),

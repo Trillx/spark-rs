@@ -903,6 +903,7 @@ allow sending only if you trust the agents you use.
 crates/store              SQLite storage: accounts, messages, folders, outbox, drafts, signatures (bundled SQLite with FTS5)
 crates/mail               IMAP/SMTP and Microsoft Graph: sync, sending, Microsoft sign-in
 crates/ai                 bring-your-own-key AI client (Anthropic, OpenAI-compatible)
+crates/assistant          the AI Assistant for the desktop app and the phone app: its chats, tools and settings
 crates/documents          reads attachments for the AI Assistant: pictures, PDFs, Office files, text
 crates/alerts             which new mail notifies, and what the notification says
 crates/agent              how spark-cli reaches the running app (loopback port + token)

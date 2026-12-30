@@ -37,8 +37,8 @@ fn forget_requested(args: &[String]) -> bool {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    if ai::assistant::reader::requested(&args) {
-        if ai::assistant::reader::serve().is_err() {
+    if spark_assistant::reader::requested(&args) {
+        if spark_assistant::reader::serve().is_err() {
             std::process::exit(1);
         }
         return;

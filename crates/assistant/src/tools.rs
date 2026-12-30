@@ -1,12 +1,12 @@
 //! What the assistant can do. Reading mail uses the tools agents get through
-//! `spark-cli` (`agents/tools.rs`), over every account. Changes to mail and
+//! `spark-cli` (`mail_tools.rs`), over every account. Changes to mail and
 //! new calendar events wait on a card for the user's Approve, and an email
 //! it writes is a draft on a card that the user opens in the composer: it
 //! can't send.
 
 use std::collections::{BTreeMap, HashMap};
 
-use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveTime, SecondsFormat, TimeZone};
+use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, NaiveTime, SecondsFormat};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use spark_ai::Tool;
@@ -14,8 +14,8 @@ use spark_mail::attachment::cid_refs;
 use spark_mail::calendar::{Event, EventDraft, Response, ShowAs};
 use spark_store::{Calendar, Store, domain_of};
 
-use crate::agents::Access;
-use crate::agents::tools as agent;
+use crate::clock;
+use crate::mail_tools::{self as agent, Access};
 
 /// How long a calendar question may span.
 const MAX_EVENT_DAYS: i64 = 62;
@@ -575,7 +575,8 @@ fn confirm_update(store: &mut Store, id: &str, input: &Value, now: i64) -> Prepa
             let until = input["until"].as_str().unwrap_or_default();
             match DateTime::parse_from_rfc3339(until) {
                 Ok(t) if t.timestamp_millis() > now => {
-                    let time = t.with_timezone(&Local).format("%a, %b %-d, %-I:%M %p");
+                    let time = clock::at(t.timestamp_millis()).unwrap_or(t);
+                    let time = time.format("%a, %b %-d, %-I:%M %p");
                     match action {
                         "snooze" => format!("Snooze {n} until {time}"),
                         _ if input["even_if_answered"] == true => {
@@ -845,7 +846,7 @@ fn event_calendar(store: &Store, input: &Value) -> Result<(Calendar, String), St
 /// PM", or "Thu, Oct 29 – Sat, Oct 31, all day". The year shows when it
 /// isn't `now`'s.
 fn when_text(start: i64, end: i64, all_day: bool, now: i64) -> String {
-    let this_year = Local.timestamp_millis_opt(now).single().map(|t| t.year());
+    let this_year = clock::at(now).map(|t| t.year());
     let day = |d: NaiveDate| {
         if Some(d.year()) == this_year {
             d.format("%a, %b %-d").to_string()
@@ -861,11 +862,10 @@ fn when_text(start: i64, end: i64, all_day: bool, now: i64) -> String {
             format!("{} – {}, all day", day(first), day(last))
         };
     }
-    let at = |ms: i64| Local.timestamp_millis_opt(ms).single();
-    let (Some(from), Some(to)) = (at(start), at(end)) else {
+    let (Some(from), Some(to)) = (clock::at(start), clock::at(end)) else {
         return String::new();
     };
-    let time = |t: DateTime<Local>| t.format("%-I:%M %p").to_string();
+    let time = |t: DateTime<FixedOffset>| t.format("%-I:%M %p").to_string();
     if from.date_naive() != to.date_naive() {
         format!(
             "{}, {} – {}, {}",
@@ -987,7 +987,7 @@ impl Span {
 /// so with no end it runs to the next midnight, which isn't always 24 hours
 /// away.
 pub fn event_span(input: &Value) -> Result<Span, String> {
-    let today = Local::now().date_naive();
+    let today = clock::now().date_naive();
     let next = |d: NaiveDate| local_midnight(d.succ_opt().unwrap_or(d));
     let from = bound(&input["start"])?.unwrap_or(Bound::Date(today));
     let start = match from {
@@ -1006,9 +1006,7 @@ pub fn event_span(input: &Value) -> Result<Span, String> {
         return Err(format!("Ask for at most {MAX_EVENT_DAYS} days at a time."));
     }
     let day = |ms: i64| {
-        Local
-            .timestamp_millis_opt(ms)
-            .single()
+        clock::at(ms)
             .map(|t| t.date_naive())
             .ok_or_else(|| "That time isn't on the calendar.".to_owned())
     };
@@ -1042,12 +1040,7 @@ fn bound(value: &Value) -> Result<Option<Bound>, String> {
 }
 
 fn local_midnight(date: NaiveDate) -> Result<i64, String> {
-    let midnight = date.and_hms_opt(0, 0, 0).expect("midnight exists");
-    Local
-        .from_local_datetime(&midnight)
-        .earliest()
-        .map(|t| t.timestamp_millis())
-        .ok_or_else(|| format!("{date} has no midnight in this time zone."))
+    clock::midnight(date).ok_or_else(|| format!("{date} has no midnight in this time zone."))
 }
 
 /// An all-day event's first and last dates: it's kept from its first
@@ -1064,9 +1057,7 @@ fn all_day_dates(start: i64, end: i64) -> (NaiveDate, NaiveDate) {
 }
 
 fn local(ms: i64) -> String {
-    Local
-        .timestamp_millis_opt(ms)
-        .single()
+    clock::at(ms)
         .map(|t| t.to_rfc3339_opts(SecondsFormat::Secs, true))
         .unwrap_or_default()
 }
@@ -1167,6 +1158,7 @@ fn emails(n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::{Local, TimeZone};
     use spark_store::{AccountKind, Category, Incoming, MessageState, NewAccount};
 
     fn mailbox() -> (Store, i64, i64) {

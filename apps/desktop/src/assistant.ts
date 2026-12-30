@@ -1,6 +1,6 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 
-// Mirrors src-tauri/src/ai/assistant.rs and its tools.rs, sessions.rs and attached.rs.
+// Mirrors src-tauri/src/ai/assistant.rs, and crates/assistant with its tools.rs, sessions.rs and attached.rs.
 
 /** An email the assistant looked at, for the citations in its answers. */
 export interface EmailRef {

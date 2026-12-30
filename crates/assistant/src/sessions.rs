@@ -497,7 +497,7 @@ fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ai::assistant::tools::DraftCard;
+    use crate::tools::DraftCard;
     use serde_json::json;
 
     fn dir(name: &str) -> PathBuf {

@@ -148,14 +148,14 @@ mod tests {
     fn reading(how: &str, limit: Duration, name: &str, bytes: &[u8]) -> Result<Reading, String> {
         let mut command = Command::new(std::env::current_exe().unwrap());
         command
-            .args(["--exact", "ai::assistant::reader::tests::child"])
+            .args(["--exact", "reader::tests::child"])
             .arg("--nocapture")
             .env(CHILD, how);
         let request = Request {
             name: name.into(),
             ..Request::default()
         };
-        tauri::async_runtime::block_on(read_in(command, limit, &request, bytes))
+        crate::tests::block_on(read_in(command, limit, &request, bytes))
     }
 
     #[test]
