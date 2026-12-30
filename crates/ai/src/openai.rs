@@ -570,6 +570,7 @@ mod tests {
             tools: vec![crate::Tool {
                 name: "search_email".into(),
                 description: "Searches mail.".into(),
+                says: false,
                 input_schema: json!({ "type": "object" }),
             }],
             max_tokens: 16000,

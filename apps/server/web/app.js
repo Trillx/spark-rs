@@ -239,7 +239,7 @@ function showView(address, way) {
   const lists = view === "inbox" || view === "list" || view === "search";
   $("scope").classList.toggle("off", !lists);
   scrollTo(0, way === "forward" ? 0 : (scrolled.get(address) ?? 0));
-  if (view === "assistant") openAssistant(address).catch(problem);
+  if (view === "assistant") openAssistant(address, way).catch(problem);
   if (view === "chats") showChats().catch(problem);
   if (view === "settings") {
     showProvider().catch(problem);
@@ -254,6 +254,11 @@ function showTitle() {
   $("back").hidden = root;
   $("back").lastChild.textContent = titleOf(trail.at(-2) ?? "");
 }
+
+// Headings stop under it.
+new ResizeObserver(() => {
+  document.documentElement.style.setProperty("--header", `${document.querySelector("header").offsetHeight}px`);
+}).observe(document.querySelector("header"));
 
 /** Says here too when an email didn't go out: notifications may be off. */
 function tellUnsent() {

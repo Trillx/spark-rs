@@ -1,11 +1,9 @@
 // The AI Assistant: a chat about the user's mail. The server asks the AI
 // provider and writes the answer, which goes on while the phone is asleep;
 // here it's shown as it comes.
-import { bringUpToDate, toast } from "./actions.js";
-import { $, acts, ask, avatar, el, icon, problem, size, still, tell, upload, when } from "./common.js";
-import { writeDraft } from "./compose.js";
+import { AnswerView, forgetEmails } from "./answer.js";
+import { $, acts, ask, el, icon, lines, problem, size, still, tell, upload, when } from "./common.js";
 import { leave, rowGestures } from "./gestures.js";
-import { citedIds, parseAnswer, plainAnswer, revealTo } from "./markdown.js";
 import { bodyOf, conversationOf, fileButton } from "./reader.js";
 import { sheet } from "./sheet.js";
 
@@ -18,8 +16,6 @@ let chat = { id: undefined, about: undefined };
 let about;
 /** The answer being written. */
 let working;
-/** The emails answers have named so far, by id. */
-let emails = new Map();
 
 const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
@@ -50,8 +46,11 @@ export function pickChat(id) {
   localStorage.setItem(KEPT, JSON.stringify({ id, at: Date.now() }));
 }
 
-/** Shows the assistant for `address`: the chat there was, or a new one about another email. */
-export async function openAssistant(address) {
+/**
+ * Shows the assistant for `address`: the chat there was, or a new one about
+ * another email. Going `way` "back" to it, it's where it was left.
+ */
+export async function openAssistant(address, way) {
   const id = Number(ASSISTANT.exec(address)[1]) || undefined;
   about = id && { id, subject: "" };
   showAbout();
@@ -60,7 +59,7 @@ export async function openAssistant(address) {
     const last = !id && remembered();
     if (last) await openChat(last).catch(() => newChat());
     else newChat();
-  }
+  } else if (way !== "back" || pinsLater) pin("instant");
   if (!id) return;
   try {
     const { subject, emails: all } = await conversationOf(id);
@@ -85,7 +84,7 @@ function newChat() {
   working?.drop();
   working = undefined;
   chat = { id: undefined, about: about?.id };
-  emails = new Map();
+  forgetEmails();
   localStorage.removeItem(KEPT);
   $("chat").replaceChildren();
   files = [];
@@ -94,25 +93,33 @@ function newChat() {
   greet();
 }
 
+const answerView = (answer, live) =>
+  new AnswerView(answer, {
+    live,
+    ask: send,
+    decide: (card, approve) => ask("POST", `/api/chats/${chat.id}/card`, { card, approve }),
+    grew,
+  });
+
 /** Shows saved chat `id`, and the rest of its answer as it's written. */
 async function openChat(id) {
   const { entries } = await ask("GET", `/api/chats/${id}`);
   working?.drop();
   working = undefined;
   chat = { id, about: about?.id };
-  emails = new Map();
+  forgetEmails();
   remember();
   const last = entries.at(-1)?.answer;
   const shown = entries.map(({ role, text, files: sent, answer }) =>
-    role === "user" ? question(text, sent) : new AnswerView(answer, answer === last && answer.status === "working"),
+    role === "user" ? { box: question(text, sent) } : answerView(answer, answer === last && answer.status === "working"),
   );
-  $("chat").replaceChildren(...shown.map((one) => one.box ?? one));
+  $("chat").replaceChildren(...shown.map(({ box }) => box));
   if (last?.status === "working") {
     working = shown.at(-1);
     follow(working, id, entries.length);
   }
   showWorking();
-  toEnd();
+  pin("instant");
 }
 
 /** What a new chat shows. */
@@ -138,6 +145,20 @@ function greet() {
     ...hints,
   );
   $("chat").replaceChildren(hello);
+  grew();
+  if (!about) showRecent(hello).catch(() => {});
+}
+
+/** The chats to go on with, under what a new one shows. */
+async function showRecent(hello) {
+  const chats = (await ask("GET", "/api/chats")).slice(0, 3);
+  if (!chats.length || !hello.isConnected) return;
+  const rows = chats.map(({ id, title, updated }) => {
+    const row = el("button", "choice", icon("history"), el("span", "name", title), el("time", "", when(updated)));
+    acts(row, "click", () => openChat(id));
+    return row;
+  });
+  hello.append(el("h3", "", "Go on with"), el("div", "card recent", ...rows));
 }
 
 // ---- asking ----
@@ -158,7 +179,7 @@ async function send(text) {
   const sent = files;
   for (const notice of $("chat").querySelectorAll(".hello, .setup")) notice.remove();
   const asked = question(text, sent);
-  const view = (working = new AnswerView({ blocks: [], steps: [], emails: [], status: "working" }, true));
+  const view = (working = answerView({ blocks: [], steps: [], emails: [], status: "working" }, true));
   $("chat").append(asked, view.box);
   files = [];
   showFiles();
@@ -166,7 +187,7 @@ async function send(text) {
   grow();
   $("question").blur();
   showWorking();
-  toEnd(true);
+  pin("smooth");
   const entries = $("chat").children.length;
   try {
     const { id } = await ask("POST", "/api/chats", {
@@ -186,6 +207,7 @@ async function send(text) {
     if (working !== view) return;
     working = undefined;
     // As it was, to be sent again.
+    view.drop();
     asked.remove();
     view.box.remove();
     files = sent;
@@ -205,33 +227,37 @@ function notSetUp(why) {
   go.href = "#settings-ai";
   $("chat").querySelector(".setup")?.remove();
   $("chat").append(el("div", "card setup", el("strong", "", "Set up AI first"), el("p", "quiet", why), go));
-  toEnd(true);
+  $("chat").lastChild.scrollIntoView({ block: "nearest" });
 }
 
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
-/** Ends the request for more of an answer, for a new one. */
+/** Ends the connection an answer comes over, for a new one. */
 let ends;
 
 /** Shows the answer in chat `id` as it's written, until it's done. The phone may sleep meanwhile. */
 async function follow(view, id, entries) {
-  let seen = 0;
   let missed = 0;
+  let slept = false;
   while (view === working) {
     // Asleep, the phone gets a notification instead.
-    if (document.hidden) await new Promise((seen) => document.addEventListener("visibilitychange", seen, { once: true }));
+    if (document.hidden) {
+      await new Promise((seen) => document.addEventListener("visibilitychange", seen, { once: true }));
+      slept = true;
+      continue;
+    }
     ends = new AbortController();
-    const late = setTimeout(() => ends.abort(), 40_000);
     try {
-      const more = await ask("GET", `/api/chats/${id}/answer?seen=${seen}`, undefined, ends.signal);
-      if (view !== working) return;
-      // Asked on, from another device.
-      if (more.entries !== entries) return void (await openChat(id));
-      ({ seen } = more);
-      missed = 0;
-      if (more.answer.status !== "working") working = undefined;
-      view.update(more.answer);
-      if (!working) showWorking();
-      else await pause(40);
+      for await (const { entries: many, answer, text } of lines(`/api/chats/${id}/live`, ends)) {
+        if (view !== working) return;
+        // Asked on, from another device.
+        if (answer && many !== entries) return void (await openChat(id));
+        missed = 0;
+        if (answer && answer.status !== "working") working = undefined;
+        if (answer) view.update(answer, slept);
+        else view.more(text);
+        slept = false;
+        if (!working) return showWorking();
+      }
     } catch (error) {
       if (view !== working) return;
       if (error.status) {
@@ -240,10 +266,9 @@ async function follow(view, id, entries) {
         return showWorking();
       }
       if (++missed > 2) view.waits("Can't reach your server. Trying again");
-      await pause(Math.min(500 * missed, 4_000));
-    } finally {
-      clearTimeout(late);
     }
+    // It ended early: the server was restarted, or the connection was lost.
+    if (view === working) await pause(Math.min(500 * missed + 100, 4_000));
   }
 }
 document.addEventListener("visibilitychange", () => {
@@ -282,26 +307,75 @@ function showWorking() {
   $("chat-new").disabled = !$("chat").querySelector(".question");
 }
 
-// ---- the page follows what's written ----
+// ---- where the page is ----
+
+// A question goes to the top of the page, and its answer comes in under it
+// without anything moving, so it can be read from the start. What's further
+// down than the page shows is a tap on the arrow away, which then keeps up.
 
 const page = document.documentElement;
-const left = () => page.scrollHeight - innerHeight - scrollY;
-/** Whether the end of the chat is in sight, so what's added is followed. */
-let atEnd = true;
+/** Room over the question at the top, and under the end of the chat. */
+const OVER = 4;
+const UNDER = 12;
+/** Whether the page keeps up with the end of the answer. */
+let keepsUp = false;
+/** The last question goes to the top once the chat is on the page. */
+let pinsLater = false;
 
 const isOpen = () => !$("assistant").hidden;
-addEventListener("scroll", () => isOpen() && (atEnd = left() < 60), { passive: true });
-
-function toEnd(now) {
-  if (now) atEnd = true;
-  if (atEnd && isOpen()) scrollTo(0, page.scrollHeight);
+const asked = () => [...$("chat").querySelectorAll(".question")].at(-1);
+const top = () => document.querySelector("header").getBoundingClientRect().bottom;
+/** How far the end of the chat is under what shows of the page. */
+function under() {
+  const end = $("chat").lastElementChild?.lastElementChild ?? $("chat").lastElementChild;
+  return end ? end.getBoundingClientRect().bottom + UNDER - $("asker").getBoundingClientRect().top : 0;
 }
+
+/** Has the last question at the top of the page, with room under it for its answer. */
+function pin(behavior) {
+  keepsUp = false;
+  const question = asked();
+  pinsLater = !!question && !isOpen();
+  if (!question || pinsLater) return;
+  for (const says of $("chat").querySelectorAll(".says")) says.style.minHeight = "";
+  makeRoom();
+  scrollTo({ top: scrollY + question.getBoundingClientRect().top - top() - OVER, behavior: still() ? "instant" : behavior });
+  grew();
+}
+
+/** Makes the last answer tall enough for its question to be at the top. */
+function makeRoom() {
+  const answer = $("chat").lastElementChild;
+  const question = asked();
+  if (!question || !answer?.matches(".says")) return;
+  answer.style.minHeight = "";
+  const at = scrollY + question.getBoundingClientRect().top - top() - OVER;
+  const lacks = at + page.clientHeight - page.scrollHeight;
+  if (lacks > 0) answer.style.minHeight = `${answer.offsetHeight + lacks}px`;
+}
+
+/** There may be more of the chat than there was. */
+function grew() {
+  if (!isOpen()) return;
+  const more = under();
+  $("to-end").hidden = keepsUp || more < 40;
+  if (keepsUp && more > 0) scrollBy(0, Math.ceil(more * 0.2));
+}
+
+$("to-end").addEventListener("click", () => {
+  scrollBy({ top: under(), behavior: still() ? "instant" : "smooth" });
+  // Once it's there.
+  if (working) setTimeout(() => (keepsUp = !!working), 400);
+});
+for (const event of ["touchmove", "wheel"]) addEventListener(event, () => (keepsUp = false), { passive: true });
+addEventListener("scroll", grew, { passive: true });
 
 new ResizeObserver(() => {
   page.style.setProperty("--asker", `${$("asker").offsetHeight}px`);
-  toEnd();
+  grew();
 }).observe($("asker"));
-visualViewport?.addEventListener("resize", () => toEnd());
+// The keyboard comes and goes, and the phone is turned.
+visualViewport?.addEventListener("resize", () => isOpen() && requestAnimationFrame(() => (makeRoom(), grew())));
 
 // A finger on the chat puts the keyboard away.
 $("chat").addEventListener("touchmove", () => $("question").blur(), { passive: true });
@@ -315,253 +389,6 @@ function question(text, sent = []) {
     return el("span", "file", shown || icon("clip"), el("span", "name", name));
   });
   return el("div", "question", ...chips, text && el("p", "", text));
-}
-
-// ---- answers ----
-
-/** How often the text goes on, and at least how much. */
-const PACE_MS = 30;
-const PACE_CHARS = 4;
-/** Text that has stopped for this long means it's at something else. */
-const QUIET_MS = 500;
-
-/** An answer: its text at an even pace, then its cards, and what it's based on once it's done. */
-class AnswerView {
-  constructor(answer, live) {
-    this.box = el("article", "says");
-    this.parts = [];
-    this.shown = live ? 0 : Infinity;
-    this.grown = 0;
-    this.done = answer.blocks.filter(isDone).length;
-    if (live) this.timer = setInterval(() => this.step(), PACE_MS);
-    this.update(answer);
-  }
-
-  get text() {
-    return this.answer.blocks.map((b) => (b.type === "text" ? b.text : "")).join("");
-  }
-
-  update(answer) {
-    const before = this.answer && this.text.length + this.answer.blocks.length;
-    this.answer = answer;
-    this.waiting = undefined;
-    for (const email of answer.emails) emails.set(email.id, email);
-    if (this.text.length + answer.blocks.length !== before) this.grown = Date.now();
-    // A change that was approved is made.
-    const done = answer.blocks.filter(isDone).length;
-    if (done > this.done) bringUpToDate();
-    this.done = done;
-    if (still()) this.shown = this.text.length;
-    this.draw();
-  }
-
-  /** Says what it waits for, in place of what the assistant is doing. */
-  waits(what) {
-    this.waiting = what;
-    this.draw();
-  }
-
-  step() {
-    const { text } = this;
-    const complete = this.answer.status !== "working";
-    if (this.shown < text.length) {
-      // Quicker the further behind it is.
-      const pace = Math.max(PACE_CHARS, Math.ceil((text.length - this.shown) / 12));
-      this.shown = revealTo(text, this.shown, pace, complete);
-    } else if (complete) this.drop();
-    this.draw();
-  }
-
-  drop() {
-    clearInterval(this.timer);
-    this.timer = undefined;
-    this.shown = Infinity;
-  }
-
-  draw() {
-    const { answer, text } = this;
-    // A refusal takes back what came.
-    const visible = Math.min(this.shown, text.length);
-    const complete = answer.status !== "working" && visible >= text.length;
-    const cited = citedIds(text).filter((id) => emails.has(id));
-    let budget = visible;
-    const parts = [];
-    for (const block of answer.blocks) {
-      if (block.type === "text") {
-        const piece = block.text.slice(0, Math.max(0, budget));
-        budget -= block.text.length;
-        if (piece.trim()) parts.push([`${cited.length} ${piece}`, () => showText(piece, cited)]);
-      } else if (budget >= 0) parts.push([JSON.stringify(block.card), () => showCard(block.card)]);
-    }
-    const asks = answer.blocks.some((b) => b.type === "card" && b.card.state === "waiting");
-    const quiet = !text || Date.now() - this.grown > QUIET_MS;
-    if (this.waiting) parts.push([this.waiting, () => thinks(this.waiting)]);
-    else if (answer.status === "working" && visible >= text.length && quiet && !asks) {
-      const doing = answer.steps.at(-1) ?? "Thinking";
-      parts.push([doing, () => thinks(doing)]);
-    }
-    if (complete) parts.push([JSON.stringify([answer.status, answer.message, answer.steps.length]), () => showEnd(answer, text, cited)]);
-    this.box.ariaBusy = String(!complete);
-    this.show(parts);
-  }
-
-  /** Puts `parts` ([key, make]) in the box, those that stayed the same left as they are. */
-  show(parts) {
-    const same = (key, i) => this.parts[i]?.key === key;
-    if (parts.length === this.parts.length && parts.every(([key], i) => same(key, i))) return;
-    this.parts = parts.map(([key, make], i) => (same(key, i) ? this.parts[i] : { key, made: make() }));
-    for (const [i, { made }] of this.parts.entries()) {
-      const there = this.box.children[i];
-      if (there === made) continue;
-      if (there) there.replaceWith(made);
-      else this.box.append(made);
-    }
-    while (this.box.children.length > this.parts.length) this.box.lastElementChild.remove();
-    toEnd();
-  }
-}
-
-const isDone = (block) => block.type === "card" && block.card.state === "done";
-
-const thinks = (doing) => el("p", "thinks", el("span", "orb"), el("span", "", doing));
-
-/** Markdown as elements, `cited` emails' marks as links to them. */
-function showText(text, cited) {
-  const line = (parts) =>
-    parts.map((part) => {
-      if (part.kind === "text") return part.text;
-      if (part.kind === "strong" || part.kind === "em") return el(part.kind, "", ...line(part.children));
-      if (part.kind === "code") return el("code", "", part.text);
-      if (part.kind === "link") {
-        const link = el("a", "", ...line(part.children));
-        const to = /^mailto:([^?]+)/i.exec(part.href);
-        if (to) link.href = `#compose-${to[1]}`;
-        else Object.assign(link, { href: part.href, target: "_blank", rel: "noreferrer" });
-        return link;
-      }
-      const email = emails.get(part.id);
-      if (!email) return "";
-      const number = cited.indexOf(part.id) + 1;
-      const link = el("a", "cite", String(number));
-      link.href = `#mail-${part.id}`;
-      link.ariaLabel = `Source ${number}: ${email.subject || "No subject"}`;
-      return link;
-    });
-  const all = (blocks) =>
-    blocks.map((block) => {
-      if (block.kind === "p") {
-        const lines = block.lines.flatMap((parts, i) => [...(i ? [el("br")] : []), ...line(parts)]);
-        return el("p", block.strong ? "strong" : "", ...lines);
-      }
-      if (block.kind === "list") {
-        const list = el(block.ordered ? "ol" : "ul", "", ...block.items.map((item) => el("li", "", ...all(item))));
-        if (block.ordered) list.start = block.start;
-        return list;
-      }
-      if (block.kind === "quote") return el("blockquote", "", ...all(block.blocks));
-      return el("pre", "", block.text);
-    });
-  return el("div", "words", ...all(parseAnswer(text)));
-}
-
-/** What follows a finished answer: its files, what it did, how it ended, and its sources. */
-function showEnd({ files: read, steps, status, message }, text, cited) {
-  const end = el("div", "end");
-  for (const { email, index, name, mime, size: bytes } of read ?? []) {
-    // A picture in an email's text opens with the email.
-    if (index !== undefined) end.append(fileButton(email, { name, mime, size: bytes }, index));
-  }
-  if (status === "failed" || status === "refused") {
-    const why = el("p", "bad", message ?? "Something went wrong. Please try again.");
-    why.role = "alert";
-    end.append(why);
-    if (status === "failed" && /AI|provider|API key|model/i.test(message ?? "")) {
-      const go = el("a", "", "Open Settings");
-      go.href = "#settings-ai";
-      end.append(go);
-    }
-  }
-  if (status === "stopped") end.append(el("p", "quiet", "Stopped"));
-  if (status === "truncated") end.append(el("p", "quiet", "Cut off at the length limit"));
-  if (steps.length) {
-    const did = steps.map((step) => el("li", "", step));
-    end.append(
-      el("details", "steps", el("summary", "", `Worked on ${steps.length === 1 ? "1 step" : `${steps.length} steps`}`), el("ul", "", ...did)),
-    );
-  }
-  if (cited.length) {
-    const rows = cited.map((id, i) => {
-      const { from, address, subject, date } = emails.get(id);
-      const names = el("span", "name", el("strong", "", from || address), el("span", "quiet", subject || "No subject"));
-      const row = el("a", "choice", avatar(from || address, address.toLowerCase()), names, date && el("time", "", when(date)), el("span", "cite", String(i + 1)));
-      row.href = `#mail-${id}`;
-      return row;
-    });
-    end.append(el("details", "sources", el("summary", "", `Sources (${cited.length})`), el("div", "card", ...rows)));
-  }
-  if (text.trim()) {
-    const copy = el("button", "copy", icon("copy"), "Copy");
-    acts(copy, "click", async () => {
-      await navigator.clipboard.writeText(plainAnswer(text, cited));
-      toast("Copied", { ms: 2_000 });
-    });
-    end.append(copy);
-  }
-  return end;
-}
-
-/** Emails a card names before it says how many more there are. */
-const NAMED = 5;
-
-function showCard(card) {
-  if (card.type === "draft") return showDraft(card.draft);
-  const { id, title, event, senders, state, note } = card;
-  const made = el("section", "card offer", el("strong", "", title));
-  if (event) {
-    const { title: name, when: at, location: place, calendar } = event;
-    made.append(el("div", "event", el("strong", "", name), ...[at, place, calendar].filter(Boolean).map((t) => el("span", "quiet", t))));
-  }
-  for (const { from, address, subject } of card.emails.slice(0, NAMED)) {
-    made.append(el("p", "names", el("strong", "", from || address), ` ${subject || "No subject"}`));
-  }
-  if (card.emails.length > NAMED) made.append(el("p", "quiet", `and ${card.emails.length - NAMED} more`));
-  for (const sender of senders) made.append(el("p", "names", sender));
-  if (state !== "waiting") {
-    const how = { done: "Done", skipped: "Skipped", failed: `Couldn't do it: ${note ?? ""}` }[state];
-    made.append(el("p", state === "failed" ? "bad" : `quiet how ${state}`, state === "done" && icon("done"), how));
-    return made;
-  }
-  const choose = (label, approve, look) => {
-    const button = el("button", look, label);
-    button.addEventListener("click", async () => {
-      problem();
-      for (const each of buttons.children) each.disabled = true;
-      try {
-        await ask("POST", `/api/chats/${chat.id}/card`, { card: id, approve });
-      } catch (error) {
-        for (const each of buttons.children) each.disabled = false;
-        problem(error);
-      }
-    });
-    return button;
-  };
-  const buttons = el("div", "buttons", choose("Approve", true, "primary"), choose("Skip", false, ""));
-  made.append(buttons);
-  return made;
-}
-
-function showDraft(draft) {
-  const { to, cc, subject, body } = draft;
-  const open = el("button", "primary", "Open draft");
-  acts(open, "click", () => writeDraft(draft));
-  return el(
-    "section",
-    "card offer",
-    el("strong", "", subject || "No subject"),
-    el("p", "quiet", `To ${to || "nobody yet"}${cc ? `\nCc ${cc}` : ""}`),
-    el("p", "text", body),
-    el("div", "buttons", open),
-  );
 }
 
 // ---- files to ask about ----

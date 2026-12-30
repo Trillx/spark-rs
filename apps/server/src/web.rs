@@ -3,16 +3,18 @@
 //! which browsers want for notifications.
 
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, LazyLock};
 
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Extension, Json, Router};
+use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use spark_mail::draft::{Draft, MAX_ATTACHMENTS_BYTES};
@@ -109,7 +111,7 @@ pub fn app(server: Arc<Server>) -> Router {
         .route("/api/ai/models", get(models))
         .route("/api/chats", get(chats).post(ask_assistant))
         .route("/api/chats/{id}", get(chat).delete(delete_chat))
-        .route("/api/chats/{id}/answer", get(more))
+        .route("/api/chats/{id}/live", get(live))
         .route("/api/chats/{id}/stop", post(stop))
         .route("/api/chats/{id}/away", post(away))
         .route("/api/chats/{id}/card", post(decide))
@@ -196,6 +198,16 @@ const FILES: &[(&str, &str, &[u8])] = &[
         "/markdown.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../web/markdown.js"),
+    ),
+    (
+        "/answer.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../web/answer.js"),
+    ),
+    (
+        "/words.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../web/words.js"),
     ),
     (
         "/assistant.js",
@@ -920,22 +932,15 @@ async fn delete_chat(State(server): State<Arc<Server>>, Path(id): Path<String>) 
     Ok(Json(json!({})))
 }
 
-#[derive(Deserialize)]
-struct Seen {
-    #[serde(default)]
-    seen: u64,
-}
-
-/// The answer being written in a chat, once there's more of it than `seen`.
-async fn more(
+/// The answer being written in a chat, as it's written (`Server::answer_live`).
+async fn live(
     State(server): State<Arc<Server>>,
     Path(id): Path<String>,
-    Query(Seen { seen }): Query<Seen>,
-) -> Answer {
-    let (entries, seen, answer) = server.ai.more(&id, seen).await.map_err(failed)?;
-    Ok(Json(
-        json!({"entries": entries, "seen": seen, "answer": answer}),
-    ))
+) -> Result<Response, Failed> {
+    let lines = server.answer_live(id).map_err(failed)?;
+    let body = Body::from_stream(lines.map(Ok::<_, Infallible>));
+    let kind = [(header::CONTENT_TYPE, "application/x-ndjson")];
+    Ok((kind, body).into_response())
 }
 
 /// Stops the answer being written.
@@ -1109,7 +1114,7 @@ mod tests {
             (Method::POST, "/api/chats", Some(json!({"text": "Hi"}))),
             (Method::GET, "/api/chats/c1", None),
             (Method::DELETE, "/api/chats/c1", None),
-            (Method::GET, "/api/chats/c1/answer", None),
+            (Method::GET, "/api/chats/c1/live", None),
             (Method::POST, "/api/chats/c1/stop", None),
             (Method::POST, "/api/chats/c1/away", None),
             (
@@ -1491,27 +1496,42 @@ mod tests {
         // Left with the answer on its way, and back again.
         let (status, _) = ask(Method::POST, &format!("{path}/away"), None).await;
         assert_eq!(status, StatusCode::OK);
-        go.notify_one();
+        // The answer, once it's done or asks for something, and the lines it came in.
         let answer = async || {
-            let mut seen = 0;
+            let mut request = Client::new()
+                .get(format!("http://{at}{path}/live"))
+                .bearer_auth(&credential)
+                .send()
+                .await
+                .unwrap();
+            let (mut lines, mut text) = (0, String::new());
             loop {
-                let more = format!("{path}/answer?seen={seen}");
-                let (_, now) = ask(Method::GET, &more, None).await;
-                let card = &now["answer"]["blocks"][0]["card"];
-                if now["answer"]["status"] != "working" || card["state"] == "waiting" {
-                    return now;
+                let chunk = request.chunk().await.unwrap().expect("ends once it's done");
+                text.push_str(std::str::from_utf8(&chunk).unwrap());
+                while let Some((line, rest)) = text.split_once('\n') {
+                    let now: Value = serde_json::from_str(line).unwrap();
+                    text = rest.to_owned();
+                    lines += 1;
+                    // The provider goes on once the phone looks.
+                    go.notify_one();
+                    if now["text"].is_string() {
+                        continue;
+                    }
+                    let card = &now["answer"]["blocks"][0]["card"];
+                    if now["answer"]["status"] != "working" || card["state"] == "waiting" {
+                        return (now, lines);
+                    }
                 }
-                assert!(now["seen"].as_u64().unwrap() > seen, "{now}");
-                seen = now["seen"].as_u64().unwrap();
             }
         };
-        let first = answer().await;
+        let (first, lines) = answer().await;
+        assert!(lines > 1, "shown from before it was there");
         assert_eq!(first["entries"], 2);
         assert_eq!(first["answer"]["blocks"][0]["text"], "Hello there");
 
         let mark = format!("Mark email {email} done");
         ask(Method::POST, "/api/chats", question(Some(chat), &mark)).await;
-        let asks = answer().await;
+        let (asks, _) = answer().await;
         let state = || server.engine.store().message(email).unwrap().unwrap().state;
         assert_eq!(state(), spark_store::MessageState::Inbox);
         let card = &asks["answer"]["blocks"][0]["card"]["id"];

@@ -344,6 +344,7 @@ pub fn catalog() -> Vec<Tool> {
     let tool = |name: &str, description: &str, input_schema: Value| Tool {
         name: name.into(),
         description: description.into(),
+        says: false,
         input_schema,
     };
     vec![
@@ -420,6 +421,21 @@ pub fn catalog() -> Vec<Tool> {
             }, "required": ["body"] }),
         ),
     ]
+}
+
+/// What the model answers with where its provider holds its text back until
+/// it's all there: a tool's input comes as it's written.
+pub const ANSWER: &str = "answer";
+
+pub fn answer() -> Tool {
+    Tool {
+        name: ANSWER.into(),
+        description: "Shows the user your answer, exactly as you write it and while you write it. Every answer goes through this, whether or not you used other tools: call it once, on its own and last, with the whole answer, and write nothing before or after it. It doesn't take the place of draft_email for emails or of the tools that make changes.".into(),
+        input_schema: json!({ "type": "object", "properties": {
+            "text": { "type": "string", "description": "The whole answer, in Markdown, with its citations." },
+        }, "required": ["text"] }),
+        says: true,
+    }
 }
 
 /// Runs a tool, or gets a card ready for the ones that wait on the user.

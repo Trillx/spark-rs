@@ -166,6 +166,7 @@ async fn anthropic_conversation_with_a_tool_call() {
         tools: vec![Tool {
             name: "search_email".into(),
             description: "Searches mail.".into(),
+            says: false,
             input_schema: serde_json::json!({ "type": "object" }),
         }],
         max_tokens: 1000,

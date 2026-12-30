@@ -41,6 +41,34 @@ export const tell = (path) =>
 
 export const ask = async (method, path, body, signal) => (await request(method, path, body, signal)).json();
 
+/** The server says something at least this often on a connection that's alive. */
+const SILENCE_MS = 25_000;
+
+/** What the server says on `path` as it says it, a line of JSON at a time, until `ends` (an AbortController) is aborted. */
+export async function* lines(path, ends) {
+  let late;
+  const heard = () => {
+    clearTimeout(late);
+    late = setTimeout(() => ends.abort(), SILENCE_MS);
+  };
+  heard();
+  try {
+    const reader = (await request("GET", path, undefined, ends.signal)).body.pipeThrough(new TextDecoderStream()).getReader();
+    let text = "";
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) return;
+      heard();
+      const all = (text + value).split("\n");
+      text = all.pop();
+      for (const line of all) if (line) yield JSON.parse(line);
+    }
+  } finally {
+    clearTimeout(late);
+    ends.abort();
+  }
+}
+
 export const download = async (path) => (await request("GET", path)).blob();
 
 /** Takes a file to the server, telling `progress` how much of it is there (0 to 1). Resolves to its name there. */

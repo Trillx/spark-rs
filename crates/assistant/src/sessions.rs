@@ -756,6 +756,7 @@ mod tests {
         let tool = |description: &str| Tool {
             name: "read_email".into(),
             description: description.into(),
+            says: false,
             input_schema: json!({ "type": "object" }),
         };
         let (old, new) = (

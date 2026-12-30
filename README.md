@@ -498,6 +498,8 @@ it with its attachments. Fingers do the rest:
 - **Hold** one, or tap its circle, to choose several.
 - **Pull down** to look for new mail now.
 - The check on a card marks everything in it done.
+- **Tap a card's heading** to fold it away. Folded, it says how many emails it
+  has and who wrote, and it stays that way until you tap it again.
 
 People who write for the first time wait in New senders: swipe right to accept
 one, or left to block them, or use the buttons. Mail from someone you block goes
@@ -516,11 +518,13 @@ off.
 find things in your mail and calendar, sum up what's unread or read a photo or
 file you attach; its answers link to the emails they're based on. It writes
 drafts for you to open and send, and asks before it changes anything. Ask AI
-under an open email asks about that one. An answer goes on while the phone is
-locked, and a notification says when it's there. Past chats stay under the clock. To set it up, open the gear's
-settings, paste your key under AI Assistant and tap Save. The server keeps its
-own copy of the key, encrypted: your PC's isn't used, and neither shows the
-other's chats.
+under an open email asks about that one. You read an answer while it's being
+written. Under it are the emails it used, what it did to find out, Copy, and
+what you might ask next. An answer goes on while the phone is locked, and a
+notification says when it's there. A new chat lists the last few to go on with,
+and the rest are under the clock. To set it up, open the gear's settings, paste
+your key under AI Assistant and tap Save. The server keeps its own copy of the
+key, encrypted: your PC's isn't used, and neither shows the other's chats.
 
 What you do reaches your PC through your mail servers, a few seconds later, and
 can be undone until then.

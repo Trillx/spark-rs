@@ -29,7 +29,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use spark_ai::{
-    AiClient, AiError, ConversationRequest, FilePart, Part, Reply, Role, StopReason, Turn,
+    AiClient, AiError, ConversationRequest, FilePart, Part, Reply, Role, StopReason, Tool, Turn,
+    spoken,
 };
 use spark_documents::{Reading, Request, Shown};
 use spark_mail::attachment::AttachmentData;
@@ -411,7 +412,7 @@ impl Assistant {
                 now,
             ),
         };
-        chat.resume(tools_mark(&tools::catalog()));
+        chat.resume(tools_mark(&tools_for(&client)));
         let taken = attached::take(&self.sessions, &mut chat, files, |email, index| {
             let files = tools::files(&app.engine().store(), email);
             let found = files.into_iter().find(|f| f.file.index == Some(index));
@@ -564,6 +565,17 @@ trait Model {
     ) -> Result<Reply, AiError>;
     /// Whether its provider takes PDFs.
     fn reads_pdfs(&self) -> bool;
+    /// Whether what it writes after a tool's result comes all at once.
+    fn holds_text(&self) -> bool;
+}
+
+/// What the model can use.
+fn tools_for(model: &impl Model) -> Vec<Tool> {
+    let mut tools = tools::catalog();
+    if model.holds_text() {
+        tools.push(tools::answer());
+    }
+    tools
 }
 
 impl Model for AiClient {
@@ -577,6 +589,10 @@ impl Model for AiClient {
 
     fn reads_pdfs(&self) -> bool {
         self.config().reads_pdfs()
+    }
+
+    fn holds_text(&self) -> bool {
+        self.config().holds_text()
     }
 }
 
@@ -723,7 +739,9 @@ async fn answer(
     live: &Live,
     emit: &(impl Fn(AssistantEvent) + Sync),
 ) -> (Status, Option<String>) {
-    let tools = tools::catalog();
+    let tools = tools_for(model);
+    // A chat may have calls of it from when another model was chosen.
+    let answers = tools.iter().any(|t| t.name == tools::ANSWER);
     let mut sees = Sees {
         pictures: true,
         pdfs: model.reads_pdfs(),
@@ -775,15 +793,37 @@ async fn answer(
                     role: Role::User,
                     parts: Vec::new(),
                 });
+                let mut answered = true;
                 for (id, name, input) in calls {
-                    run_tool(host, live, emit, sees, &id, &name, &input).await;
+                    if answers && name == tools::ANSWER {
+                        answered &= heard(live, &id, &input);
+                    } else {
+                        answered = false;
+                        run_tool(host, live, emit, sees, &id, &name, &input).await;
+                    }
                     host.save(live);
+                }
+                if answered {
+                    return (Status::Done, None);
                 }
             }
             StopReason::MaxTokens => {
-                // Cut-off tool calls can't run, and would need results.
+                // Cut-off tool calls can't run, and would need results. An
+                // answer counts as far as it came.
                 let mut turn = reply.turn;
-                turn.parts.retain(|p| !matches!(p, Part::ToolCall { .. }));
+                for part in &mut turn.parts {
+                    if let Part::ToolCall { name, input, .. } = part
+                        && answers
+                        && name == tools::ANSWER
+                    {
+                        *part = Part::text(said(input));
+                    }
+                }
+                turn.parts.retain(|p| match p {
+                    Part::ToolCall { .. } => false,
+                    Part::Text { text } => !text.is_empty(),
+                    _ => true,
+                });
                 if !turn.parts.is_empty() {
                     live.push_turn(turn);
                 }
@@ -1127,6 +1167,30 @@ async fn open_file(
     }
 }
 
+/// What a call to the tool for answers says, which the user has seen as it
+/// was written.
+fn said(input: &Value) -> String {
+    match input {
+        Value::String(cut) => spoken(cut),
+        input => input["text"].as_str().unwrap_or_default().to_owned(),
+    }
+}
+
+/// Takes a call to the tool for answers. Returns whether it said something:
+/// then the answer is done.
+fn heard(live: &Live, id: &str, input: &Value) -> bool {
+    let done = !said(input).trim().is_empty();
+    let result = if done {
+        "The user has read it."
+    } else {
+        "There was no text in it, so the user saw nothing."
+    };
+    live.push_result(
+        Part::invalid_input(id, input).unwrap_or_else(|| result_part(id, result.into(), !done)),
+    );
+    done
+}
+
 /// Runs one tool call and puts its result in the chat for the model.
 /// Changes wait for the user's decision on their card.
 async fn run_tool(
@@ -1347,6 +1411,7 @@ mod tests {
         replies: Mutex<VecDeque<Step>>,
         seen: Mutex<Vec<ConversationRequest>>,
         pdfs: bool,
+        holds: bool,
     }
 
     impl Script {
@@ -1355,6 +1420,7 @@ mod tests {
                 replies: Mutex::new(replies.into()),
                 seen: Mutex::default(),
                 pdfs: true,
+                holds: false,
             }
         }
     }
@@ -1380,6 +1446,10 @@ mod tests {
 
         fn reads_pdfs(&self) -> bool {
             self.pdfs
+        }
+
+        fn holds_text(&self) -> bool {
+            self.holds
         }
     }
 
@@ -1820,6 +1890,192 @@ mod tests {
             })
             .collect();
         assert_eq!(streamed, expected);
+    }
+
+    fn answers(id: &str, input: Value) -> Part {
+        call(id, tools::ANSWER, input)
+    }
+
+    /// A script for a model whose provider holds its text back.
+    fn holding(replies: Vec<Step>) -> Script {
+        Script {
+            holds: true,
+            ..Script::new(replies)
+        }
+    }
+
+    #[test]
+    fn an_answer_through_the_tool_for_it_ends_the_turn() {
+        let (host, _) = host();
+        let said = json!({ "text": "Two accounts." });
+        let model = holding(vec![
+            (
+                vec![],
+                reply(
+                    StopReason::ToolUse,
+                    vec![call("t1", "list_accounts", json!({}))],
+                ),
+            ),
+            (
+                vec!["Two ", "accounts."],
+                reply(StopReason::ToolUse, vec![answers("t2", said)]),
+            ),
+            (
+                vec!["Yes."],
+                reply(
+                    StopReason::ToolUse,
+                    vec![answers("t3", json!({ "text": "Yes." }))],
+                ),
+            ),
+        ]);
+        let live = live("How many accounts have I?");
+        let (ended, events) = run(&model, &host, &live);
+        assert_eq!(ended, (Status::Done, None));
+        assert_eq!(text_of(&live), "Two accounts.");
+        // Answering isn't a step, and nothing is asked after it.
+        assert_eq!(live.answer(|a| a.steps.len()), 1);
+        let steps = events
+            .iter()
+            .filter(|e| matches!(e, AssistantEvent::Step { .. }));
+        assert_eq!(steps.count(), 1);
+        assert_eq!(model.seen.lock().unwrap().len(), 2);
+        assert_eq!(host.saves.load(Ordering::Relaxed), 2);
+
+        // The chat goes on from there, each call with its result.
+        {
+            let mut session = live.session.lock().unwrap();
+            session.turns.push(Turn::user("Are you sure?"));
+            session.entries.push(Entry::User {
+                text: "Are you sure?".into(),
+                files: Vec::new(),
+            });
+            session.answer();
+        }
+        let (ended, _) = run(&model, &host, &live);
+        assert_eq!(ended, (Status::Done, None));
+        assert_eq!(text_of(&live), "Yes.");
+        let seen = model.seen.lock().unwrap();
+        let turns = &seen[2].turns;
+        assert_eq!(turns[turns.len() - 1].text(), "Are you sure?");
+        assert!(matches!(
+            &turns[turns.len() - 2].parts[..],
+            [Part::ToolResult { id, is_error: false, .. }] if id == "t2"
+        ));
+        assert!(
+            seen.iter()
+                .all(|r| r.tools.iter().any(|t| t.name == tools::ANSWER && t.says))
+        );
+    }
+
+    #[test]
+    fn an_answer_that_says_nothing_or_comes_with_a_lookup_isnt_the_last_word() {
+        let (host, _) = host();
+        let model = holding(vec![
+            (
+                vec![],
+                reply(
+                    StopReason::ToolUse,
+                    vec![answers("t1", json!({ "text": " " }))],
+                ),
+            ),
+            (
+                vec![],
+                reply(StopReason::ToolUse, vec![answers("t2", json!({}))]),
+            ),
+            (
+                vec!["Looking."],
+                reply(
+                    StopReason::ToolUse,
+                    vec![
+                        answers("t3", json!({ "text": "Looking." })),
+                        call("t4", "list_accounts", json!({})),
+                    ],
+                ),
+            ),
+            // Cut off, but the user saw it.
+            (
+                vec!["Two"],
+                reply(
+                    StopReason::ToolUse,
+                    vec![answers("t5", json!("{\"text\": \"Two"))],
+                ),
+            ),
+        ]);
+        let live = live("How many accounts have I?");
+        let (ended, _) = run(&model, &host, &live);
+        assert_eq!(ended, (Status::Done, None));
+        assert_eq!(text_of(&live), "Looking.\n\nTwo");
+        let session = live.session.lock().unwrap();
+        let errors: Vec<(&str, bool)> = session
+            .turns
+            .iter()
+            .flat_map(|t| &t.parts)
+            .filter_map(|p| match p {
+                Part::ToolResult { id, is_error, .. } => Some((id.as_str(), *is_error)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            errors,
+            [
+                ("t1", true),
+                ("t2", true),
+                ("t3", false),
+                ("t4", false),
+                ("t5", true)
+            ]
+        );
+    }
+
+    #[test]
+    fn an_answer_too_long_to_finish_stays_as_far_as_it_came() {
+        let (host, _) = host();
+        let model = holding(vec![(
+            vec!["Once upon"],
+            reply(
+                StopReason::MaxTokens,
+                vec![answers("t1", json!("{\"text\": \"Once upon"))],
+            ),
+        )]);
+        let live = live("Write me a long story");
+        let (ended, _) = run(&model, &host, &live);
+        assert_eq!(ended, (Status::Truncated, None));
+        assert_eq!(text_of(&live), "Once upon");
+        let session = live.session.lock().unwrap();
+        assert_eq!(
+            session.turns.last().unwrap().parts,
+            vec![Part::text("Once upon")]
+        );
+    }
+
+    #[test]
+    fn only_a_model_that_holds_its_text_answers_through_a_tool() {
+        let (host, _) = host();
+        // It saw another model do it earlier in the chat. The user would see
+        // nothing of this.
+        let model = Script::new(vec![
+            (
+                vec![],
+                reply(
+                    StopReason::ToolUse,
+                    vec![answers("t1", json!({ "text": "Two." }))],
+                ),
+            ),
+            (
+                vec!["Two."],
+                reply(StopReason::EndTurn, vec![Part::text("Two.")]),
+            ),
+        ]);
+        let live = live("How many accounts have I?");
+        let (ended, _) = run(&model, &host, &live);
+        assert_eq!(ended, (Status::Done, None));
+        assert_eq!(text_of(&live), "Two.");
+        let seen = model.seen.lock().unwrap();
+        assert!(seen[0].tools.iter().all(|t| !t.says));
+        assert!(matches!(
+            &seen[1].turns[2].parts[..],
+            [Part::ToolResult { is_error: true, .. }]
+        ));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 // The lists: the Inbox's cards, the other lists, and searches. What they show
 // comes from src/mail.rs.
-import { $, acts, ask, avatar, daysTo, el, holdKeys, icon, problem, setPref, when, whenDue } from "./common.js";
+import { $, acts, ask, avatar, daysTo, el, holdKeys, icon, problem, setPref, still, when, whenDue } from "./common.js";
 import { ACTIONS, asTree, decide, leaving, perform, say, swipeAction } from "./actions.js";
 import { during, leave, rowGestures, touching } from "./gestures.js";
 import { sheet } from "./sheet.js";
@@ -92,7 +92,7 @@ class List {
   render() {
     if (!this.data || touching(this.again)) return;
     // Rows say the time for today's mail and the day for the rest.
-    const shown = JSON.stringify([new Date().toDateString(), account, [...leaving], this.data]);
+    const shown = JSON.stringify([new Date().toDateString(), account, [...leaving], [...folded], this.data]);
     if (shown === this.shown) return;
     this.shown = shown;
     this.accounts = new Map(this.data.accounts.map((a) => [a.id, a]));
@@ -261,6 +261,10 @@ export async function copyCode(code) {
 /** How many rows the user wants of the cards they asked for more of. */
 const wanted = {};
 
+/** The cards that show only their heading, by name. */
+const FOLDED = "folded";
+const folded = new Set(JSON.parse(localStorage.getItem(FOLDED) ?? "[]"));
+
 const inbox = new List(
   $("cards"),
   () => `/api/inbox?${query({ ...wanted, account })}`,
@@ -276,21 +280,27 @@ function inboxCard({ card, total, rows }, slot) {
   const staying = inbox.staying(rows);
   if (!staying.length) return "";
   const left = total - (rows.length - staying.length);
+  const shut = folded.has(card);
   const screens = card === "newSenders";
   const all = el("button", "all", icon(screens ? "more" : "done"));
   all.ariaLabel = screens ? "Accept or block all" : `Mark all ${left} in ${CARDS[card]} done`;
   if (screens) acts(all, "click", judgeAll);
-  else all.addEventListener("click", () => doneAll(card, left, made));
-  const title = el(
-    "h2",
-    "",
+  else all.addEventListener("click", () => doneAll(card, left, staying, made));
+  const names = [...new Set(staying.map((row) => row.from || row.address))].slice(0, 5);
+  const fold = el(
+    "button",
+    "fold",
     icon(card === "pinned" ? "pin" : card),
     CARDS[card],
     el("span", "total", left),
-    !["priority", "pinned"].includes(card) && all,
+    shut && el("span", "whose", names.join(", ")),
+    icon("down"),
   );
-  const made = el("section", `card ${card}`, title, ...staying.map(slot));
-  if (rows.length < total) {
+  fold.ariaExpanded = String(!shut);
+  fold.addEventListener("click", () => foldCard(card, made));
+  const title = el("h2", "", fold, !["priority", "pinned"].includes(card) && all);
+  const made = el("section", `card ${card}`, title, ...(shut ? [] : staying.map(slot)));
+  if (rows.length < total && !shut) {
     const more = el("button", "more", `Show more (${total - rows.length})`);
     acts(more, "click", async () => {
       wanted[card] = rows.length + 30;
@@ -300,6 +310,34 @@ function inboxCard({ card, total, rows }, slot) {
   }
   return made;
 }
+
+/** Has a card show only its heading, or all of it again. */
+async function foldCard(card, made) {
+  const shuts = !folded.has(card);
+  const { activeElement } = document;
+  const heading = made.firstElementChild.offsetHeight;
+  if (shuts) {
+    folded.add(card);
+    // What's over the page is out of the way first.
+    const over = $("cards").querySelector(`.${card} h2`).getBoundingClientRect().top - made.getBoundingClientRect().top;
+    if (over > 1) made.scrollIntoView({ block: "start" });
+    made.querySelector(".fold").ariaExpanded = "false";
+    await slide(made, made.offsetHeight, heading);
+  } else folded.delete(card);
+  localStorage.setItem(FOLDED, JSON.stringify([...folded]));
+  inbox.render();
+  const now = $("cards").querySelector(`.${card}`);
+  if (made.contains(activeElement)) now?.querySelector(".fold").focus({ preventScroll: true });
+  if (!shuts && now) await slide(now, heading, now.offsetHeight);
+}
+
+/** Takes a card from one height to another. */
+const slide = (made, from, to) =>
+  still()
+    ? undefined
+    : made
+        .animate([{ height: `${from}px` }, { height: `${to}px` }], { duration: 240, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" })
+        .finished.catch(() => {});
 
 /** Accepts or blocks everyone in New senders. */
 async function judgeAll() {
@@ -316,17 +354,17 @@ async function judgeAll() {
   await refreshLists();
 }
 
-async function doneAll(card, many, section) {
-  if (many > 5) {
+async function doneAll(card, many, rows, section) {
+  // What doesn't show is asked about too.
+  if (many > 5 || folded.has(card)) {
     const sure = await sheet(`Mark all ${many} in ${CARDS[card]} done?`, [
       { label: "Mark all done", value: true, icon: "done" },
     ]);
     if (!sure) return;
   }
   await during(async () => {
-    const slots = [...section.querySelectorAll(".slot")];
-    for (const slot of slots) leaving.add(Number(slot.dataset.id));
-    await Promise.all(slots.map((slot) => leave(slot)));
+    for (const { id } of rows) leaving.add(id);
+    await Promise.all([...section.querySelectorAll(".slot")].map((slot) => leave(slot)));
   });
   redraw();
   const ids = [...leaving];

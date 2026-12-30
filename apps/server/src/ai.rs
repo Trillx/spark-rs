@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use futures_util::{Stream, stream};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use spark_ai::{AiClient, Effort, ProviderConfig};
@@ -25,8 +26,11 @@ use crate::files::Secrets;
 use crate::push::Note;
 use crate::sync::{Server, short_note};
 
-/// How long a phone's request waits for more of an answer.
-const MORE_WAIT: Duration = Duration::from_secs(25);
+/// How long a phone that's shown an answer goes without hearing anything, so
+/// it can tell a slow answer from a lost connection.
+const BEAT: Duration = Duration::from_secs(10);
+/// How long what's written is gathered before it goes to a phone.
+const GATHER: Duration = Duration::from_millis(40);
 
 const PRESETS: [Preset; 3] = [Preset::Anthropic, Preset::OpenAi, Preset::Custom];
 
@@ -195,25 +199,8 @@ impl Ai {
         Ok(models)
     }
 
-    /// The last answer in `chat` once it's not as it was at change `seen`:
-    /// how many entries the chat has, which change this is, and the answer.
-    pub async fn more(&self, chat: &str, seen: u64) -> Result<(usize, u64, Answer), String> {
-        self.away.lock().unwrap().remove(chat);
-        let writing = self.writing.lock().unwrap().get(chat).cloned();
-        let mut change = seen;
-        if let Some(mut changes) = writing {
-            // Done waiting or ended, the answer is what it is.
-            let _ =
-                tokio::time::timeout(MORE_WAIT, changes.wait_for(|change| *change != seen)).await;
-            // Before the answer, which may be newer: that shows again then.
-            change = *changes.borrow();
-        }
-        let (entries, answer) = self.assistant.latest(chat)?;
-        Ok((entries, change, answer))
-    }
-
     /// `device` no longer shows `chat`, whose answer it should be notified
-    /// of, until it asks for `more`.
+    /// of, until it asks for it again.
     pub fn leave(&self, chat: &str, device: u32) {
         let writing = self.writing.lock().unwrap();
         if writing.get(chat).is_some_and(|w| w.has_changed().is_ok()) {
@@ -229,6 +216,59 @@ impl Ai {
         away.remove(chat);
         Some((device, note))
     }
+}
+
+/// An answer as a phone has it, so it's told only what's new.
+struct Told {
+    server: Arc<Server>,
+    chat: String,
+    /// Changes with the answer, and closes when that ends.
+    changes: Option<watch::Receiver<u64>>,
+    entries: usize,
+    answer: Answer,
+}
+
+impl Told {
+    fn whole(&self) -> String {
+        format!(
+            "{}\n",
+            json!({"entries": self.entries, "answer": self.answer})
+        )
+    }
+
+    /// What to tell next, once there is something.
+    async fn next(&mut self) -> Option<String> {
+        loop {
+            let changes = self.changes.as_mut()?;
+            match tokio::time::timeout(BEAT, changes.changed()).await {
+                Err(_) => return Some("\n".into()),
+                Ok(Ok(())) => tokio::time::sleep(GATHER).await,
+                Ok(Err(_)) => self.changes = None,
+            }
+            let (entries, answer) = self.server.ai.assistant.latest(&self.chat).ok()?;
+            if (entries, &answer) == (self.entries, &self.answer) {
+                continue;
+            }
+            let more = added(&self.answer, &answer).filter(|_| entries == self.entries);
+            let more = more.map(|text| format!("{}\n", json!({"text": text})));
+            (self.entries, self.answer) = (entries, answer);
+            return Some(more.unwrap_or_else(|| self.whole()));
+        }
+    }
+}
+
+/// The text that makes `new` of `old`, if that's all there is to it.
+fn added<'a>(old: &Answer, new: &'a Answer) -> Option<&'a str> {
+    let (Block::Text { text: was }, before) = old.blocks.split_last()? else {
+        return None;
+    };
+    let (Block::Text { text: is }, still) = new.blocks.split_last()? else {
+        return None;
+    };
+    let same = before == still
+        && (&old.steps, &old.emails, &old.files) == (&new.steps, &new.emails, &new.files)
+        && (old.status, &old.message) == (new.status, &new.message);
+    is.strip_prefix(was.as_str()).filter(|_| same)
 }
 
 /// The notification for an answer that's there, or that waits for the user.
@@ -299,8 +339,36 @@ impl App for Phone {
 }
 
 impl Server {
+    /// The last answer in `chat` as it's written, until it's done: lines of
+    /// JSON with the whole of it (`entries`, how many the chat has, and
+    /// `answer`), or the `text` that goes on where its last text ended.
+    pub fn answer_live(
+        self: &Arc<Self>,
+        chat: String,
+    ) -> Result<impl Stream<Item = String> + use<>, String> {
+        self.ai.away.lock().unwrap().remove(&chat);
+        // Before the answer, which may be newer.
+        let changes = self.ai.writing.lock().unwrap().get(&chat).cloned();
+        let (entries, answer) = self.ai.assistant.latest(&chat)?;
+        let told = Told {
+            server: self.clone(),
+            chat,
+            changes,
+            entries,
+            answer,
+        };
+        Ok(stream::unfold((told, true), async |(mut told, first)| {
+            let line = if first {
+                told.whole()
+            } else {
+                told.next().await?
+            };
+            Some((line, (told, false)))
+        }))
+    }
+
     /// Asks the assistant for `device`, and returns the chat's id at once.
-    /// `Ai::more` has the answer as it's written.
+    /// `answer_live` has the answer as it's written.
     pub async fn ask_assistant(
         self: &Arc<Self>,
         asked: Asked,
@@ -367,6 +435,36 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_phone_is_told_the_text_that_was_added() {
+        let text = |text: &str| Block::Text { text: text.into() };
+        let old = Answer {
+            blocks: vec![text("Two emails"), text("need")],
+            ..Default::default()
+        };
+        let with = |blocks: &[&str]| Answer {
+            blocks: blocks.iter().map(|t| text(t)).collect(),
+            ..old.clone()
+        };
+        let more = with(&["Two emails", "need you."]);
+        assert_eq!(added(&old, &more), Some(" you."));
+        // Anything else takes the whole answer.
+        assert_eq!(added(&old, &with(&["Two emails", "want"])), None);
+        assert_eq!(added(&old, &with(&["2 emails", "need you"])), None);
+        assert_eq!(added(&old, &with(&["Two emails", "need", "you"])), None);
+        let step = Answer {
+            steps: vec!["Searching your mail".into()],
+            ..more.clone()
+        };
+        assert_eq!(added(&old, &step), None);
+        let done = Answer {
+            status: Status::Done,
+            ..more
+        };
+        assert_eq!(added(&old, &done), None);
+        assert_eq!(added(&Answer::default(), &old), None);
+    }
 
     #[test]
     fn an_answer_notifies_once_its_there_or_needs_the_user() {

@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use crate::{
     AiError, ChatRequest, Completion, ConversationRequest, FilePart, Part, ProviderConfig,
-    ProviderKind, Reply, Role, StopReason, Turn, Usage, sse,
+    ProviderKind, Reply, Role, StopReason, Tool, Turn, Usage, spoken, sse,
 };
 
 pub const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
@@ -21,6 +21,17 @@ fn supports_default_fallback(model: &str) -> bool {
         model,
         "claude-opus-5-5" | "claude-opus-5" | "claude-fable-5-1" | "claude-sonnet-5-5"
     )
+}
+
+/// Models that hold what they write after a tool's result until their turn
+/// is over: only then does the API tell the answer from a note about what
+/// they do next, which is thinking. The ones before Claude Opus 5.5 and
+/// Sonnet 5.5 don't, nor does Haiku.
+pub(crate) fn holds_text(model: &str) -> bool {
+    let streams = ["claude-3", "claude-opus-4", "claude-sonnet-4"];
+    !(model.contains("haiku")
+        || matches!(model, "claude-opus-5" | "claude-sonnet-5")
+        || streams.iter().any(|older| model.starts_with(older)))
 }
 
 pub(crate) fn request(
@@ -268,10 +279,28 @@ pub(crate) struct TurnDecoder {
     /// By index: the block as it started, with deltas applied, and a
     /// tool call's input JSON so far.
     blocks: Vec<Option<(Value, String)>>,
+    /// The tools that say something to the user.
+    says: Vec<String>,
+    /// How much text the block being streamed has said, if it calls one.
+    said: usize,
+    /// Whether anything was said before that block.
+    spoke: bool,
 }
 
 impl TurnDecoder {
-    /// Returns the text this event added, if any.
+    pub fn new(tools: &[Tool]) -> Self {
+        Self {
+            says: tools
+                .iter()
+                .filter(|t| t.says)
+                .map(|t| t.name.clone())
+                .collect(),
+            ..Self::default()
+        }
+    }
+
+    /// Returns the text this event added, if any: the turn's own, or what a
+    /// tool says.
     pub fn handle(&mut self, event: &sse::Event) -> Result<Option<String>, AiError> {
         let v = parse(event)?;
         let index = v["index"].as_u64().map(|i| i as usize);
@@ -281,6 +310,8 @@ impl TurnDecoder {
                     self.blocks.resize(i + 1, None);
                 }
                 self.blocks[i] = Some((v["content_block"].clone(), String::new()));
+                self.spoke |= self.said > 0;
+                self.said = 0;
             }
             (Some("content_block_delta"), Some(i)) => {
                 if let Some(Some((block, input))) = self.blocks.get_mut(i) {
@@ -295,15 +326,44 @@ impl TurnDecoder {
                         Some("thinking_delta") => append(block, "thinking", "thinking"),
                         Some("signature_delta") => block["signature"] = delta["signature"].clone(),
                         Some("input_json_delta") => {
-                            input.push_str(delta["partial_json"].as_str().unwrap_or_default())
+                            input.push_str(delta["partial_json"].as_str().unwrap_or_default());
+                            if self.says.iter().any(|name| block["name"] == **name) {
+                                let text = spoken(input);
+                                return Ok(self.say(&text));
+                            }
                         }
                         _ => {}
                     }
                 }
             }
+            (Some("content_block_stop"), Some(i)) => {
+                // Something else came before the text in the input.
+                if let Some(Some((block, input))) = self.blocks.get(i)
+                    && self.says.iter().any(|name| block["name"] == **name)
+                    && let Ok(input) = serde_json::from_str::<Value>(input)
+                    && let Some(text) = input["text"].as_str()
+                {
+                    return Ok(self.say(text));
+                }
+            }
             _ => {}
         }
-        self.meta.apply(&v)
+        let text = self.meta.apply(&v)?;
+        self.spoke |= text.as_ref().is_some_and(|t| !t.trim().is_empty());
+        Ok(text)
+    }
+
+    /// What's new in the text a tool has said so far.
+    fn say(&mut self, text: &str) -> Option<String> {
+        let more = text.get(self.said..).filter(|more| !more.is_empty())?;
+        // A paragraph of its own.
+        let gap = if self.said == 0 && self.spoke {
+            "\n\n"
+        } else {
+            ""
+        };
+        self.said = text.len();
+        Some(format!("{gap}{more}"))
     }
 
     pub fn finish(self) -> Result<Reply, AiError> {
@@ -516,6 +576,7 @@ mod tests {
             tools: vec![crate::Tool {
                 name: "search_email".into(),
                 description: "Searches mail.".into(),
+                says: false,
                 input_schema: json!({ "type": "object", "properties": {} }),
             }],
             max_tokens: 16000,
@@ -623,15 +684,17 @@ mod tests {
     }
 
     fn decode_turn(stream: &str) -> (String, Reply) {
+        let (pieces, reply) = decode_pieces(stream, TurnDecoder::default());
+        (pieces.concat(), reply)
+    }
+
+    fn decode_pieces(stream: &str, mut decoder: TurnDecoder) -> (Vec<String>, Reply) {
         let mut parser = sse::Parser::default();
-        let mut decoder = TurnDecoder::default();
-        let mut streamed = String::new();
+        let mut pieces = Vec::new();
         for event in parser.push(stream.as_bytes()) {
-            if let Some(text) = decoder.handle(&event).unwrap() {
-                streamed.push_str(&text);
-            }
+            pieces.extend(decoder.handle(&event).unwrap());
         }
-        (streamed, decoder.finish().unwrap())
+        (pieces, decoder.finish().unwrap())
     }
 
     fn event(data: Value) -> String {
@@ -703,6 +766,85 @@ mod tests {
                 files: vec![],
             }]
         );
+    }
+
+    #[test]
+    fn what_a_tool_says_streams_as_its_input_comes() {
+        let tool = |name: &str, says| Tool {
+            name: name.into(),
+            description: String::new(),
+            input_schema: json!({}),
+            says,
+        };
+        let decoder = TurnDecoder::new(&[tool("search_email", false), tool("answer", true)]);
+        let input = |index: u64, piece: &str| json!({ "type": "content_block_delta", "index": index, "delta": { "type": "input_json_delta", "partial_json": piece } });
+        let begin = |index: u64, name: &str| json!({ "type": "content_block_start", "index": index, "content_block": { "type": "tool_use", "id": format!("toolu_{index}"), "name": name, "input": {} } });
+        let stream = [
+            json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } }),
+            json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "One moment." } }),
+            begin(1, "search_email"),
+            input(1, "{\"text\": \"not for the user\"}"),
+            begin(2, "answer"),
+            input(2, ""),
+            input(2, "{\"te"),
+            input(2, "xt\": \"Ana wants"),
+            input(2, " it \\"),
+            input(2, "\"soon\\\".\\"),
+            input(2, "n\\u00e"),
+            input(2, "9\"}"),
+            json!({ "type": "content_block_stop", "index": 2 }),
+            begin(3, "answer"),
+            input(3, "{\"emails\": [4], \"text\": "),
+            input(3, "\"Bye.\"}"),
+            json!({ "type": "content_block_stop", "index": 3 }),
+            json!({ "type": "message_delta", "delta": { "stop_reason": "tool_use" } }),
+        ]
+        .map(event)
+        .concat();
+        let (pieces, reply) = decode_pieces(&stream, decoder);
+        assert_eq!(
+            pieces,
+            [
+                "One moment.",
+                "\n\nAna wants",
+                " it ",
+                "\"soon\".",
+                "\n",
+                "é",
+                "\n\nBye."
+            ]
+        );
+        let calls: Vec<_> = reply.turn.tool_calls().collect();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[1].1, "answer");
+        assert_eq!(*calls[1].2, json!({ "text": "Ana wants it \"soon\".\né" }));
+    }
+
+    #[test]
+    fn newer_models_hold_their_text() {
+        for model in [
+            "claude-opus-5-5",
+            "claude-opus-5-6",
+            "claude-sonnet-5-5",
+            "claude-sonnet-5-6",
+            "claude-fable-5",
+            "claude-fable-5-2",
+            "claude-mythos-5-2",
+        ] {
+            assert!(holds_text(model), "{model}");
+        }
+        for model in [
+            "claude-opus-5",
+            "claude-sonnet-5",
+            "claude-opus-4-8",
+            "claude-sonnet-4-6",
+            "claude-haiku-4-5",
+            "claude-haiku-4-5-20251001",
+            "claude-haiku-5-5",
+            "claude-3-5-haiku-latest",
+        ] {
+            assert!(!holds_text(model), "{model}");
+        }
     }
 
     #[test]

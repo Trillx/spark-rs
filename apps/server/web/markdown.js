@@ -196,15 +196,59 @@ export function plainAnswer(text, order) {
 }
 
 /**
- * How much of `target` to show once `shown` characters are out, at an even pace: about
- * `perStep` more, without stopping inside a citation. While more is coming (`complete` false),
- * a citation still being written waits until it's whole.
+ * `text`, which more is coming to, so that it reads as what it will be: marks that are open are
+ * closed, and what can't be told yet waits, such as half a link or a list's mark on its own.
  */
-export function revealTo(target, shown, perStep, complete) {
-  const next = Math.min(target.length, shown + perStep);
-  const open = target.lastIndexOf("[[", next - 1);
-  if (open < 0) return next;
-  const close = target.indexOf("]]", open + 2);
-  if (close >= 0) return close + 2 > next ? Math.min(target.length, close + 2) : next;
-  return complete ? next : Math.max(shown, open);
+export function settle(text) {
+  // In code, everything is what it is, but for the mark that ends it.
+  const fences = text.match(/^\s*(?:```|~~~)/gm)?.length ?? 0;
+  if (fences % 2) return text.replace(/\n[`~]{0,2}$/, "");
+  if (fences && /\n(?:```|~~~)$/.test(text)) return text;
+  const at = text.lastIndexOf("\n") + 1;
+  let line = text.slice(at);
+  if (/^\s*(?:[-*•+>]+|\d{1,9}[.)]?|#{1,6}|`+|~+)?\s*$/.test(line)) return text.slice(0, at);
+  line = line.slice(0, whole(line));
+  const [end, marks] = openMarks(line);
+  line = line.slice(0, end);
+  return text.slice(0, at) + (marks ? line.trimEnd() + marks : line);
+}
+
+/** Where `line` stops before a link or a citation that's still coming. */
+function whole(line) {
+  const cite = line.lastIndexOf("[[");
+  if (cite >= 0 && !line.includes("]]", cite)) return cite;
+  const open = line.lastIndexOf("[");
+  if (open < 0 || line[open - 1] === "[") return line.length;
+  const rest = line.slice(open);
+  return !LINK_HERE.test(rest) && /^\[[^\]]{0,200}(?:\](?:\(\S*)?)?$/.test(rest) ? open : line.length;
+}
+
+/** Where `line` stops before marks at its end that could be anything, and what closes the open ones. */
+function openMarks(line) {
+  const bullet = /^\s*[-*•+]\s/.exec(line)?.[0].length ?? 0;
+  const open = [];
+  let i = bullet;
+  while (i < line.length) {
+    if (line[i] === "`") {
+      const close = line.indexOf("`", i + 1);
+      if (close < 0) {
+        if (!line.slice(i + 1).trim()) return openMarks(line.slice(0, i));
+        return [line.length, "`" + open.reverse().join("")];
+      }
+      i = close + 1;
+      continue;
+    }
+    if (line[i] !== "*") {
+      i++;
+      continue;
+    }
+    let left = /^\*+/.exec(line.slice(i))[0].length;
+    const next = i + left;
+    if (/\S/.test(line[i - 1] ?? "")) while (open.length && left >= open.at(-1).length) left -= open.pop().length;
+    if (left && next === line.length) return [next - left, open.reverse().join("")];
+    // A star in a sum, as in 2*3, opens nothing.
+    if (left && /\S/.test(line[next]) && (left > 1 || !/\w/.test(line[i - 1] ?? ""))) open.push(left > 1 ? "**" : "*");
+    i = next;
+  }
+  return [line.length, open.reverse().join("")];
 }

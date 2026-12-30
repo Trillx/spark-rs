@@ -368,17 +368,67 @@ time {
   overflow: hidden;
 }
 
+/* Its heading stays while its rows go by, which a hidden overflow would keep it from. */
+#cards .card {
+  overflow: clip;
+  scroll-margin-top: var(--header, 52px);
+}
+
 #cards h2 {
+  position: sticky;
+  z-index: 1;
+  top: var(--header, 52px);
   display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 48px;
   margin: 0;
-  padding: 4px 6px 0 14px;
+  padding-right: 6px;
+  background: var(--card);
+  box-shadow: 0 1px 0 var(--line);
   font-size: 15px;
 }
 
-#cards h2 > .icon {
+/* A tap on it shows and hides the card's rows. */
+.fold {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 0 6px 0 14px;
+  border: 0;
+  border-radius: 13px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.fold:focus-visible {
+  outline-offset: -2px;
+}
+
+.fold > .icon:last-child {
+  width: 18px;
+  height: 18px;
+  margin-left: auto;
+  color: var(--quiet);
+  transition: rotate 0.24s;
+}
+
+.fold[aria-expanded="true"] > .icon:last-child {
+  rotate: 180deg;
+}
+
+.whose {
+  flex: 1;
+  overflow: hidden;
+  color: var(--quiet);
+  font-size: 14px;
+  font-weight: 400;
+  text-overflow: ellipsis;
+}
+
+.fold > .icon:first-child {
   width: 24px;
   height: 24px;
   padding: 4px;
@@ -387,23 +437,23 @@ time {
   color: #ffffff;
 }
 
-#cards :is(.priority, .pinned) h2 > .icon {
+#cards :is(.priority, .pinned) .fold > .icon:first-child {
   background: #ffaa3b;
 }
 
-#cards :is(.invitations, .responses) h2 > .icon {
+#cards :is(.invitations, .responses) .fold > .icon:first-child {
   background: #f05a5a;
 }
 
-#cards .people h2 > .icon {
+#cards .people .fold > .icon:first-child {
   background: #007cff;
 }
 
-#cards .notifications h2 > .icon {
+#cards .notifications .fold > .icon:first-child {
   background: #48c725;
 }
 
-#cards .newsletters h2 > .icon {
+#cards .newsletters .fold > .icon:first-child {
   background: #a06ad0;
 }
 
@@ -1961,6 +2011,25 @@ li.bad span {
   font-size: 15px;
 }
 
+.hello h3 {
+  margin: 18px 0 0;
+  color: var(--quiet);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.recent {
+  width: 100%;
+  padding: 0;
+  overflow: hidden;
+}
+
+.recent time {
+  flex: none;
+  color: var(--quiet);
+  font-size: 14px;
+}
+
 .hint {
   border: 0;
   border-radius: 22px;
@@ -2080,6 +2149,29 @@ li.bad span {
   vertical-align: 1px;
 }
 
+/* Words of an answer as they come. */
+.fresh {
+  animation: fade 0.35s ease-out both;
+}
+
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+}
+
+/* What comes all at once. */
+.rises {
+  animation: rise 0.35s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    translate: 0 10px;
+  }
+}
+
 /* What it's at. */
 .thinks {
   display: flex;
@@ -2087,6 +2179,7 @@ li.bad span {
   gap: 10px;
   color: var(--quiet);
   font-size: 15px;
+  animation: fade 0.25s ease-out;
 }
 
 .thinks .orb {
@@ -2105,32 +2198,76 @@ li.bad span {
   }
 }
 
+/* A light goes over it. */
+.thinks .doing {
+  overflow: hidden;
+  background: linear-gradient(100deg, var(--quiet) 40%, light-dark(#c3c8d1, #f4f6fa) 50%, var(--quiet) 60%) 100% 0 / 300% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  animation:
+    fade 0.25s ease-out,
+    shine 2.2s linear infinite;
+}
+
+@keyframes shine {
+  to {
+    background-position: 0 0;
+  }
+}
+
+.thinks .for {
+  flex: none;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
 .end > * {
   margin: 0 0 8px;
 }
 
-.end summary {
+.ways {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 4px;
+  margin-left: -8px;
+}
+
+.way {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  min-height: 36px;
-  padding: 0;
+  gap: 6px;
+  min-height: 40px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
   color: var(--quiet);
   font-size: 14px;
 }
 
-.end summary::after {
-  width: 7px;
-  height: 7px;
-  margin-top: -4px;
+.way .icon {
+  width: 16px;
+  height: 16px;
+}
+
+.way[aria-expanded]::after {
+  width: 6px;
+  height: 6px;
+  margin: -4px 2px 0;
   border: solid currentColor;
-  border-width: 0 2px 2px 0;
+  border-width: 0 1.5px 1.5px 0;
   rotate: 45deg;
+  transition:
+    rotate 0.2s,
+    margin 0.2s;
   content: "";
 }
 
-.end [open] > summary::after {
-  margin-top: 4px;
+.way[aria-expanded="true"]::after {
+  margin-top: 3px;
   rotate: 225deg;
 }
 
@@ -2142,7 +2279,7 @@ li.bad span {
   font-size: 14px;
 }
 
-.sources .card {
+.sources {
   padding: 0;
   overflow: hidden;
 }
@@ -2159,22 +2296,63 @@ li.bad span {
   text-overflow: ellipsis;
 }
 
-.copy {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-height: 40px;
-  margin-left: -8px;
-  padding: 0 8px;
-  border: 0;
-  background: none;
-  color: var(--quiet);
-  font-size: 14px;
+.end > :is(.sources, .steps) {
+  animation: rise 0.25s ease-out;
+  /* Clear of the box for the question, and the tabs. */
+  scroll-margin: 70px 0 calc(var(--asker, 60px) + 76px + var(--bottom));
 }
 
-.copy .icon {
-  width: 16px;
-  height: 16px;
+/* What to ask next, from edge to edge. */
+.end > .next {
+  display: flex;
+  gap: 8px;
+  margin: 6px calc(-1 * var(--right)) 0 calc(-1 * var(--left));
+  padding: 0 var(--right) 4px var(--left);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.next::-webkit-scrollbar {
+  display: none;
+}
+
+.next .hint {
+  display: flex;
+  flex: none;
+  align-items: center;
+  padding: 0 16px;
+  color: inherit;
+  font-size: 15px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.says:not(:last-child) .next {
+  display: none;
+}
+
+/* To the end of a long answer. */
+#to-end {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  min-height: 40px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--card);
+  box-shadow: 0 2px 10px rgb(0 0 0 / 0.16);
+  color: var(--text);
+  translate: -50% 0;
+  animation: fade 0.2s ease-out;
+}
+
+#to-end .icon {
+  width: 20px;
+  height: 20px;
 }
 
 /* A change it asks to make, or a draft it wrote. */
@@ -2300,7 +2478,10 @@ li.bad span {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .thinks .orb {
+  .thinks :is(.orb, .doing),
+  .fresh,
+  .rises,
+  .end > :is(.sources, .steps) {
     animation: none;
   }
 }

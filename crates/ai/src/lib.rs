@@ -84,6 +84,14 @@ impl ProviderConfig {
             || base == openai::DEFAULT_BASE_URL
             || base.starts_with("https://openrouter.ai/")
     }
+
+    /// Whether what the model writes after a tool's result comes all at once,
+    /// when its turn is over. A tool that [`Tool::says`] it comes as it's written.
+    pub fn holds_text(&self) -> bool {
+        self.kind == ProviderKind::Anthropic
+            && self.base_url.trim_end_matches('/') == ANTHROPIC_BASE_URL
+            && anthropic::holds_text(&self.model)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,6 +168,69 @@ pub struct Tool {
     pub description: String,
     /// JSON Schema for its input object.
     pub input_schema: Value,
+    /// Its input is a `text` for the user, which [`AiClient::converse`] hands
+    /// over as it's written, like the text of the turn itself. For a provider
+    /// that [`ProviderConfig::holds_text`]; others send it with the call.
+    pub says: bool,
+}
+
+/// The `text` in the input of a call to a tool that [`Tool::says`] it, as far
+/// as `input` goes: it may stop anywhere.
+pub fn spoken(input: &str) -> String {
+    let mut text = String::new();
+    let after = |s: &'_ str, token: &str| s.trim_start().strip_prefix(token).map(str::to_owned);
+    let Some(rest) = after(input, "{")
+        .and_then(|s| after(&s, "\"text\""))
+        .and_then(|s| after(&s, ":"))
+        .and_then(|s| after(&s, "\""))
+    else {
+        return text;
+    };
+    let mut chars = rest.chars();
+    let hex = |chars: &mut std::str::Chars| {
+        let digits: String = chars.by_ref().take(4).collect();
+        (digits.len() == 4).then(|| u32::from_str_radix(&digits, 16).unwrap_or(0xfffd))
+    };
+    while let Some(c) = chars.next() {
+        let c = match c {
+            '"' => break,
+            '\\' => match chars.next() {
+                Some('n') => '\n',
+                Some('t') => '\t',
+                Some('r') => '\r',
+                Some('b') => '\u{8}',
+                Some('f') => '\u{c}',
+                Some('u') => {
+                    let Some(mut code) = hex(&mut chars) else {
+                        break;
+                    };
+                    if (0xd800..0xdc00).contains(&code) {
+                        // Half of a character: the other half follows.
+                        let mut ahead = chars.clone();
+                        match (ahead.next(), ahead.next()) {
+                            (Some('\\'), Some('u')) => {
+                                let Some(low) = hex(&mut ahead) else {
+                                    break;
+                                };
+                                if (0xdc00..0xe000).contains(&low) {
+                                    code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+                                    chars = ahead;
+                                }
+                            }
+                            (None, _) | (Some('\\'), None) => break,
+                            _ => {}
+                        }
+                    }
+                    char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER)
+                }
+                Some(c) => c,
+                None => break,
+            },
+            c => c,
+        };
+        text.push(c);
+    }
+    text
 }
 
 /// A picture or a PDF for the model to look at.
@@ -385,7 +456,7 @@ impl AiClient {
         let key = self.api_key.as_deref();
         match self.config.kind {
             ProviderKind::Anthropic => {
-                let mut decoder = anthropic::TurnDecoder::default();
+                let mut decoder = anthropic::TurnDecoder::new(&request.tools);
                 let builder =
                     anthropic::conversation_request(&self.http, &self.config, key, request);
                 stream(builder, |event| {
@@ -492,6 +563,60 @@ async fn check_status(response: reqwest::Response) -> Result<reqwest::Response, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_tool_says_is_read_from_input_cut_off_anywhere() {
+        let said = "Zoë said \"yes\":\n\n- C:\\tmp\t€5 🎉 \u{1}\n- a/b";
+        let plain = serde_json::json!({ "text": said }).to_string();
+        // The same, with everything that can be written as a code.
+        let mut coded = String::from("{ \"text\" : \"");
+        for unit in said.encode_utf16() {
+            coded.push_str(&format!("\\u{unit:04x}"));
+        }
+        coded.push_str("\" }");
+        for input in [plain, coded] {
+            assert_eq!(spoken(&input), said);
+            let mut last = String::new();
+            for (at, _) in input.char_indices() {
+                let now = spoken(&input[..at]);
+                assert!(said.starts_with(&now), "{now:?} at {at}");
+                assert!(now.starts_with(&last), "{now:?} after {last:?}");
+                last = now;
+            }
+        }
+        for nothing in [
+            "",
+            "{",
+            "{\"text",
+            "{\"text\":",
+            "{}",
+            "[1]",
+            "{\"other\": \"x\"}",
+        ] {
+            assert_eq!(spoken(nothing), "");
+        }
+        // Half of a character with no other half.
+        assert_eq!(spoken(r#"{"text":"a\ud83c b"}"#), "a\u{fffd} b");
+    }
+
+    #[test]
+    fn only_anthropic_itself_holds_text() {
+        let config = |kind, base_url: &str| ProviderConfig {
+            kind,
+            base_url: base_url.into(),
+            model: "claude-opus-5-6".into(),
+            effort: None,
+        };
+        assert!(config(ProviderKind::Anthropic, "https://api.anthropic.com/").holds_text());
+        assert!(!config(ProviderKind::Anthropic, "http://localhost:4000").holds_text());
+        assert!(
+            !config(
+                ProviderKind::OpenAiCompatible,
+                "https://openrouter.ai/api/v1"
+            )
+            .holds_text()
+        );
+    }
 
     #[test]
     fn pdfs_go_only_to_providers_that_take_them() {
