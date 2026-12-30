@@ -63,6 +63,11 @@ impl EventAlerts {
         self.0.update(|saved: &mut Saved| saved.clock = Some(clock))
     }
 
+    /// The phone's time zone, once one said what it is.
+    pub fn zone(&self) -> Result<Option<Tz>> {
+        Ok(self.clock()?.map(|clock| clock.clock().zone))
+    }
+
     /// The alerts due at `now`, each once. None before a phone said what its
     /// clock is.
     pub fn due(&self, store: &Store, now: i64) -> Result<Vec<Note>> {

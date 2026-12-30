@@ -4,14 +4,14 @@ import { byWhen, daysTo, time, whenDue } from "./common.js";
 import { sheet } from "./sheet.js";
 
 /** `days` from now at `hour`:00. */
-function at(days, hour) {
+export function at(days, hour) {
   const date = new Date();
   date.setDate(date.getDate() + days);
   return date.setHours(hour, 0, 0, 0);
 }
 
 /** The next `weekday` (0 is Sunday) after today. */
-const next = (weekday) => at((weekday - new Date().getDay() + 7) % 7 || 7, 9);
+export const next = (weekday) => at((weekday - new Date().getDay() + 7) % 7 || 7, 9);
 
 function presets() {
   const now = new Date();
@@ -33,6 +33,18 @@ function presets() {
 /** `ms` as a date and time field has it. */
 const field = (ms) => new Date(ms - new Date(ms).getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 
+/** Asks for a day and time still to come, as Unix ms, `done` being what it's for; `undefined` for none. */
+export async function pickTime(done) {
+  const picked = await sheet(done, [], {
+    field: { type: "datetime-local", label: "Date and time", value: field(at(1, 9)), min: field(Date.now()) },
+    done,
+  });
+  if (picked === undefined) return undefined;
+  const time_ = new Date(picked).getTime();
+  if (!(time_ > Date.now())) throw new Error("Pick a time that's still to come.");
+  return time_;
+}
+
 /**
  * Asks for a time: resolves to it (Unix ms), to `null` for someday, or to
  * `undefined`. There can be `others` to choose, and a `check` (see `sheet`).
@@ -49,15 +61,7 @@ export async function askLater(title, { someday = false, others = [], check } = 
     ...others,
   ];
   const chosen = await sheet(title, items, { check });
-  if (chosen !== PICK) return chosen;
-  const picked = await sheet(title, [], {
-    field: { type: "datetime-local", label: "Date and time", value: field(at(1, 9)), min: field(Date.now()) },
-    done: title,
-  });
-  if (picked === undefined) return undefined;
-  const time_ = new Date(picked).getTime();
-  if (!(time_ > Date.now())) throw new Error("Pick a time that's still to come.");
-  return time_;
+  return chosen === PICK ? pickTime(title) : chosen;
 }
 
 /** When a reminder comes and what stops it; or once it's here, why. As the desktop app puts it. */

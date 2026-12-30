@@ -31,6 +31,7 @@ use crate::devices::Devices;
 use crate::files::{JsonFile, Secrets};
 use crate::mail::{self, Badge};
 use crate::push::{Delivered, Note, Pusher};
+use crate::quiet::{self, QuietTimes};
 use crate::write::Uploads;
 
 /// How often an inbox IDLE doesn't watch is checked, as in the desktop app.
@@ -94,6 +95,17 @@ pub struct Sent {
     pub at: i64,
     #[serde(flatten)]
     pub note: Note,
+    /// It came in a quiet time and hasn't gone out: it waits for the end.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
+}
+
+/// Whether a notification waits while it's quiet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Waits {
+    Yes,
+    /// The user is waiting for it, or it can't wait.
+    No,
 }
 
 /// How an account is doing.
@@ -130,6 +142,7 @@ pub struct Server {
     pub connections: Arc<Connections>,
     pub briefs: Briefs,
     pub event_alerts: EventAlerts,
+    pub quiet: QuietTimes,
     /// The calendars were read since the start, so an event canceled while
     /// the server was off won't alert.
     calendars_read: AtomicBool,
@@ -158,6 +171,7 @@ impl Server {
             connections: Arc::new(Connections::open(data, secrets.clone())),
             briefs: Briefs::default(),
             event_alerts: EventAlerts::open(data),
+            quiet: QuietTimes::open(data),
             calendars_read: AtomicBool::new(false),
             secrets,
             settings: JsonFile::new(data.join("settings.json")),
@@ -206,6 +220,7 @@ impl Server {
             self.wake_snoozed()?;
             self.wake_reminders()?;
             self.alert_events()?;
+            self.tell_held()?;
             self.note_shared(&mut noted)?;
             tokio::select! {
                 Some(ended) = tasks.join_next() => ended?,
@@ -255,11 +270,60 @@ impl Server {
 
     /// Tells the devices of the events whose alert time has come.
     fn alert_events(self: &Arc<Self>) -> Result<()> {
-        if self.settings()?.events && self.calendars_read.load(Ordering::Relaxed) {
+        // Not told of later either: by then it's no longer time.
+        let muted = self
+            .quiet
+            .mutes_events(now_ms(), self.event_alerts.zone()?)?;
+        if self.settings()?.events && !muted && self.calendars_read.load(Ordering::Relaxed) {
             let due = self.event_alerts.due(&self.engine.store(), now_ms())?;
-            due.into_iter().for_each(|note| self.tell_note(note));
+            for note in due {
+                self.tell_note(note, Waits::No);
+            }
         }
         Ok(())
+    }
+
+    /// Whether the devices are left in peace now.
+    fn is_quiet(&self) -> Result<bool> {
+        self.quiet.is_quiet(now_ms(), self.event_alerts.zone()?)
+    }
+
+    /// Tells the devices what waited, once it's no longer quiet.
+    fn tell_held(self: &Arc<Self>) -> Result<()> {
+        if let Some(note) = self.over_quiet()? {
+            self.send_out(note);
+        }
+        Ok(())
+    }
+
+    /// What waited for the end of a quiet time that's now over, in one
+    /// notification, without the mail dealt with meanwhile.
+    fn over_quiet(&self) -> Result<Option<Note>> {
+        if !self.recent()?.iter().any(|sent| sent.held) || self.is_quiet()? {
+            return Ok(None);
+        }
+        let mut held: Vec<Note> = self.recent.update(|recent: &mut VecDeque<Sent>| {
+            let waited = recent.iter_mut().filter(|sent| sent.held);
+            waited
+                .map(|sent| {
+                    sent.held = false;
+                    sent.note.clone()
+                })
+                .collect()
+        })?;
+        if self.settings()?.notify == NotifyFor::Off {
+            return Ok(None);
+        }
+        let store = self.engine.store();
+        held.retain(|note| {
+            let id = note.tag.strip_prefix("mail-");
+            let Some(id) = id.and_then(|id| id.parse().ok()) else {
+                return true;
+            };
+            let message = store.message(id).ok().flatten();
+            message.is_some_and(|m| quiet::still_waits(&m))
+        });
+        Ok(quiet::sum_up(held))
     }
 
     /// Reads the coming weeks of every calendar now and then, while events
@@ -458,11 +522,18 @@ impl Server {
             Some(id) => ("Not sent", "It's in Drafts.", format!("draft-{id}")),
             None => ("Not sent", "", "unsent".into()),
         };
-        self.tell_note(short_note(
+        let note = short_note(
             &format!("{title}: {subject}"),
             format!("{why}. {then}").trim_end(),
             tag,
-        ));
+        );
+        // One that's tried again may yet go out by itself.
+        let waits = if outcome.queued {
+            Waits::Yes
+        } else {
+            Waits::No
+        };
+        self.tell_note(note, waits);
         Ok(())
     }
 
@@ -574,21 +645,41 @@ impl Server {
     /// Sends each of `alerts` to the devices, and lists it in the app.
     fn tell(self: &Arc<Self>, alerts: Vec<Alert>) {
         for alert in alerts {
-            self.tell_note(note(alert));
+            let waits = match alert.code {
+                // It's good for minutes, and the user just asked for it.
+                Some(_) => Waits::No,
+                None => Waits::Yes,
+            };
+            self.tell_note(note(alert), waits);
         }
     }
 
-    fn tell_note(self: &Arc<Self>, note: Note) {
+    /// Sends `note` to the devices, or has it wait while it's quiet, and
+    /// lists it in the app.
+    fn tell_note(self: &Arc<Self>, note: Note, waits: Waits) {
+        let held = waits == Waits::Yes
+            && self.is_quiet().unwrap_or_else(|e| {
+                eprintln!("spark-server: {e:#}");
+                false
+            });
         let kept = self.recent.update(|recent: &mut VecDeque<Sent>| {
             recent.push_front(Sent {
                 at: now_ms(),
                 note: note.clone(),
+                held,
             });
             recent.truncate(RECENT);
         });
+        let lost = kept.is_err();
         if let Err(e) = kept {
             eprintln!("spark-server: {e:#}");
         }
+        if !held || lost {
+            self.send_out(note);
+        }
+    }
+
+    fn send_out(self: &Arc<Self>, note: Note) {
         // Beside the sync: a push service that's down is tried for a while.
         let server = self.clone();
         tokio::spawn(async move { server.notify(&note).await });
@@ -695,7 +786,72 @@ pub fn changed_accounts(old: &[Account], new: &[Account]) -> Vec<i64> {
 
 #[cfg(test)]
 mod tests {
+    use spark_store::{AccountKind, Incoming, NewAccount, Patch};
+
     use super::*;
+    use crate::files::TestDir;
+
+    #[tokio::test]
+    async fn mail_in_a_quiet_time_is_told_of_after_it() {
+        let dir = TestDir::new("held");
+        let secrets = Arc::new(Secrets::open(&dir.0, &dir.0).unwrap());
+        let server = Arc::new(Server::open(&dir.0, secrets).unwrap());
+        let new = NewAccount {
+            kind: AccountKind::Imap,
+            email: "me@example.com",
+            name: "Me",
+            label: "Work",
+            config: "{}",
+        };
+        let account = server.engine.store().add_account(&new).unwrap();
+        let arrives = |uid: u32, code: Option<&str>| {
+            let incoming = Incoming {
+                account_id: account.id,
+                mailbox: Some("INBOX".into()),
+                uid: Some(uid),
+                message_id: Some(format!("<{uid}@x>")),
+                from_name: "Ana".into(),
+                from_address: "ana@example.com".into(),
+                subject: format!("Email {uid}"),
+                date: now_ms(),
+                unread: true,
+                sign_in_code: code.map(Into::into),
+                ..Default::default()
+            };
+            let mut store = server.engine.store();
+            store.add_incoming(&incoming, false).unwrap();
+            let id = store.find_message_id(account.id, &format!("<{uid}@x>"));
+            let id = id.unwrap().unwrap();
+            drop(store);
+            server.new_mail(account.id, &[id]);
+            id
+        };
+        let held = || -> Vec<bool> { server.recent().unwrap().iter().map(|s| s.held).collect() };
+
+        arrives(1, None);
+        assert_eq!(held(), [false], "it isn't quiet");
+        server.quiet.pause(Some(now_ms() + 60_000)).unwrap();
+        let read = arrives(2, None);
+        arrives(3, None);
+        arrives(4, Some("123456"));
+        arrives(5, None);
+        assert_eq!(held(), [true, false, true, true, false], "a code comes");
+        assert_eq!(server.over_quiet().unwrap(), None, "it's still quiet");
+
+        let patch = Patch {
+            unread: Some(false),
+            ..Default::default()
+        };
+        let mut store = server.engine.store();
+        store.update(read, &patch, now_ms()).unwrap();
+        drop(store);
+        server.quiet.pause(None).unwrap();
+        let note = server.over_quiet().unwrap().unwrap();
+        assert_eq!(note.title, "2 notifications while it was quiet");
+        assert_eq!(note.body, "Ana: Email 5\nAna: Email 3");
+        assert_eq!(held(), [false; 5]);
+        assert_eq!(server.over_quiet().unwrap(), None, "once");
+    }
 
     #[test]
     fn grouped_mail_does_not_replace_another_accounts_notification() {

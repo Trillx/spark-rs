@@ -561,6 +561,15 @@ ones others share with you. Your PC still alerts too, and Snooze there puts off
 only its own. **Alert me before events**, in the gear's settings, turns the
 phone's off.
 
+**Quiet times**, in the gear's settings, are hours when your phone leaves you
+alone: nights, weekends, or any days and hours you pick. **Pause for now…** does
+the same once, for an hour, until tomorrow or until a time you choose. New mail,
+returning snoozes and reminders wait, and one notification sums them up when it's
+over, without what you've read or dealt with by then. Sign-in codes, the
+assistant's answers and an email that couldn't be sent still come, and so do
+alerts before events, unless you turn those off for quiet times. The hours go by
+the clock of the phone that opened the app last. Your PC has no quiet times yet.
+
 AI writes with you, too. Under an email from someone, **Write a reply…** turns a
 few of your words into an answer, and Interested, Not interested and Thanks need
 none. While you write, the round button over the keyboard has Shorter,
@@ -1035,7 +1044,7 @@ crates/assistant          the AI Assistant for the desktop app and the phone app
 crates/mcp                MCP client: signs in to other apps and runs their tools for the assistant
 crates/link               connects the desktop app to the user's spark-server and keeps the two in step
 crates/documents          reads attachments for the AI Assistant: pictures, PDFs, Office files, text
-crates/alerts             which new mail and events notify, and what the notification says
+crates/alerts             which new mail and events notify and when it's quiet, and what the notification says
 crates/agent              how spark-cli reaches the running app (loopback port + token)
 apps/cli                  spark-cli: the command line and MCP server for AI agents, plus headless dev checks
 apps/desktop              desktop app UI: React + Tailwind + daisyUI (Vite)

@@ -33,6 +33,7 @@ use crate::connections;
 use crate::devices::Device;
 use crate::mail::{self, Card, Change, List, Was};
 use crate::push::{Note, Subscription};
+use crate::quiet::Quiet;
 use crate::reminders;
 use crate::shared;
 use crate::sync::{Server, Settings};
@@ -88,6 +89,8 @@ pub fn app(server: Arc<Server>) -> Router {
         .route("/api/test", post(test))
         .route("/api/settings", put(settings))
         .route("/api/clock", put(clock))
+        .route("/api/quiet", put(quiet))
+        .route("/api/pause", put(pause))
         .route("/api/devices/{id}", delete(forget))
         .route("/api/pairing", post(new_code))
         .route("/api/shared", post(share))
@@ -252,6 +255,11 @@ const FILES: &[(&str, &str, &[u8])] = &[
         "/reminders.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../web/reminders.js"),
+    ),
+    (
+        "/quiet.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../web/quiet.js"),
     ),
     (
         "/calendar.js",
@@ -459,6 +467,7 @@ async fn state(State(server): State<Arc<Server>>, Extension(device): Extension<D
         "pushEndpoint": device.push.map(|p| p.endpoint),
         "settings": server.settings()?,
         "clock": server.event_alerts.clock()?,
+        "quiet": server.quiet.state(now_ms(), server.event_alerts.zone()?)?,
         "ai": server.ai.ready(),
         "apps": server.connections.names(),
         "calendar": calendar::any(&server)?,
@@ -511,6 +520,27 @@ async fn settings(State(server): State<Arc<Server>>, Json(new): Json<Settings>) 
 
 async fn clock(State(server): State<Arc<Server>>, Json(clock): Json<PhoneClock>) -> Answer {
     server.event_alerts.set_clock(clock)?;
+    Ok(Json(json!({})))
+}
+
+async fn quiet(State(server): State<Arc<Server>>, Json(new): Json<Quiet>) -> Answer {
+    if !server.quiet.set(new)? {
+        return Err(Failed(
+            StatusCode::BAD_REQUEST,
+            "Those aren't times of the week.".into(),
+        ));
+    }
+    Ok(Json(json!({})))
+}
+
+#[derive(Deserialize)]
+struct Pause {
+    /// Unix ms; without it, the pause is over.
+    until: Option<i64>,
+}
+
+async fn pause(State(server): State<Arc<Server>>, Json(asked): Json<Pause>) -> Answer {
+    server.quiet.pause(asked.until)?;
     Ok(Json(json!({})))
 }
 
@@ -1452,6 +1482,8 @@ mod tests {
                 "/api/clock",
                 Some(json!({"zone": "Asia/Tokyo", "hour12": false})),
             ),
+            (Method::PUT, "/api/quiet", Some(json!({"times": []}))),
+            (Method::PUT, "/api/pause", Some(json!({"until": 1}))),
             (Method::DELETE, "/api/devices/1", None),
             (Method::POST, "/api/pairing", None),
             (
@@ -1579,6 +1611,30 @@ mod tests {
         .await;
         let (_, state) = ask(at, Method::GET, "/api/state", credential, None).await;
         assert_eq!(state["clock"], clock);
+
+        let day = json!({"days": [true, true, true, true, true, true, true], "from": 0, "to": 0});
+        let always = json!({"times": [day], "events": false});
+        let (status, _) = ask(at, Method::PUT, "/api/quiet", credential, Some(always)).await;
+        assert_eq!(status, StatusCode::OK);
+        let never = json!({"times": [{"days": [true], "from": 0, "to": 0}]});
+        let (status, _) = ask(at, Method::PUT, "/api/quiet", credential, Some(never)).await;
+        assert!(status.is_client_error());
+        let (_, state) = ask(at, Method::GET, "/api/state", credential, None).await;
+        assert_eq!(state["quiet"]["now"], true);
+        assert_eq!(state["quiet"]["until"], Value::Null, "it always is");
+        ask(
+            at,
+            Method::PUT,
+            "/api/quiet",
+            credential,
+            Some(json!({"times": []})),
+        )
+        .await;
+        let later = now_ms() + 60_000;
+        let hour = json!({"until": later});
+        ask(at, Method::PUT, "/api/pause", credential, Some(hour)).await;
+        let (_, state) = ask(at, Method::GET, "/api/state", credential, None).await;
+        assert_eq!(state["quiet"]["paused"], later);
 
         let elsewhere = json!(subscription("https://pve01/a"));
         let (status, _) = ask(at, Method::PUT, "/api/push", credential, Some(elsewhere)).await;

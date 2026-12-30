@@ -286,6 +286,38 @@
           </select>
         </section>
 
+        <section class="card">
+          <h2>Quiet times</h2>
+          <p id="quiet-state" role="status"></p>
+          <div id="quiet-list" hidden></div>
+          <div id="quiet-edit" role="group" aria-label="Quiet time" hidden>
+            <div id="quiet-days" role="group" aria-label="Days it starts on"></div>
+            <button id="quiet-all-day" class="field turns-on" role="switch"><span class="name">All day</span><span class="switch"></span></button>
+            <div id="quiet-hours" class="pairs">
+              <div><label for="quiet-from">From</label><input id="quiet-from" type="time" /></div>
+              <div><label for="quiet-to">To</label><input id="quiet-to" type="time" /></div>
+            </div>
+            <div class="buttons">
+              <button id="quiet-save" class="primary">Save</button>
+              <button id="quiet-cancel">Cancel</button>
+              <button id="quiet-remove">Remove</button>
+            </div>
+          </div>
+          <div id="quiet-buttons" class="buttons">
+            <button id="quiet-add">Add a quiet time</button>
+            <button id="pause">Pause for now…</button>
+            <button id="resume" hidden>End the pause</button>
+          </div>
+          <div id="quiet-events-row">
+            <label for="quiet-events">Alerts before events, when it's quiet</label>
+            <select id="quiet-events">
+              <option value="on">Still come</option>
+              <option value="off">Don't come</option>
+            </select>
+          </div>
+          <p id="quiet-about" class="quiet">New mail, returning snoozes and reminders wait, and one notification sums them up once it's over. Sign-in codes and the assistant's answers still come. This is for all your phones; your PC notifies you by its own settings.</p>
+        </section>
+
         <section id="ai" class="card">
           <h2>AI Assistant</h2>
           <p id="ai-state" role="status"></p>

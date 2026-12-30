@@ -24,6 +24,8 @@ mod mail;
 #[cfg(unix)]
 mod push;
 #[cfg(unix)]
+mod quiet;
+#[cfg(unix)]
 mod reminders;
 #[cfg(unix)]
 mod senders;

@@ -1,9 +1,11 @@
 //! What new mail, returning snoozes and reminders say in a notification, and
-//! which new mail gets one, and the same for alerts before events (`events`).
+//! which new mail gets one, the same for alerts before events (`events`), and
+//! when nothing notifies (`quiet`).
 //! The desktop app shows these as Windows toasts (`notify.rs`, `alerts.rs`)
 //! and the server pushes them to phones (`apps/server`).
 
 pub mod events;
+pub mod quiet;
 
 use std::collections::BTreeSet;
 

@@ -3332,12 +3332,44 @@ li.bad span {
   font-weight: 400;
 }
 
+/* The hours of the week nothing notifies in. */
+#quiet-days {
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+#quiet-days button {
+  width: 44px;
+  padding: 0;
+  border-radius: 50%;
+}
+
+#quiet-days [aria-pressed="true"] {
+  border-color: transparent;
+  background: var(--primary);
+  color: var(--on-primary);
+  font-weight: 600;
+}
+
+#quiet-all-day {
+  margin-top: 10px;
+}
+
+#quiet-edit .buttons {
+  margin-top: 16px;
+}
+
+#quiet-about {
+  margin: 14px 0 0;
+}
+
 /* The apps the assistant can use, and what they can do. */
 #apps {
   scroll-margin-top: calc(60px + env(safe-area-inset-top));
 }
 
-#connections {
+:is(#connections, #quiet-list) {
   margin: 0 -16px 14px;
   border: solid var(--line);
   border-width: 1px 0;

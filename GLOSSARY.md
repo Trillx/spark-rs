@@ -87,6 +87,10 @@ _Avoid_: Sync data, metadata
 The web app the server gives its devices: the lists, search, the reader, the composer, reminders, the calendar, the AI Assistant and settings.
 _Avoid_: PWA, mobile app, webapp
 
+**Quiet time**:
+Hours on some days of the week in which nothing notifies the user's phones; what came is told of once they're over. A pause does the same once, until a time.
+_Avoid_: Do not disturb, quiet hours, focus
+
 **Brief**:
 What Catch me up tells in the phone app: the unread emails that need the user, those good to know, and the rest in a line, written by AI.
 _Avoid_: Digest, summary (that's of one conversation)

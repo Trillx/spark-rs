@@ -34,6 +34,7 @@ import { showOutbox } from "./outbox.js";
 import { PLANS, leavePlan, onPlanned, openPlan, unplanned } from "./plan.js";
 import { showReminders } from "./reminders.js";
 import { showProvider } from "./provider.js";
+import { showQuiet } from "./quiet.js";
 import { closeMail, onLeave, openMail } from "./reader.js";
 import { closeSheet } from "./sheet.js";
 
@@ -104,6 +105,7 @@ function showSettings() {
   $("notify").value = state.settings.notify;
   $("events").value = state.settings.events ? "on" : "off";
   $("events-row").hidden = !state.calendar;
+  showQuiet(state.quiet, state.calendar && state.settings.events);
   $("gatekeeper").value = state.gatekeeper;
   $("badge").value = state.settings.badge;
   $("recent").replaceChildren(

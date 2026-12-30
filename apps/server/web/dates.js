@@ -23,7 +23,7 @@ const atMinutes = (day, minutes) => new Date(day).setHours(0, minutes, 0, 0);
 const sameDay = (a, b) => startOfDay(a) === startOfDay(b);
 
 /** The locale's first day of the week, 0 for Sunday as in `Date.getDay`. */
-function firstDayOfWeek() {
+export function firstDayOfWeek() {
   try {
     const locale = new Intl.Locale(navigator.language);
     return ((locale.getWeekInfo?.() ?? locale.weekInfo)?.firstDay ?? 0) % 7;
