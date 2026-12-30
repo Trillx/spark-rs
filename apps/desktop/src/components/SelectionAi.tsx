@@ -5,8 +5,8 @@ import { askQuestion, explainQuestion, replyInstructions } from "../lib/selectio
 import { SELECT_END, SELECTING_KEYS } from "./MessageBody";
 
 // Selecting text in an email offers AI for it: a small bar over the selection
-// that explains it or answers questions about it in the AI Assistant, or opens
-// a reply that AI writes about it. Spark's composer has a menu like it for a
+// that explains it or answers questions about it in the AI Assistant, or takes
+// your comment on it and opens a reply that AI writes from that. Spark's composer has a menu like it for a
 // draft's selection; for mail being read, this is our own.
 
 /** Text picked in an email. */
@@ -68,17 +68,21 @@ export default function SelectionAi({
   onReply: (message: number, instructions: string) => void;
 }) {
   const [pick, setPick] = useState<Picked | null>(null);
-  const [asking, setAsking] = useState(false);
-  const [question, setQuestion] = useState("");
+  /** The bar's buttons, or what one of them opened: a question for the assistant, or a comment to reply with. */
+  const [mode, setMode] = useState<"bar" | "ask" | "comment">("bar");
+  const [text, setText] = useState("");
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   /** Bumped when the page scrolls or resizes, so the bar follows the selection. */
   const [moved, setMoved] = useState(0);
   const bar = useRef<HTMLDivElement>(null);
+  /** A comment is being written: a click or a selection elsewhere in the email mustn't lose it. */
+  const writing = useRef(false);
+  writing.current = mode === "comment" && !!text.trim();
 
   const close = () => {
     setPick(null);
-    setAsking(false);
-    setQuestion("");
+    setMode("bar");
+    setText("");
   };
 
   useEffect(() => {
@@ -88,12 +92,13 @@ export default function SelectionAi({
     const check = (target: EventTarget | null) => {
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
+        if (writing.current) return;
         const root = container.current;
         const next = root ? readSelection(root, target) : null;
         if (next) {
           setPick(next);
-          setAsking(false);
-          setQuestion("");
+          setMode("bar");
+          setText("");
         } else if (!bar.current?.contains(document.activeElement)) close();
       });
     };
@@ -103,7 +108,7 @@ export default function SelectionAi({
       check(e.target);
     };
     const onDown = (e: PointerEvent) => {
-      if (!within(e.target)) close();
+      if (!within(e.target) && !writing.current) close();
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || !bar.current) return;
@@ -131,26 +136,30 @@ export default function SelectionAi({
     };
   }, [container]);
 
-  // Above the selection, or under it when there's no room above; hidden while it's scrolled out of view.
+  // Above the selection, or under it when there's no room above. Scrolled out of view, the bar hides,
+  // while a comment stays at the reader's edge, so the rest of the email can be read while writing it.
   useLayoutEffect(() => {
     const root = container.current;
     const el = bar.current;
     const rect = pick?.place();
-    if (!root || !el || !rect || (rect.width === 0 && rect.height === 0)) return setPos(null);
+    const commenting = mode === "comment";
+    // The email can go from the page when it's scrolled far away: a comment then stays where it was.
+    if (!root || !el || !rect || (rect.width === 0 && rect.height === 0)) return commenting ? undefined : setPos(null);
     const view = root.getBoundingClientRect();
-    if (rect.bottom < view.top || rect.top > view.bottom) return setPos(null);
+    if (!commenting && (rect.bottom < view.top || rect.top > view.bottom)) return setPos(null);
     const { width, height } = el.getBoundingClientRect();
     const gap = 8;
     const left = Math.min(Math.max(rect.left + rect.width / 2 - width / 2, view.left + gap), view.right - width - gap);
     const above = rect.top - height - gap;
-    const top = above >= view.top + 4 ? above : Math.min(rect.bottom + gap, view.bottom - height - 4);
+    const lowest = view.bottom - height - 4;
+    const top = Math.max(Math.min(above >= view.top + 4 ? above : rect.bottom + gap, lowest), view.top + 4);
     setPos((p) => (p?.left === left && p.top === top ? p : { left, top }));
-  }, [pick, asking, moved, container]);
+  }, [pick, mode, text, moved, container]);
 
   // The selection's email went away (the conversation changed, or the card collapsed).
   useEffect(() => {
-    if (pick && pick.place() === null) close();
-  }, [pick, moved]);
+    if (pick && mode !== "comment" && pick.place() === null) close();
+  }, [pick, mode, moved]);
 
   if (!pick) return null;
   const run = (f: () => void) => {
@@ -159,23 +168,69 @@ export default function SelectionAi({
     window.getSelection()?.removeAllRanges();
   };
   const ask = () => {
-    if (!onAsk || !question.trim()) return;
-    run(() => onAsk(pick.message, askQuestion(pick.text, question)));
+    if (!onAsk || !text.trim()) return;
+    run(() => onAsk(pick.message, askQuestion(pick.text, text)));
+  };
+  const draftReply = () => {
+    if (!text.trim()) return;
+    run(() => onReply(pick.message, replyInstructions(pick.text, text)));
   };
 
   return createPortal(
     <div
       ref={bar}
-      role="toolbar"
-      aria-label="AI for the selected text"
+      role={mode === "comment" ? "dialog" : "toolbar"}
+      aria-label={mode === "comment" ? "Comment on the selected text" : "AI for the selected text"}
       className="fixed z-40 rounded-xl border border-hairline bg-base-100 p-1 text-[13px] shadow-popup"
       style={pos ? { left: pos.left, top: pos.top } : { left: 0, top: 0, visibility: "hidden" }}
-      // Clicking the bar keeps the text selected (except in its own field).
+      // Clicking the bar keeps the text selected (except in its own fields).
       onMouseDown={(e) => {
-        if (!(e.target instanceof HTMLInputElement)) e.preventDefault();
+        if (!(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) e.preventDefault();
       }}
     >
-      {asking && onAsk ? (
+      {mode === "comment" ? (
+        <form
+          className="w-96 max-w-[calc(100vw-2rem)] p-1.5"
+          onSubmit={(e) => {
+            e.preventDefault();
+            draftReply();
+          }}
+        >
+          <blockquote className="mb-2 line-clamp-3 border-l-2 border-secondary pl-2 text-text-2 [overflow-wrap:anywhere]">
+            {pick.text}
+          </blockquote>
+          <textarea
+            autoFocus
+            rows={3}
+            spellCheck
+            aria-label="Your comment on the selected text"
+            className="block w-full resize-none rounded-lg border border-hairline bg-transparent px-2 py-1.5 leading-5 outline-none placeholder:text-text-3 focus:border-secondary"
+            placeholder="What do you want to say about this?"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            // Typing here mustn't drive the reader's shortcuts.
+            onKeyDown={(e) => {
+              if (e.key !== "Escape") e.stopPropagation();
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                draftReply();
+              }
+            }}
+          />
+          <div className="mt-2 flex items-center justify-end gap-1.5">
+            <button type="button" className="h-7 rounded-lg px-2.5 font-medium hover:bg-base-200" onClick={close}>
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={!text.trim()}
+              className="flex h-7 items-center gap-1.5 rounded-lg bg-primary px-2.5 font-medium text-primary-content disabled:opacity-40"
+            >
+              <Sparkles size={14} aria-hidden /> Draft reply
+            </button>
+          </div>
+        </form>
+      ) : mode === "ask" && onAsk ? (
         <form
           className="flex w-80 items-center gap-1.5 pl-1.5"
           onSubmit={(e) => {
@@ -189,8 +244,8 @@ export default function SelectionAi({
             aria-label="Ask AI about the selected text"
             className="min-w-0 flex-1 bg-transparent py-1 outline-none placeholder:text-text-3"
             placeholder="Ask AI about this…"
-            value={question}
-            onChange={(e) => setQuestion(e.target.value)}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
             // Typing here mustn't drive the reader's shortcuts.
             onKeyDown={(e) => {
               if (e.key !== "Escape") e.stopPropagation();
@@ -199,7 +254,7 @@ export default function SelectionAi({
           <button
             type="submit"
             aria-label="Ask"
-            disabled={!question.trim()}
+            disabled={!text.trim()}
             className="grid size-7 shrink-0 place-items-center rounded-lg bg-primary text-primary-content disabled:opacity-40"
           >
             <ArrowUp size={15} />
@@ -215,14 +270,11 @@ export default function SelectionAi({
               Explain
             </BarButton>
           )}
-          <BarButton
-            icon={<Reply size={15} className="text-secondary" />}
-            onClick={() => run(() => onReply(pick.message, replyInstructions(pick.text)))}
-          >
-            Reply to this
+          <BarButton icon={<Reply size={15} className="text-secondary" />} onClick={() => setMode("comment")}>
+            Reply to this…
           </BarButton>
           {onAsk && (
-            <BarButton icon={<MessageCircleQuestion size={15} className="text-secondary" />} onClick={() => setAsking(true)}>
+            <BarButton icon={<MessageCircleQuestion size={15} className="text-secondary" />} onClick={() => setMode("ask")}>
               Ask AI…
             </BarButton>
           )}

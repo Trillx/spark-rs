@@ -19,7 +19,7 @@ export function askQuestion(text: string, question: string) {
   return `About this part of the email, ${quoteOf(text)}: ${question.trim()}`;
 }
 
-/** What the reply composer's AI is asked to write, for Reply to this. */
-export function replyInstructions(text: string) {
-  return `respond to this part of it, ${quoteOf(text)}`;
+/** What the reply composer's AI is asked to write, for Reply to this: a reply that says the user's comment on it. */
+export function replyInstructions(text: string, comment: string) {
+  return `respond to this part of it, ${quoteOf(text)}. What I want to say about that part: ${comment.trim()}`;
 }

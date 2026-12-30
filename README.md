@@ -849,6 +849,9 @@ kept in Windows Credential Manager, not in a settings file.
   writes. They're under the latest email in a conversation when it's from a
   person rather than a newsletter or notification, isn't one you sent, and
   isn't waiting in the Gatekeeper.
+- **Selected text** in an email gets a small bar over it. **Reply to this**
+  takes your comment on that part, and AI writes the reply from it. **Explain**
+  and **Ask AI** put it to the AI Assistant.
 - **+AI in the composer** writes an email from a few words, or rephrases,
   shortens, expands or proofreads what you've written, changes its tone, or
   changes it the way you describe.

@@ -9,7 +9,10 @@ test("The selection goes into each request quoted", () => {
     askQuestion("RFQ 85028", "  Which parts are on it? "),
     'About this part of the email, "RFQ 85028": Which parts are on it?',
   );
-  assert.equal(replyInstructions("Continue to quote and produce?"), 'respond to this part of it, "Continue to quote and produce?"');
+  assert.equal(
+    replyInstructions("Continue to quote and produce?", " Yes,\nbut quote it first. "),
+    'respond to this part of it, "Continue to quote and produce?". What I want to say about that part: Yes,\nbut quote it first.',
+  );
 });
 
 test("A long selection is cut short", () => {
