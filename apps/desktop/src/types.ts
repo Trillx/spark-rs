@@ -320,6 +320,7 @@ export interface Contact {
 /** Settings → Notifications and Composer. */
 export interface Prefs {
   notify: NotifyFor;
+  notifyInFront: boolean;
   /** Windows' New Mail sound with each notification. */
   sound: boolean;
   /** A notification when snoozed mail comes back. */

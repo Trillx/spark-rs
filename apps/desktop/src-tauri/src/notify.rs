@@ -40,10 +40,10 @@ static TOLD: Mutex<Told> = Mutex::new(Told::new());
 /// Notifies about mail that just arrived in an account, as the user's
 /// Settings → Notifications say, and about those of `ids` in `by_rule`,
 /// which a rule says to notify about, whatever they say but Off. Each email
-/// once. Quiet while the window is in front.
+/// once. Quiet while the window is in front by default.
 pub fn new_mail(app: &AppHandle, engine: &Engine, account_id: i64, ids: &[i64], by_rule: &[i64]) {
     let prefs = app.state::<PrefsState>().get();
-    if prefs.notify == NotifyFor::Off || background::in_front(app) {
+    if prefs.notify == NotifyFor::Off || (!prefs.notify_in_front && background::in_front(app)) {
         return;
     }
     let codes = prefs.code_alerts.then_some(now_ms());
@@ -56,23 +56,30 @@ pub fn new_mail(app: &AppHandle, engine: &Engine, account_id: i64, ids: &[i64], 
         prefs.notify,
         codes,
     );
-    // One sound per sync, not one per toast.
-    let mut sound = prefs.sound;
+    show_batch(&alerts, prefs.sound, |alert, sound| show(app, alert, sound));
+}
+
+/// A rejected toast mustn't silence the others (the sign-in code comes
+/// last). Only the first one Windows accepts plays the sound.
+fn show_batch(
+    alerts: &[Alert],
+    mut sound: bool,
+    mut send: impl FnMut(&Alert, bool) -> Result<(), String>,
+) {
     for alert in alerts {
-        if let Err(e) = show(app, &alert, sound) {
-            eprintln!("spark-rs: couldn't show a notification: {e}");
-            return;
+        match send(alert, sound) {
+            Ok(()) => sound = false,
+            Err(e) => eprintln!("spark-rs: couldn't show a notification: {e}"),
         }
-        sound = false;
     }
 }
 
 /// Snoozed mail is back in the Inbox: one notification per message, or one
 /// for all if there are many, unless Settings → Notifications turned them
-/// off. Quiet while the window is in front, where the list shows it.
+/// off.
 pub fn snooze_returned(app: &AppHandle, engine: &Engine, ids: &[i64]) {
     let prefs = app.state::<PrefsState>().get();
-    if !prefs.snooze_alert || background::in_front(app) {
+    if !prefs.snooze_alert || (!prefs.notify_in_front && background::in_front(app)) {
         return;
     }
     // Not the ones that woke into Blocked: their sender was blocked meanwhile.
@@ -83,31 +90,24 @@ pub fn snooze_returned(app: &AppHandle, engine: &Engine, ids: &[i64]) {
             .filter(|m| m.state == MessageState::Inbox)
             .collect()
     };
-    // One sound for all of them, as for new mail.
-    let mut sound = prefs.sound;
-    for alert in returned_alerts(&returned) {
-        if let Err(e) = show(app, &alert, sound) {
-            eprintln!("spark-rs: couldn't show a notification: {e}");
-            return;
-        }
-        sound = false;
-    }
+    show_batch(&returned_alerts(&returned), prefs.sound, |alert, sound| {
+        show(app, alert, sound)
+    });
 }
 
 /// Reminders that came due: Spark's reminder, with the subject and who it
 /// went to or came from; a click opens the email it came back as.
 pub fn reminders_due(app: &AppHandle, due: &[Reminder]) {
-    if due.is_empty() || background::in_front(app) {
+    if due.is_empty() {
         return;
     }
-    let mut sound = app.state::<PrefsState>().get().sound;
-    for alert in reminder_alerts(due) {
-        if let Err(e) = show(app, &alert, sound) {
-            eprintln!("spark-rs: couldn't show a notification: {e}");
-            return;
-        }
-        sound = false;
+    let prefs = app.state::<PrefsState>().get();
+    if !prefs.notify_in_front && background::in_front(app) {
+        return;
     }
+    show_batch(&reminder_alerts(due), prefs.sound, |alert, sound| {
+        show(app, alert, sound)
+    });
 }
 
 /// Shown the first time closing the window leaves the app running.
@@ -214,16 +214,25 @@ pub fn test_notification(app: AppHandle) -> Result<(), String> {
     show(&app, &alert, sound)
 }
 
+/// Keep unusually long subjects or sender names from crowding the other
+/// fields out of the toast. Shorten before escaping so entities stay whole.
+fn toast_text(text: &str) -> String {
+    match text.char_indices().nth(160) {
+        Some((end, _)) => escape(&text[..end]) + "…",
+        None => escape(text),
+    }
+}
+
 /// The toast as Windows' XML schema.
 fn toast_xml(alert: &Alert, sound: bool) -> String {
-    let mut texts = format!("<text>{}</text>", escape(&alert.title));
+    let mut texts = format!("<text>{}</text>", toast_text(&alert.title));
     for line in alert.lines.iter().take(2) {
-        texts += &format!("<text>{}</text>", escape(line));
+        texts += &format!("<text>{}</text>", toast_text(line));
     }
     if let Some(attribution) = &alert.attribution {
         texts += &format!(
             r#"<text placement="attribution">{}</text>"#,
-            escape(attribution)
+            toast_text(attribution)
         );
     }
     let audio = if sound {
@@ -257,7 +266,7 @@ pub fn escape(text: &str) -> String {
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
             '\t' | '\n' | '\r' => out.push(' '),
-            c if c.is_control() => {}
+            c if c.is_control() || matches!(c, '\u{fffe}' | '\u{ffff}') => {}
             c => out.push(c),
         }
     }
@@ -629,6 +638,23 @@ mod tests {
     }
 
     #[test]
+    fn a_rejected_toast_does_not_swallow_the_next_alert_or_its_sound() {
+        let alerts = [focus_alert(1), focus_alert(2), focus_alert(3)];
+        for sound in [true, false] {
+            let mut attempts = Vec::new();
+            show_batch(&alerts, sound, |_, play| {
+                attempts.push(play);
+                if attempts.len() == 1 {
+                    Err("rejected".into())
+                } else {
+                    Ok(())
+                }
+            });
+            assert_eq!(attempts, [sound, sound, false]);
+        }
+    }
+
+    #[test]
     fn a_code_toast_has_a_copy_button() {
         let alert = Alert {
             title: "Fernway".into(),
@@ -716,10 +742,17 @@ mod tests {
     }
 
     #[test]
+    fn long_toast_text_ends_between_characters_and_entities() {
+        let text = "📩&".repeat(80);
+        assert_eq!(toast_text(&text), "📩&amp;".repeat(80));
+        assert_eq!(toast_text(&text.repeat(100)), "📩&amp;".repeat(80) + "…");
+    }
+
+    #[test]
     fn toast_xml_escapes_text_and_picks_the_sound() {
         let alert = Alert {
             title: "Ana <ana@x.com>".into(),
-            lines: vec!["Q&A\u{b}\ttomorrow".into()],
+            lines: vec!["Q&A\u{b}\u{fffe}\u{ffff}\ttomorrow".into()],
             attribution: Some("Work".into()),
             message: Some(1),
             code: None,

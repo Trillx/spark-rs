@@ -29,7 +29,7 @@ use crate::draft::{Bodies, Draft, recipients};
 use crate::invite::{self, Invite};
 use crate::parse::{automated_sender, bare_id, html_to_text, snippet};
 use crate::search::{self, SERVER_HITS};
-use crate::{BLOCKED, Error, OLDER_STEP, Result};
+use crate::{BLOCKED, CutShort, Error, OLDER_STEP, Result};
 use crate::{signature, trackers};
 
 pub const GRAPH: &str = "https://graph.microsoft.com/v1.0";
@@ -289,6 +289,9 @@ const LISTED: &str = "id,receivedDateTime,isRead,flag,replyTo,categories";
 pub struct SyncReport {
     /// Ids of the messages stored for the first time.
     pub new: Vec<i64>,
+    /// New mail from incremental pages. A cursor can expire after one,
+    /// in which case the fresh listing that follows must stay quiet.
+    pub arrived: Vec<i64>,
     pub gone: usize,
     /// Cached messages whose Reply-To headers changed.
     pub headers: usize,
@@ -709,25 +712,36 @@ impl Graph {
         store: &Mutex<Store>,
         account_id: i64,
         state: &mut SyncState,
-    ) -> Result<SyncReport> {
-        let mut report = self.follow_inbox(store, account_id, state, false).await?;
+    ) -> Result<SyncReport, CutShort<SyncReport>> {
+        let mut report = SyncReport::default();
+        let ended = self
+            .sync_inbox_into(store, account_id, state, &mut report)
+            .await;
+        CutShort::finish(report, ended)
+    }
+
+    async fn sync_inbox_into(
+        &self,
+        store: &Mutex<Store>,
+        account_id: i64,
+        state: &mut SyncState,
+        report: &mut SyncReport,
+    ) -> Result<()> {
+        self.follow_inbox(store, account_id, state, false, report)
+            .await?;
         let labels = lock(store).label_names(account_id)?;
         // One made again after it was deleted is new.
         state.labels_read.retain(|name| labels.contains(name));
         if labels.is_empty() {
-            return Ok(report);
+            return Ok(());
         }
-        if !state.categories_selected {
-            match self.select_categories(store, account_id, state).await {
-                Ok(more) => {
-                    report.new.extend(more.new);
-                    report.gone += more.gone;
-                    report.headers += more.headers;
-                }
-                // What came stands, and the cursor it came by: the next
-                // sync tries again.
-                Err(e) => eprintln!("spark-rs: Outlook's categories have yet to be read: {e}"),
-            }
+        if !state.categories_selected
+            && let Err(e) = self
+                .select_categories(store, account_id, state, report)
+                .await
+        {
+            // Keep even a partial listing's arrivals. Retry from the old cursor.
+            eprintln!("spark-rs: Outlook's categories have yet to be read: {e}");
         }
         for name in labels {
             if state.labels_read.contains(&name) {
@@ -747,7 +761,7 @@ impl Graph {
             }
             state.labels_read.push(name);
         }
-        Ok(report)
+        Ok(())
     }
 
     /// Replaces the delta cursor, made before categories were selected (it
@@ -760,7 +774,8 @@ impl Graph {
         store: &Mutex<Store>,
         account_id: i64,
         state: &mut SyncState,
-    ) -> Result<SyncReport> {
+        report: &mut SyncReport,
+    ) -> Result<()> {
         let start = first_sync_since(spark_store::now_ms());
         let since = state.since.unwrap_or(start);
         let mut fresh = SyncState {
@@ -769,11 +784,10 @@ impl Graph {
             older_than: state.older_than.or((since < start).then_some(since)),
             ..state.clone()
         };
-        let report = self
-            .follow_inbox(store, account_id, &mut fresh, true)
+        self.follow_inbox(store, account_id, &mut fresh, true, report)
             .await?;
         *state = fresh;
-        Ok(report)
+        Ok(())
     }
 
     /// Puts the user's label `name`, new to the syncs, on the stored mail
@@ -819,7 +833,8 @@ impl Graph {
         account_id: i64,
         state: &mut SyncState,
         replacing: bool,
-    ) -> Result<SyncReport> {
+        report: &mut SyncReport,
+    ) -> Result<()> {
         let replacing_legacy_cursor =
             replacing || (!state.reply_to_selected && state.delta_link.is_some());
         if !state.reply_to_selected {
@@ -827,10 +842,7 @@ impl Graph {
         }
         let fresh = state.delta_link.is_none();
         let first = fresh && !replacing;
-        let mut report = SyncReport {
-            first,
-            ..Default::default()
-        };
+        report.first |= first;
         let mut url = match &state.delta_link {
             Some(link) => link.clone(),
             None => {
@@ -867,7 +879,8 @@ impl Graph {
                 // The delta token expired: start over.
                 Err(Error::Gone) if !fresh => {
                     state.delta_link = None;
-                    return Box::pin(self.follow_inbox(store, account_id, state, false)).await;
+                    return Box::pin(self.follow_inbox(store, account_id, state, false, report))
+                        .await;
                 }
                 other => other?,
             };
@@ -922,7 +935,10 @@ impl Graph {
                 })
                 .collect();
             let repairs = self.complete_all(new).await;
-            lock(store).batch(|b| {
+            // Only publish this page once the transaction, including the
+            // repair list, commits. A rollback can free the same ids for reuse.
+            let committed = lock(store).batch(|b| {
+                let mut report = SyncReport::default();
                 for change in &changes {
                     match change {
                         Delta::Gone(remote_id) => {
@@ -945,21 +961,29 @@ impl Graph {
                         }
                     }
                 }
-                listed_for_repair(b, account_id, repairs)
+                listed_for_repair(b, account_id, repairs)?;
+                Ok(report)
             })?;
+            if !first {
+                report.arrived.extend_from_slice(&committed.new);
+            }
+            report.new.extend(committed.new);
+            report.gone += committed.gone;
+            report.headers += committed.headers;
             match (page.next_link, page.delta_link) {
                 (Some(next), _) => url = next,
                 (None, Some(delta)) => {
-                    lock(store).batch(|b| {
+                    report.gone += lock(store).batch(|b| {
+                        let mut gone = 0;
                         for remote_id in &missing {
-                            report.gone += b.observe_gone_remote(account_id, remote_id)?;
+                            gone += b.observe_gone_remote(account_id, remote_id)?;
                         }
-                        Ok(())
+                        Ok(gone)
                     })?;
                     state.delta_link = Some(delta);
                     state.reply_to_selected = true;
                     state.categories_selected |= fresh;
-                    return Ok(report);
+                    return Ok(());
                 }
                 (None, None) => {
                     return Err(Error::Server(
@@ -1248,9 +1272,12 @@ impl Graph {
         store: &Mutex<Store>,
         account_id: i64,
         state: &mut SyncState,
-    ) -> Result<usize> {
-        self.older_inbox_pages(store, account_id, state, usize::MAX)
-            .await
+    ) -> Result<usize, CutShort<usize>> {
+        let mut stored = 0;
+        let ended = self
+            .older_inbox_pages(store, account_id, state, usize::MAX, &mut stored)
+            .await;
+        CutShort::finish(stored, ended)
     }
 
     /// `older_inbox` for the background download: one listing, whose
@@ -1262,7 +1289,10 @@ impl Graph {
         account_id: i64,
         state: &mut SyncState,
     ) -> Result<usize> {
-        self.older_inbox_pages(store, account_id, state, 1).await
+        let mut stored = 0;
+        self.older_inbox_pages(store, account_id, state, 1, &mut stored)
+            .await?;
+        Ok(stored)
     }
 
     /// `older_inbox`, `pages` listings at most.
@@ -1272,9 +1302,10 @@ impl Graph {
         account_id: i64,
         state: &mut SyncState,
         mut pages: usize,
-    ) -> Result<usize> {
+        stored: &mut usize,
+    ) -> Result<()> {
         if state.delta_link.is_none() {
-            return Ok(0);
+            return Ok(());
         }
         let before = match state.older_than {
             // The rest of that second too: some of it may not be listed yet.
@@ -1296,13 +1327,12 @@ impl Graph {
                 .take()
                 .unwrap_or_else(|| format!("{messages}&$top={OLDER_STEP}&$select={HEAD_SELECT}")),
         );
-        let mut stored = 0;
         while let Some(url) = next.take() {
             let request = self
                 .request(Method::GET, &url)
                 .timeout(BACKGROUND_REQUEST_TIME);
             let page: Page<GraphMessage> = self.json(request).await?;
-            stored += lock(store).batch(|b| {
+            *stored += lock(store).batch(|b| {
                 let mut new = 0;
                 for m in &page.value {
                     // Mail a search stored already is passed.
@@ -1336,12 +1366,12 @@ impl Graph {
             match page.next_link {
                 // Mail already stored doesn't count: an account whose
                 // window lagged behind lists past it.
-                Some(link) if stored < OLDER_STEP && pages > 0 => next = Some(link),
+                Some(link) if *stored < OLDER_STEP && pages > 0 => next = Some(link),
                 Some(_) => {}
                 None => state.complete = true,
             }
         }
-        Ok(stored)
+        Ok(())
     }
 
     /// One step of a pass over the inbox mail stored from before the delta
@@ -4356,6 +4386,26 @@ pub(crate) mod tests {
                 _ => return None,
             },
         )
+    }
+
+    #[tokio::test]
+    async fn an_expired_cursor_keeps_arrivals_before_the_fresh_listing() {
+        let (base, _) = serve(|asked, _| match asked.path.as_str() {
+            "/delta1" => Answer::json(delta("/delta1").unwrap()),
+            "/delta2" => Answer::status(410),
+            _ => Answer::json(json!({
+                "value": [{"id": "historical", "subject": "Older", "isRead": false}],
+                "@odata.deltaLink": "/renewed"
+            })),
+        })
+        .await;
+        let graph = Graph::with_base(&base, "token");
+        let (store, account) = microsoft_store();
+        let mut state = at_delta1();
+        let report = graph.sync_inbox(&store, account, &mut state).await.unwrap();
+        assert_eq!(state.delta_link.as_deref(), Some("/renewed"));
+        assert_eq!(report.new.len(), 2);
+        assert_eq!(report.arrived, [titled(&store, "Message n1").unwrap().id]);
     }
 
     #[tokio::test]

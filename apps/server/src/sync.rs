@@ -579,7 +579,9 @@ fn note(alert: Alert) -> Note {
     lines.extend(alert.attribution);
     let tag = match alert.message {
         Some(id) => format!("mail-{id}"),
-        None => "mail".into(),
+        // An empty tag keeps separate batches (including other accounts
+        // and returning snoozes) from replacing each other on the phone.
+        None => String::new(),
     };
     short_note(&alert.title, &lines.join("\n"), tag)
 }
@@ -611,6 +613,19 @@ pub fn changed_accounts(old: &[Account], new: &[Account]) -> Vec<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grouped_mail_does_not_replace_another_accounts_notification() {
+        let summary = note(Alert {
+            title: "4 new emails".into(),
+            lines: vec!["From Ana and Bob".into()],
+            attribution: Some("Work".into()),
+            message: None,
+            code: None,
+        });
+        assert!(summary.tag.is_empty());
+        assert!(summary.body.ends_with("Work"));
+    }
 
     #[test]
     fn a_long_email_fits_a_notification() {

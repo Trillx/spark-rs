@@ -193,16 +193,21 @@ pub fn alerts(
     by_rule: &[i64],
     account: Option<&str>,
 ) -> Vec<Alert> {
-    let (mut with_codes, wanted): (Vec<&Message>, Vec<&Message>) = arrived
+    let (mut with_codes, mut wanted): (Vec<&Message>, Vec<&Message>) = arrived
         .iter()
         .filter(|m| notifies(m, notify, codes, by_rule))
         .partition(|m| fresh_code(m, notify, codes));
     // The newest few, the newest last so its alert is on top.
     with_codes.sort_by_key(|m| (m.date, m.id));
-    let with_codes = &with_codes[with_codes.len().saturating_sub(MAX_SEPARATE)..];
-    let mut shown = if wanted.len() > MAX_SEPARATE {
+    // Include overflow in the summary instead of silently dropping it.
+    let (overflow, with_codes) = with_codes.split_at(with_codes.len().saturating_sub(MAX_SEPARATE));
+    wanted.extend_from_slice(overflow);
+    let mut shown = if wanted.len() > MAX_SEPARATE || !overflow.is_empty() {
         vec![Alert {
-            title: format!("{} new emails", wanted.len()),
+            title: match wanted.len() {
+                1 => "1 new email".into(),
+                n => format!("{n} new emails"),
+            },
             lines: vec![senders(&wanted)],
             attribution: account.map(str::to_owned),
             message: None,
@@ -569,6 +574,18 @@ mod tests {
                 .code
                 .as_deref(),
             Some("482913")
+        );
+    }
+
+    #[test]
+    fn a_burst_of_codes_keeps_the_newest_buttons_and_counts_every_email() {
+        let arrived = [code_mail(4), code_mail(1), code_mail(3), code_mail(2)];
+        let shown = alerts(&arrived, NotifyFor::People, Some(NOW), &[], None);
+        assert_eq!(shown[0].title, "1 new email");
+        assert_eq!(shown[0].lines, ["From Fernway"]);
+        assert_eq!(
+            shown.iter().filter_map(|a| a.message).collect::<Vec<_>>(),
+            [2, 3, 4]
         );
     }
 

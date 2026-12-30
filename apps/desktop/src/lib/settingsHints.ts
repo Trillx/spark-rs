@@ -240,7 +240,7 @@ export const HINTS = {
       example: "Off, an email from Ana Ruiz still shows its notification, but silently.",
     },
     snoozed: {
-      text: "This works even with new mail notifications off. While spark-rs is in front, the email just shows up on top of your Inbox.",
+      text: "This works even with new mail notifications off. Turn on Notify while using spark-rs to see it even while the window is in front.",
       example: "You snooze Invoice 1042 until Monday at 9:00 AM. Then it's back, and a notification says so.",
     },
     signInCodes: {

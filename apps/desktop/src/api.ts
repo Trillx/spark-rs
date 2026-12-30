@@ -1592,6 +1592,7 @@ function saveBrowserDraft(draft: OutgoingDraft): number {
 /** The Rust side's defaults. */
 let browserPrefs: Prefs = {
   notify: "people",
+  notifyInFront: false,
   sound: true,
   snoozeAlert: true,
   codeAlerts: true,

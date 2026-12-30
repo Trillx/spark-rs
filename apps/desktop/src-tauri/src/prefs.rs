@@ -59,6 +59,8 @@ pub enum ReplyAttachments {
 #[serde(rename_all = "camelCase", default)]
 pub struct Prefs {
     pub notify: NotifyFor,
+    /// Also show mail, snooze and reminder alerts while the main window has focus.
+    pub notify_in_front: bool,
     /// Windows' New Mail sound with each notification.
     pub sound: bool,
     /// A notification when snoozed mail comes back.
@@ -124,6 +126,7 @@ impl Default for Prefs {
     fn default() -> Self {
         Self {
             notify: NotifyFor::People,
+            notify_in_front: false,
             sound: true,
             snooze_alert: true,
             code_alerts: true,
@@ -348,6 +351,7 @@ mod tests {
             prefs.meeting_popup && prefs.meeting_popup_guests_only && prefs.meeting_popup_sound
         );
         assert!(prefs.event_alerts);
+        assert!(!prefs.notify_in_front);
         assert_eq!(prefs.meeting_popup_minutes, 1, "a minute before, as Spark");
         assert!(prefs.code_alerts && prefs.after_code_copy == AfterCodeCopy::Keep);
         assert_eq!(
@@ -380,6 +384,7 @@ mod tests {
         let saved = state
             .update(|p| {
                 p.notify = NotifyFor::Off;
+                p.notify_in_front = true;
                 p.sound = false;
             })
             .unwrap();

@@ -1914,7 +1914,7 @@ const NOTIFY_CHOICES: { key: NotifyFor; label: string; detail: string }[] = [
   { key: "people", label: "Smart", detail: "Only mail from people" },
   { key: "all", label: "All", detail: "Every new email" },
   { key: "priority", label: "Priority", detail: "Only Priority mail" },
-  { key: "off", label: "Off", detail: "No notifications" },
+  { key: "off", label: "Off", detail: "No new mail alerts" },
 ];
 
 /** The app's preferences, and changing them: saved at once, and put back if saving fails. */
@@ -2125,7 +2125,7 @@ function NotificationsPage() {
     setStatus({ kind: "busy", what: "Sending…" });
     try {
       await testNotification();
-      setStatus({ kind: "ok", text: "Sent. Windows shows it at the bottom right of the screen." });
+      setStatus({ kind: "ok", text: "Sent to Windows. If no banner appears, check Notification Center and Do not disturb." });
     } catch (error) {
       setStatus({ kind: "error", text: String(error) });
     }
@@ -2150,19 +2150,29 @@ function NotificationsPage() {
         <NotifyChoice notify={prefs.notify} onNotify={(notify) => void change({ notify })} />
         <p className="mt-2 px-1 text-xs leading-[18px] text-text-2">
           Smart leaves out notifications and newsletters. Priority is mail from Priority senders and in Priority
-          conversations. Mail waiting in New senders doesn't notify, sign-in codes aside, and while the spark-rs window
-          is in front, new mail just appears in the list.
+          conversations. Mail waiting in New senders stays quiet unless it has a sign-in code and code alerts are on.
         </p>
       </section>
 
       <Group>
         <Row
+          label="Notify while using spark-rs"
+          description="Also show new mail, snooze and reminder notifications when the main window is in front."
+          htmlFor="notify-in-front"
+        >
+          <Switch
+            id="notify-in-front"
+            on={prefs.notifyInFront}
+            onToggle={() => void change({ notifyInFront: !prefs.notifyInFront })}
+          />
+        </Row>
+        <Row
           label="Sound"
-          description="Windows' New Mail sound, set in Windows' sound settings."
+          description="Windows' New Mail sound for new mail, snoozes and reminders."
           htmlFor="notify-sound"
           hint={HINTS.notifications.sound}
         >
-          <Switch id="notify-sound" on={prefs.sound} disabled={off} onToggle={() => void change({ sound: !prefs.sound })} />
+          <Switch id="notify-sound" on={prefs.sound} onToggle={() => void change({ sound: !prefs.sound })} />
         </Row>
         <Row
           label="Snoozed mail returns"

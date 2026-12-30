@@ -158,6 +158,7 @@ export const SETTINGS: SettingEntry[] = [
   { page: "priority", label: "Priority senders", keywords: "important vip people add remove" },
 
   { page: "notifications", label: "Notify me about new mail", keywords: "turn off mute quiet smart all alerts notifications disable" },
+  { page: "notifications", label: "Notify while using spark-rs", keywords: "alerts active foreground focused window in front open" },
   { page: "notifications", label: "New mail sound", at: "Sound", keywords: "mute silent quiet notification" },
   { page: "notifications", label: "Snoozed mail returns", keywords: "snooze alert back" },
   { page: "notifications", label: "Sign-in codes", keywords: "one-time verification 2fa otp login copy" },

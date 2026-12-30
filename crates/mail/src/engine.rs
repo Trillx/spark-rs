@@ -189,13 +189,32 @@ pub struct Report {
     pub labeled: Vec<i64>,
 }
 
-/// A round that failed part way (`Engine::run_round`): why, and what it
-/// did before then, which stays done. Mail it brought in is stored, so the
-/// next round doesn't bring it in again: it's told of now or never.
+/// A failed round or sync step still reports what it committed. The next
+/// round won't bring that mail in again, so this is its only chance to alert.
 #[derive(Debug)]
-pub struct CutShort {
+pub struct CutShort<T = Report> {
     pub error: Error,
-    pub report: Box<Report>,
+    pub report: Box<T>,
+}
+
+impl<T> CutShort<T> {
+    pub(crate) fn finish(report: T, ended: Result<()>) -> Result<T, Self> {
+        match ended {
+            Ok(()) => Ok(report),
+            Err(error) => Err(Self {
+                error,
+                report: Box::new(report),
+            }),
+        }
+    }
+
+    /// Fold committed work into the round before propagating a step's error.
+    fn parts(step: Result<T, Self>) -> (T, Result<()>) {
+        match step {
+            Ok(report) => (report, Ok(())),
+            Err(cut) => (*cut.report, Err(cut.error)),
+        }
+    }
 }
 
 impl Report {
@@ -1025,13 +1044,7 @@ impl Engine {
         if let Ok(news) = self.store().take_label_news(account_id) {
             report.relabeled(news);
         }
-        match ended {
-            Ok(()) => Ok(report),
-            Err(error) => Err(CutShort {
-                error,
-                report: Box::new(report),
-            }),
-        }
+        CutShort::finish(report, ended)
     }
 
     /// `run_round`'s work, telling `report` of it as it goes.
@@ -1112,19 +1125,22 @@ impl Engine {
                 if round.fetch {
                     let sync =
                         imap::sync_inbox(&mut session, &self.store, account_id, &mut state).await;
-                    // Keep the position even if part of the sync failed.
-                    self.store().set_sync_state(account_id, &to_json(&state))?;
-                    let sync = sync?;
+                    let (sync, ended) = CutShort::parts(sync);
                     report.headers += sync.headers;
                     report.skipped = sync.skipped;
                     report.synced(sync.new, sync.gone, sync.first);
+                    // Keep the position even if part of the sync failed.
+                    self.store().set_sync_state(account_id, &to_json(&state))?;
+                    ended?;
                 }
                 if round.older_inbox {
                     let older =
                         imap::older_inbox(&mut session, &self.store, account_id, &mut state).await;
+                    let (stored, ended) = CutShort::parts(older);
+                    report.older = stored;
                     // Keep the lowered floor even if part of it failed.
                     self.store().set_sync_state(account_id, &to_json(&state))?;
-                    report.older = older?;
+                    ended?;
                 }
                 self.store().set_sync_state(account_id, &to_json(&state))?;
                 let mut listed = false;
@@ -1188,18 +1204,23 @@ impl Engine {
                 // it as they go, and `save_state` leaves it be.
                 let mut state: graph::SyncState = from_json(&account.sync_state);
                 if round.fetch {
-                    let sync = graph
-                        .sync_inbox(&self.store, account_id, &mut state)
-                        .await?;
-                    graph::save_state(&self.store(), account_id, &state)?;
+                    let sync = graph.sync_inbox(&self.store, account_id, &mut state).await;
+                    let (sync, ended) = CutShort::parts(sync);
                     report.headers += sync.headers;
-                    report.synced(sync.new, sync.gone, sync.first);
+                    report.new = sync.new.len();
+                    report.gone = sync.gone;
+                    report.arrived = sync.arrived;
+                    // Only a complete delta query gives a new cursor.
+                    ended?;
+                    graph::save_state(&self.store(), account_id, &state)?;
                 }
                 if round.older_inbox {
                     let older = graph.older_inbox(&self.store, account_id, &mut state).await;
+                    let (stored, ended) = CutShort::parts(older);
+                    report.older = stored;
                     // Keep how far it got even if part of it failed.
                     graph::save_state(&self.store(), account_id, &state)?;
-                    report.older = older?;
+                    ended?;
                 }
                 let mut listed = false;
                 if round.list_folders {
@@ -5046,6 +5067,7 @@ mod tests {
         then: Mutex<Option<Box<dyn FnOnce() + Send>>>,
         /// It hangs up instead, part way into the message.
         hang_up: AtomicBool,
+        hang_up_at: std::sync::atomic::AtomicU32,
     }
 
     /// A local IMAP server for any number of sessions, counting sign-ins
@@ -5291,7 +5313,12 @@ mod tests {
                             then();
                         }
                         let head = format!("* {seq} FETCH (UID {uid} BODY[] {{{}}}\r\n", raw.len());
-                        if before_body.hang_up.swap(false, SeqCst) {
+                        if before_body.hang_up.swap(false, SeqCst)
+                            || before_body
+                                .hang_up_at
+                                .compare_exchange(uid, 0, SeqCst, SeqCst)
+                                .is_ok()
+                        {
                             write.write_all(head.as_bytes()).await?;
                             write.write_all(&raw[..raw.len() / 2]).await?;
                             return Ok(());
@@ -7983,6 +8010,102 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn interrupted_inbox_imap_announces_each_committed_batch_once() {
+        let mail = (1..=60)
+            .map(|uid| {
+                let raw = format!(
+                    "From: Ana <ana@example.com>\r\nMessage-ID: <m{uid}@example.com>\r\n\
+                     Subject: Mail {uid}\r\n\r\nHi"
+                );
+                (uid, raw.into_bytes())
+            })
+            .collect();
+        let imap = ImapStandIn::start(7, mail).await;
+        imap.before_body.hang_up_at.store(26, SeqCst);
+        let store = Store::open_in_memory().unwrap();
+        let id = imap_account(&store, &imap.server, 7).id;
+        let state = imap::SyncState {
+            uid_validity: Some(7),
+            floor: Some(1),
+            complete: true,
+            archive: Some("Archive".into()),
+            trash: Some("Trash".into()),
+            ..Default::default()
+        };
+        store.set_sync_state(id, &to_json(&state)).unwrap();
+        let engine = Engine::new(Arc::new(Mutex::new(store)), Arc::new(TestSecrets));
+        let round = Round {
+            fetch: true,
+            ..Default::default()
+        };
+
+        let cut = engine.run_round(id, &round).await.unwrap_err();
+        assert_eq!(engine.store().messages().unwrap().len(), 25);
+        assert_eq!((cut.report.new, cut.report.arrived.len()), (25, 25));
+        assert!(cut.report.changed());
+        let rest = engine.run_round(id, &round).await.unwrap();
+        assert_eq!((rest.new, rest.arrived.len()), (35, 35));
+        assert!(
+            rest.arrived
+                .iter()
+                .all(|id| !cut.report.arrived.contains(id))
+        );
+    }
+
+    #[tokio::test]
+    async fn interrupted_inbox_graph_reports_only_committed_pages_and_keeps_imports_quiet() {
+        use serde_json::json;
+        for (first, older) in [(false, false), (true, false), (false, true)] {
+            let down = Arc::new(AtomicBool::new(true));
+            let failed = down.clone();
+            let (base, _) = graph::tests::serve(move |asked, _| {
+                if asked.path == "/next" {
+                    if failed.load(SeqCst) {
+                        return Answer::status(0);
+                    }
+                    return Answer::json(json!({
+                        "value": [{"id": "b", "subject": "B", "isRead": false}],
+                        "@odata.deltaLink": "/done"
+                    }));
+                }
+                Answer::json(json!({
+                    "value": [{"id": "a", "subject": "A", "isRead": false}],
+                    "@odata.nextLink": "/next"
+                }))
+            })
+            .await;
+            let (engine, id) = microsoft_engine(base);
+            if !first {
+                engine.store().set_sync_state(id, AT_DELTA1).unwrap();
+            }
+            let round = Round {
+                fetch: !older,
+                older_inbox: older,
+                ..Default::default()
+            };
+            let cut = engine.run_round(id, &round).await.unwrap_err();
+            assert!(
+                matches!(cut.error, Error::Network { .. }),
+                "{:?}",
+                cut.error
+            );
+            let a = engine.store().messages().unwrap()[0].id;
+            assert!(cut.report.changed());
+            assert_eq!(
+                (cut.report.new, cut.report.older),
+                if older { (0, 1) } else { (1, 0) }
+            );
+            let alert = !first && !older;
+            assert_eq!(cut.report.arrived, if alert { vec![a] } else { vec![] });
+            down.store(false, SeqCst);
+            let rest = engine.run_round(id, &round).await.unwrap();
+            assert_eq!(rest.new + rest.older, 1);
+            assert_eq!(rest.arrived.len(), usize::from(alert));
+            assert!(!rest.arrived.contains(&a));
+        }
+    }
+
+    #[tokio::test]
     async fn a_round_cut_short_by_a_folder_says_what_mail_it_brought_in() {
         // The inbox brings in new mail, then the connection drops as a
         // folder syncs.
@@ -8179,7 +8302,13 @@ mod tests {
             // The app is killed as n2 is listed: none of its page is
             // stored, and the delta query hasn't moved.
             graph::tests::LISTING_FAILS.set(true);
-            assert!(engine.run(account_id, true).await.is_err());
+            let round = Round {
+                fetch: true,
+                ..Default::default()
+            };
+            let cut = engine.run_round(account_id, &round).await.unwrap_err();
+            assert!(!cut.report.changed());
+            assert!(cut.report.arrived.is_empty());
             assert!(files(&engine).is_empty());
             assert!(repair_list(&engine, account_id).is_empty());
             assert_eq!(delta_link(&engine, account_id).as_deref(), Some("/delta1"));

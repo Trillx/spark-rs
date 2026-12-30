@@ -556,7 +556,7 @@ impl Cached {
         cached
     }
 
-    async fn sync(&mut self) -> Result<SyncReport> {
+    async fn sync(&mut self) -> Result<SyncReport, CutShort<SyncReport>> {
         sync_inbox(
             &mut self.session,
             &self.store,
@@ -566,7 +566,7 @@ impl Cached {
         .await
     }
 
-    async fn older(&mut self) -> Result<usize> {
+    async fn older(&mut self) -> Result<usize, CutShort<usize>> {
         older_inbox(
             &mut self.session,
             &self.store,
@@ -594,15 +594,12 @@ impl Cached {
         let inbox = self.in_inbox();
         self.stand_in.refuse(command, status);
         let failed = if older {
-            self.older().await.map(drop)
+            self.older().await.is_err()
         } else {
-            self.sync().await.map(drop)
+            self.sync().await.is_err()
         };
         self.stand_in.heal();
-        assert!(
-            failed.is_err(),
-            "{command} was refused, yet it went through"
-        );
+        assert!(failed, "{command} was refused, yet it went through");
         assert_eq!(self.state, before, "{command}");
         assert_eq!(self.in_inbox(), inbox, "{command}");
     }
@@ -1252,6 +1249,37 @@ async fn a_refused_search_below_the_floor_reaches_back_no_further() {
         Some((oldest_tracked - OLDER_STEP as u32) * SPACING)
     );
     assert!(!cached.state.complete);
+}
+
+/// A search cached one of the first hundred, so the hundredth missing
+/// message needs a second fetch. Only the first fetch commits.
+#[tokio::test]
+async fn interrupted_inbox_reach_back_reports_the_stored_headers() {
+    let stand_in = StandIn::start(
+        HashMap::from([(INBOX.to_owned(), Remote::new(102, 1))]),
+        false,
+    )
+    .await;
+    let (store, account) = cached(&stand_in, [101, 102].into_iter());
+    let mut session = login(&stand_in.server, "me", "pw").await.unwrap();
+    let mut state = SyncState {
+        uid_validity: Some(1),
+        floor: Some(102),
+        ..Default::default()
+    };
+    stand_in.refuse("UID FETCH 1 ", "BAD");
+    let cut = older_inbox(&mut session, &store, account, &mut state)
+        .await
+        .unwrap_err();
+    assert_eq!(*cut.report, 99);
+    assert_eq!(state.floor, Some(2));
+    stand_in.heal();
+    assert_eq!(
+        older_inbox(&mut session, &store, account, &mut state)
+            .await
+            .unwrap(),
+        1
+    );
 }
 
 /// Mail whose fetch is refused isn't passed by reaching back.

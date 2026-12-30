@@ -470,14 +470,22 @@ Meeting pop-up sets when it shows (as the meeting starts, or 1, 2, 3, 5, 10 or
 
 Closing the window leaves spark-rs running in the notification area, still
 syncing; click its icon to bring the window back, or right-click it to check
-for mail or quit. New mail shows a Windows notification with the New Mail
-sound, and clicking one opens the message. By default only mail from people
-notifies (Spark's smart notifications); newsletters, notifications, mail from
-new senders waiting in the Gatekeeper, and an account's first sync stay
-quiet, as does anything arriving while the window is in front. Settings →
-Notifications changes this (to all mail, or only Priority mail), turns the
-sound off, stops closing to the tray, or opens spark-rs in the background
-when you sign in to Windows.
+for mail or quit. Clicking a Windows notification opens the message.
+
+In **Settings → Notifications**, **Smart** alerts you to mail from people.
+Choose **All** to include automated mail and newsletters, **Priority** for
+Priority senders and conversations, or **Off** to stop new mail alerts.
+Sign-in codes can get through even from a new sender, with a button to copy
+the code. Muted conversations, other mail waiting in New senders, the first
+sync and older mail you scroll back to stay quiet.
+
+By default the main window stays quiet while you're using it. Turn on
+**Notify while using spark-rs** to get alerts for new mail, returning
+snoozes and reminders while you work in the app. **Send test** checks
+Windows notifications independently of your mail filters. If the banner
+doesn't appear, check Notification Center and Do not disturb. You can also
+turn off the sound, stop closing to the tray or start spark-rs in the
+background when you sign in to Windows.
 
 Starting spark-rs again while it runs brings the running window forward.
 
@@ -670,8 +678,8 @@ nothing of your email.
   you accept them.
 - **Notifications.** Mail a rule moves out of the Inbox doesn't notify, unless
   the rule says **Notify me anyway**. That also covers mail Settings →
-  Notifications would leave out, but not when notifications are off or
-  spark-rs is in front.
+  Notifications would leave out. It still respects **Off** and **Notify
+  while using spark-rs**.
 
 **Undo.** A log keeps what each rule did to which email for 90 days (the last
 5,000 at most). Undoing an entry puts the email back as it was: in the Inbox,

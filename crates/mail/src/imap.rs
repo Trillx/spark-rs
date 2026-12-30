@@ -56,7 +56,8 @@ use tokio_rustls::client::TlsStream;
 use crate::invite::{self, Invite};
 use crate::search::{self, SERVER_HITS};
 use crate::{
-    BLOCKED, Credential, Error, OLDER_STEP, Result, Service, attachment, graph, parse, tls, utf7,
+    BLOCKED, Credential, CutShort, Error, OLDER_STEP, Result, Service, attachment, graph, parse,
+    tls, utf7,
 };
 
 pub const INBOX: &str = "INBOX";
@@ -1046,7 +1047,19 @@ pub async fn sync_inbox(
     store: &Mutex<Store>,
     account_id: i64,
     state: &mut SyncState,
-) -> Result<SyncReport> {
+) -> Result<SyncReport, CutShort<SyncReport>> {
+    let mut report = SyncReport::default();
+    let ended = sync_inbox_into(session, store, account_id, state, &mut report).await;
+    CutShort::finish(report, ended)
+}
+
+async fn sync_inbox_into(
+    session: &mut Session,
+    store: &Mutex<Store>,
+    account_id: i64,
+    state: &mut SyncState,
+    report: &mut SyncReport,
+) -> Result<()> {
     // SELECT turns CONDSTORE on, and until then a server may keep
     // HIGHESTMODSEQ back. A modseq kept means the server has it; without
     // one, CAPABILITY says. A server that turns it away is selected
@@ -1123,10 +1136,7 @@ pub async fn sync_inbox(
 
     let mut new: Vec<u32> = present.difference(&known).copied().collect();
     new.sort_unstable();
-    let mut report = SyncReport {
-        first,
-        ..Default::default()
-    };
+    report.first = first;
     for batch in new.chunks(FETCH_BATCH) {
         let (new, skipped) = fetch_new(session, store, account_id, batch, !first).await?;
         report.new.extend(new);
@@ -1224,7 +1234,7 @@ pub async fn sync_inbox(
         }),
         _ => None,
     };
-    Ok(report)
+    Ok(())
 }
 
 /// The inbox's UIDs from the floor up, `mailbox` as selected now. If the
@@ -1278,13 +1288,25 @@ pub async fn older_inbox(
     store: &Mutex<Store>,
     account_id: i64,
     state: &mut SyncState,
-) -> Result<usize> {
+) -> Result<usize, CutShort<usize>> {
+    let mut stored = 0;
+    let ended = older_inbox_into(session, store, account_id, state, &mut stored).await;
+    CutShort::finish(stored, ended)
+}
+
+async fn older_inbox_into(
+    session: &mut Session,
+    store: &Mutex<Store>,
+    account_id: i64,
+    state: &mut SyncState,
+    stored: &mut usize,
+) -> Result<()> {
     let Some(floor) = state.floor else {
-        return Ok(0);
+        return Ok(());
     };
     let mailbox = session.select(INBOX).await?;
     if mailbox.uid_validity != state.uid_validity {
-        return Ok(0);
+        return Ok(());
     }
     let lowest = lowest_uid(session, mailbox.exists).await?;
     let known = lock(store).uids(account_id, INBOX)?;
@@ -1320,7 +1342,6 @@ pub async fn older_inbox(
         span = span.saturating_mul(2);
     }
 
-    let mut stored = 0;
     for batch in older.chunks(HEAD_BATCH) {
         let new: Vec<u32> = batch
             .iter()
@@ -1329,7 +1350,7 @@ pub async fn older_inbox(
             .collect();
         let mut heads = fetch_heads(session, &new, INBOX, &mut state.heads).await?;
         fetch_labels(session, store, account_id, &mut heads, &mut state.labels).await?;
-        stored += store_new(store, account_id, heads, false)?.0.len();
+        *stored += store_new(store, account_id, heads, false)?.0.len();
         // Mail a search stored brings its flags from then: the next sync
         // asks for every flag, not just the changes.
         if new.len() < batch.len() {
@@ -1340,7 +1361,7 @@ pub async fn older_inbox(
         state.floor = batch.last().copied();
     }
     state.complete = !more;
-    Ok(stored)
+    Ok(())
 }
 
 /// How long one IDLE waits before it's renewed: under the 29 minutes
@@ -1495,7 +1516,9 @@ pub async fn backfill_inbox(
     if !backfill_due(state) {
         return Ok(0);
     }
-    older_inbox(session, store, account_id, state).await
+    older_inbox(session, store, account_id, state)
+        .await
+        .map_err(|cut| cut.error)
 }
 
 /// An IMAP date ("27-Oct-2025") from Unix ms.
