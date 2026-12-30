@@ -1,6 +1,8 @@
 //! Turning raw messages into what the store keeps, and Spark's Smart Inbox
 //! categories (people, notifications, newsletters) from headers alone.
 
+use std::borrow::Cow;
+
 use mail_parser::{Address, HeaderValue, MessageParser, MimeHeaders};
 use spark_store::{Body, Category, Incoming};
 
@@ -225,10 +227,35 @@ pub fn unquoted(text: &str) -> impl Iterator<Item = &str> {
         })
 }
 
-/// The first readable text, without quoted replies, on one line.
+/// Whether `text`, given as plain text, is really HTML: some senders put
+/// their markup in the plain part too.
+fn is_markup(text: &str) -> bool {
+    const FIRST: &[&str] = &[
+        "!doctype", "html", "head", "body", "meta", "title", "style", "div", "table", "center",
+        "p", "span", "font", "br",
+    ];
+    let Some(tag) = text.trim_start().strip_prefix('<') else {
+        return false;
+    };
+    if tag.starts_with("!--") {
+        return true;
+    }
+    let end = tag
+        .find(|c: char| c.is_whitespace() || c == '>' || c == '/')
+        .unwrap_or(tag.len());
+    FIRST.iter().any(|t| tag[..end].eq_ignore_ascii_case(t))
+}
+
+/// The first readable text, without markup or quoted replies, on one line.
 pub fn snippet(text: &str) -> String {
+    let text = text.trim_start_matches('\u{feff}');
+    let text = if is_markup(text) {
+        Cow::Owned(html_to_text(text))
+    } else {
+        Cow::Borrowed(text)
+    };
     let mut out = String::new();
-    for line in unquoted(text) {
+    for line in unquoted(&text) {
         for word in line.split_whitespace() {
             if !out.is_empty() {
                 out.push(' ');
@@ -573,5 +600,36 @@ SGVsbG8gdGhlcmUsIHRoaXMgaXMg\r\ndGhlIHN0YXJ0IG9mIGEgbG9uZyB0ZXh0IGFi\r\nY2Rl";
         assert!(s.ends_with('…'));
         assert!(s.chars().count() <= 201);
         assert_eq!(snippet("> quoted\nReal text"), "Real text");
+    }
+
+    #[test]
+    fn snippets_of_markup_sent_as_plain_text_are_its_words() {
+        let html = "<html>\r\n<head>\r\n</head>\r\n<body style=\"font-family: Arial, sans-serif; \
+font-size: 13px\">\r\n<p>Hi Ana,</p>\r\n<p>We need your W&#45;2 &amp; a pay stub.</p>\r\n</body></html>\r\n";
+        let words = "Hi Ana, We need your W-2 & a pay stub.";
+        assert_eq!(snippet(html), words);
+        assert_eq!(
+            snippet(&format!("\u{feff}\r\n<!DOCTYPE html>{html}")),
+            words
+        );
+        assert_eq!(snippet(&format!("<!-- mail -->{html}")), words);
+
+        // Fetched whole or only its start, cut inside a tag too.
+        let head = head("text/plain; charset=utf-8");
+        let whole = [&head[..], b"\r\n", html.as_bytes()].concat();
+        assert_eq!(parse_message(&whole).unwrap().snippet, words);
+        let m = parse_head(&head, html.as_bytes(), true).unwrap();
+        assert_eq!((m.snippet.as_str(), m.text.as_str()), (words, words));
+        assert_eq!(snippet("<html> <head> </head> <body style=\"font-fam"), "");
+
+        // Not every "<" is markup.
+        for text in [
+            "<3 this",
+            "<https://x.com> is up",
+            "<ana@x.com> wrote",
+            "a <b> c",
+        ] {
+            assert_eq!(snippet(text), text);
+        }
     }
 }

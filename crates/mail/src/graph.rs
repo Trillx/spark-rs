@@ -2998,7 +2998,10 @@ pub fn to_incoming(account_id: i64, m: &GraphMessage) -> Incoming {
         cc: m.cc_recipients.iter().filter_map(display).collect(),
         bcc: m.bcc_recipients.iter().filter_map(display).collect(),
         subject,
-        snippet: snippet(m.body_preview.as_deref().unwrap_or(&text)),
+        // A preview that's only the start of some markup has no words.
+        snippet: Some(snippet(m.body_preview.as_deref().unwrap_or_default()))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| snippet(&text)),
         date: m
             .received_date_time
             .as_deref()
@@ -3536,6 +3539,20 @@ pub(crate) mod tests {
         let i = to_incoming(3, &other);
         assert_eq!(i.category, Category::Newsletters);
         assert_eq!(i.from_name, "deals@shop.com");
+    }
+
+    #[test]
+    fn a_preview_of_only_markup_gives_way_to_the_text() {
+        let m: GraphMessage = serde_json::from_value(json!({
+            "id": "x",
+            "bodyPreview": "<html> <head> </head> <body style=\"font-family: Arial",
+            "body": {
+                "contentType": "text",
+                "content": "<html> <head> </head> <body style=\"font-family: Arial\"><p>Hi Ana</p></body></html>"
+            }
+        }))
+        .unwrap();
+        assert_eq!(to_incoming(3, &m).snippet, "Hi Ana");
     }
 
     #[test]
