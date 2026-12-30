@@ -499,7 +499,8 @@ spark-rs works as it always has.
 On the phone, the Inbox has the same cards as on your PC. The other lists and
 your folders are a tap away, and Search looks through the mail here and on your
 mail servers. Open an email from a list, or by tapping its notification, to read
-it with its attachments. Fingers do the rest:
+it with its attachments. On a dark phone emails are dark too, as on your PC; the
+few made to stay light keep a white background. Fingers do the rest:
 
 - **Swipe** an email right to mark it Done, or further to delete it; left to
   snooze it, or further to pin it. The gear's settings change what each does.

@@ -5,7 +5,14 @@
 //
 // Safari runs none of our listeners in a frame without `allow-scripts`. So
 // links open by themselves, and the frame's size is looked at now and then.
+//
+// On a dark phone an email shows as on the desktop: in its own dark design if
+// it has one, on a white sheet if it's built to stay light, and otherwise with
+// its colors adapted to the dark card (dark.js).
 import { ask, el } from "./common.js";
+import { backdropColor, cssColor, darkColors } from "./dark.js";
+
+const darkDevice = matchMedia("(prefers-color-scheme: dark)");
 
 const SANDBOX = "allow-same-origin allow-popups allow-popups-to-escape-sandbox";
 
@@ -25,6 +32,13 @@ table { max-width: 100%; }
 pre { white-space: pre-wrap; }
 a { color: #0062cc; }
 #spark-quoted[hidden] { display: none !important; }
+`;
+
+/** On the dark `card`. An email being adapted is hidden until `adaptColors` has run, so it doesn't flash. */
+const darkFrameCss = (card, adapting) => `
+:root:root { color-scheme: dark; ${adapting ? "visibility: hidden;" : ""} }
+body { background: ${cssColor(card)}; color: #dee3eb; }
+a { color: #62aeff; }
 `;
 
 /** Where mail apps' replies start their quote of earlier mail (MessageBody.tsx has which is whose). */
@@ -126,9 +140,35 @@ function foldQuote(doc) {
 
 const XLINK = "http://www.w3.org/1999/xlink";
 
-/** The document for an email's frame, and whether it folds a quote. */
-export function frameDocument(html) {
+/**
+ * How a dark device shows an email: in its own dark design ("native"), kept
+ * "light", or with its colors changed ("adapt"). Spark's test, which
+ * MessageBody.tsx explains.
+ */
+function emailScheme(doc) {
+  const meta = (name) => doc.querySelector(`meta[name="${name}" i]`)?.getAttribute("content")?.toLowerCase() ?? "";
+  if (meta("supported-color-schemes").includes("dark")) return "native";
+  const styles = [...doc.querySelectorAll("style")].map((style) => style.textContent).join("\n");
+  const declaresDark =
+    meta("color-scheme").includes("dark") || /(?:supported-)?color-scheme\s*:[^;}]*dark/i.test(styles);
+  const light =
+    [...doc.querySelectorAll("style[media], link[media]")].some((found) =>
+      /prefers-color-scheme/i.test(found.getAttribute("media")),
+    ) ||
+    (doc.querySelector('meta[http-equiv="X-UA-Compatible" i]') && !declaresDark) ||
+    doc.querySelector('img[src*="ssl-images-amazon"], #aapl-desktop, #aapl-mobile');
+  return light ? "light" : "adapt";
+}
+
+/**
+ * The document for an email's frame, how it's shown (`emailScheme`) and
+ * whether it folds a quote. `card` is the dark color it's on, if it's dark.
+ */
+function frameDocument(html, card) {
   const doc = new DOMParser().parseFromString(html, "text/html");
+  // Before its <meta http-equiv> tags go: they count.
+  const scheme = card ? emailScheme(doc) : "light";
+  const dark = scheme !== "light";
   const banned = "script, meta[http-equiv], base, link, iframe, frame, frameset, object, embed, template";
   for (const found of doc.querySelectorAll(banned)) found.remove();
   for (const link of doc.querySelectorAll("a, area")) {
@@ -140,32 +180,51 @@ export function frameDocument(html) {
     link.setAttribute("target", "_blank");
     link.setAttribute("rel", "noopener noreferrer");
   }
-  // It's on a white sheet, whatever this device's theme: always-true and always-false queries.
-  const scheme = /\(\s*prefers-color-scheme\s*:\s*(dark|light)\s*\)/gi;
-  const answer = (_, asked) => (asked.toLowerCase() === "light" ? "(color)" : "(monochrome)");
+  // It's as dark as it's shown, whatever this device's theme: always-true and always-false queries.
+  const query = /\(\s*prefers-color-scheme\s*:\s*(dark|light)\s*\)/gi;
+  const answer = (_, asked) => ((asked.toLowerCase() === "dark") === dark ? "(color)" : "(monochrome)");
   for (const style of doc.querySelectorAll("style")) {
-    style.textContent = style.textContent.replace(scheme, answer);
-    if (style.media) style.media = style.media.replace(scheme, answer);
+    style.textContent = style.textContent.replace(query, answer);
+    if (style.media) style.media = style.media.replace(query, answer);
   }
   const quoted = foldQuote(doc);
   doc.head.insertAdjacentHTML(
     "afterbegin",
     `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: https:; style-src 'unsafe-inline'; font-src data:">
      <meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width">
-     <style>${FRAME_CSS}</style>`,
+     <meta name="color-scheme" content="${dark ? "dark" : "light"}">
+     <style>${FRAME_CSS}${dark ? darkFrameCss(card, scheme === "adapt") : ""}</style>`,
   );
-  return { srcdoc: `<!doctype html>${doc.documentElement.outerHTML}`, quoted };
+  return { srcdoc: `<!doctype html>${doc.documentElement.outerHTML}`, scheme, quoted };
 }
+
+/** Changes the colors that don't read on the dark `card`, then shows the document. */
+function adaptColors(doc, card) {
+  try {
+    for (const { el, color, background } of darkColors(doc, card)) {
+      if (color) el.style.setProperty("color", cssColor(color), "important");
+      if (background) el.style.setProperty("background-color", cssColor(background), "important");
+    }
+  } finally {
+    doc.documentElement.style.setProperty("visibility", "visible");
+  }
+}
+
+/** Whether the frame has its email, all of it. */
+const parsed = (frame) =>
+  frame.contentDocument?.URL === "about:srcdoc" && frame.contentDocument.readyState !== "loading";
 
 /**
  * Keeps the frame as tall as its email, and shrinks one that's too wide for
- * the screen to fit, for as long as the frame is on the page.
+ * the screen to fit, for as long as the frame is on the page. `each` runs
+ * first every time.
  */
-function keepFitting(frame) {
+function keepFitting(frame, each) {
   const began = performance.now();
   let shown, screen, natural;
   const fit = () => {
     if (!frame.isConnected) return;
+    each();
     const doc = frame.contentDocument;
     const width = frame.clientWidth;
     if (width && doc?.URL === "about:srcdoc" && doc.body) {
@@ -206,9 +265,7 @@ async function showImages(frame, id) {
       if (data) img.src = data;
     }
   };
-  // Its document may still be coming in.
-  const ready = () => frame.contentDocument?.URL === "about:srcdoc" && frame.contentDocument.readyState !== "loading";
-  while (frame.isConnected && !ready()) await new Promise((done) => setTimeout(done, 30));
+  while (frame.isConnected && !parsed(frame)) await new Promise((done) => setTimeout(done, 30));
   if (frame.isConnected) put();
 }
 
@@ -218,22 +275,47 @@ export function showBody(box, id, { html, text }) {
     box.append(...textBody(text));
     return;
   }
-  const { srcdoc, quoted } = frameDocument(html);
-  const frame = el("iframe");
-  frame.setAttribute("sandbox", SANDBOX);
-  frame.title = "Email";
-  frame.referrerPolicy = "no-referrer";
-  frame.srcdoc = srcdoc;
-  box.append(el("div", "sheet", frame));
-  if (quoted) {
+  const sheet = el("div", "sheet");
+  box.append(sheet);
+  let frame;
+  let quoteShown = false;
+  const showQuote = () => {
+    const folded = frame.contentDocument?.getElementById("spark-quoted");
+    if (folded) folded.hidden = !quoteShown;
+  };
+  /** Shows the email for the device's theme, and again once that changes. */
+  const show = () => {
+    const dark = darkDevice.matches;
+    const card = dark && backdropColor(box);
+    const { srcdoc, scheme, quoted } = frameDocument(html, card);
+    // As tall as the last one, so the page doesn't jump.
+    const height = frame?.style.height ?? "";
+    frame = el("iframe");
+    frame.setAttribute("sandbox", SANDBOX);
+    frame.title = "Email";
+    frame.referrerPolicy = "no-referrer";
+    frame.style.height = height;
+    frame.srcdoc = srcdoc;
+    sheet.classList.toggle("white", scheme === "light");
+    sheet.replaceChildren(frame);
+    let ready = false;
+    keepFitting(frame, () => {
+      if (dark !== darkDevice.matches) return show();
+      if (ready || !parsed(frame)) return;
+      ready = true;
+      if (scheme === "adapt") adaptColors(frame.contentDocument, card);
+      showQuote();
+    });
+    // Pictures that don't come leave their place empty.
+    if (/["'=(]cid:/i.test(html)) showImages(frame, id).catch(() => {});
+    return quoted;
+  };
+  if (show()) {
     box.append(
       quoteToggle((shown) => {
-        const folded = frame.contentDocument?.getElementById("spark-quoted");
-        if (folded) folded.hidden = !shown;
+        quoteShown = shown;
+        showQuote();
       }),
     );
   }
-  keepFitting(frame);
-  // Pictures that don't come leave their place empty.
-  if (/["'=(]cid:/i.test(html)) showImages(frame, id).catch(() => {});
 }

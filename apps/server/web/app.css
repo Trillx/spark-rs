@@ -1368,13 +1368,13 @@ button.mail {
 
 #signed .sheet {
   margin: 0;
-  padding: 12px 14px;
+  padding: 0;
   border-radius: 10px;
 }
 
-@media (prefers-color-scheme: light) {
-  #signed .sheet {
-    padding: 0;
+@media (prefers-color-scheme: dark) {
+  #signed .sheet.white {
+    padding: 12px 14px;
   }
 }
 
@@ -2304,11 +2304,14 @@ summary .address {
   white-space: pre-line;
 }
 
-/* HTML emails are made for white. */
 .sheet {
   overflow: hidden;
   margin: 0 -14px;
   padding: 4px 14px;
+}
+
+/* HTML emails are made for white. The dark theme changes the ones it can (body.js). */
+.sheet.white {
   background: #ffffff;
 }
 

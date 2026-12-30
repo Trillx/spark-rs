@@ -172,6 +172,11 @@ const FILES: &[(&str, &str, &[u8])] = &[
         include_bytes!("../web/body.js"),
     ),
     (
+        "/dark.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../web/dark.js"),
+    ),
+    (
         "/gestures.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../web/gestures.js"),
