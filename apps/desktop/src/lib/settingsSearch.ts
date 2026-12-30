@@ -22,6 +22,7 @@ export interface SettingEntry {
 /** Other words for a page's own name. */
 export const PAGE_KEYWORDS: Record<SettingsPage, string> = {
   accounts: "mailbox email address",
+  server: "phone iphone android mobile spark-server",
   composer: "writing compose write new email",
   signatures: "sign off footer",
   templates: "canned saved replies snippets",
@@ -51,6 +52,8 @@ export const SETTINGS: SettingEntry[] = [
   },
   { page: "accounts", label: "First-run setup", keywords: "welcome wizard onboarding start over run again" },
   { page: "accounts", label: "Rename or remove an account", at: "Your accounts", keywords: "delete disconnect name label color sign out log out sign in again with google reconnect expired" },
+
+  { page: "server", label: "Connect to your server", or: "Connection", keywords: "devices computers tailscale pair pairing code web app cloud disconnect" },
 
   { page: "composer", group: "Replies", label: "Reply in the conversation", keywords: "inline floating window full screen forward" },
   { page: "composer", group: "Sending", label: "Undo Send", keywords: "unsend recall take back delay seconds cancel" },

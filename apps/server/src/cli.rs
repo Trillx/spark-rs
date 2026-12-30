@@ -156,13 +156,20 @@ pub async fn main() -> Result<()> {
         Command::SignIn { email } => sign_in(&folders, &email).await,
         Command::Pair => {
             println!("{}", devices.new_code(now_ms())?);
-            eprintln!("Enter it in spark-rs on your phone within 10 minutes. It works once.");
+            eprintln!(
+                "Enter it within 10 minutes, in spark-rs on your phone, or on your computer in \
+                 Settings, Your server. It works once."
+            );
             Ok(())
         }
         Command::Devices => {
             for device in devices.list()? {
-                let push = if device.push.is_some() { "on" } else { "off" };
-                println!("{}  {}  notifications {push}", device.id, device.name);
+                let what = match (device.computer, &device.push) {
+                    (true, _) => "computer",
+                    (false, Some(_)) => "notifications on",
+                    (false, None) => "notifications off",
+                };
+                println!("{}  {}  {what}", device.id, device.name);
             }
             Ok(())
         }

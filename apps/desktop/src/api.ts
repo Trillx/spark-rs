@@ -17,6 +17,7 @@ import type {
   AgentActivity,
   AgentSendingEvent,
   AgentsView,
+  ServerView,
   AccountView,
   AutoLabel,
   Category,
@@ -1292,6 +1293,33 @@ export function undoAgentActivity(id: number): Promise<string[]> {
   return Promise.reject(DESKTOP_ONLY);
 }
 
+// ---- the user's server ----
+
+export function getServer(): Promise<ServerView> {
+  if (isTauri()) return invoke("get_server");
+  return Promise.resolve({ address: null, is: "off", problem: null, last: null });
+}
+
+/** The addresses of the servers on the user's own computers, by Tailscale. */
+export function findServers(): Promise<string[]> {
+  return isTauri() ? invoke("find_servers") : Promise.resolve([]);
+}
+
+/** Pairs with a server, for a code from it or from the user's phone. */
+export function connectServer(address: string, code: string): Promise<ServerView> {
+  return isTauri() ? invoke("connect_server", { address, code }) : Promise.reject(DESKTOP_ONLY);
+}
+
+/** Goes on without the server; what came from it stays. */
+export function disconnectServer(): Promise<ServerView> {
+  return isTauri() ? invoke("disconnect_server") : Promise.reject(DESKTOP_ONLY);
+}
+
+/** Tries a server that can't be reached again now. */
+export function retryServer(): Promise<void> {
+  return isTauri() ? invoke("retry_server") : Promise.reject(DESKTOP_ONLY);
+}
+
 // ---- updates ----
 
 export function getUpdates(): Promise<UpdatesView> {
@@ -1327,6 +1355,12 @@ function on<T>(event: string, handler: (payload: T) => void, ready?: () => void)
 
 /** Messages were added, changed or removed: ask `messageChanges`. */
 export const onMailboxChanged = (handler: () => void) => on<null>("mailbox-changed", handler);
+
+/** The connection to the user's server changed: reload `getServer`. */
+export const onServerChanged = (handler: () => void, ready?: () => void) => on<null>("server-changed", handler, ready);
+
+/** What isn't mail changed as it did on the server: the Gatekeeper, Priority senders, templates, signatures. */
+export const onSharedChanged = (handler: () => void) => on<null>("shared-changed", handler);
 
 /** The folder list changed, or a folder synced for the first time: reload `listFolders`. */
 export const onFoldersChanged = (handler: () => void) => on<null>("folders-changed", handler);

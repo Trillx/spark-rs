@@ -255,23 +255,7 @@ impl Store {
     /// in it; turning it back on screens only senders who are new from then.
     pub fn set_gatekeeper_mode(&mut self, mode: GatekeeperMode) -> Result<()> {
         let tx = self.conn.transaction()?;
-        tx.execute(
-            "INSERT INTO settings (key, value) VALUES ('gatekeeperMode', ?1)
-             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-            [mode.as_str()],
-        )?;
-        if mode == GatekeeperMode::Off {
-            // Not those whose domain was decided: that decision stands.
-            tx.execute(
-                "INSERT OR IGNORE INTO gatekeeper_senders (address, status)
-                 SELECT DISTINCT from_address, 'accepted' FROM messages
-                 WHERE screening = 1 AND from_address != ''
-                   AND NOT EXISTS (SELECT 1 FROM gatekeeper_domains d
-                                   WHERE d.domain = substr(from_address, instr(from_address, '@') + 1))",
-                [],
-            )?;
-            tx.execute("UPDATE messages SET screening = 0 WHERE screening = 1", [])?;
-        }
+        set_mode(&tx, mode)?;
         tx.commit()
     }
 
@@ -288,62 +272,7 @@ impl Store {
         let tx = self.conn.transaction()?;
         let mut undo = Vec::new();
         for change in changes {
-            let (table, column, key) = match &change.screen {
-                Screen::Sender(address) => {
-                    if domain_of(address).is_none() {
-                        return Err(refused("That isn't an email address."));
-                    }
-                    ("gatekeeper_senders", "address", address.trim().to_owned())
-                }
-                Screen::Domain(domain) => {
-                    let domain = domain.trim().trim_start_matches('@').to_lowercase();
-                    if domain.is_empty() {
-                        return Err(refused("That isn't a domain."));
-                    }
-                    if is_public_domain(&domain) {
-                        return Err(refused(&format!(
-                            "Anyone can have an address at {domain}, so its senders can only be accepted or blocked one by one."
-                        )));
-                    }
-                    ("gatekeeper_domains", "domain", domain)
-                }
-            };
-            let previous: Option<String> = tx
-                .query_row(
-                    &format!("SELECT status FROM {table} WHERE {column} = ?1"),
-                    [&key],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            undo.push(Change {
-                screen: change.screen.clone(),
-                decision: previous.as_deref().map(Decision::parse),
-            });
-            match change.decision {
-                Some(decision) => tx.execute(
-                    &format!(
-                        "INSERT INTO {table} ({column}, status, decided_at) VALUES (?1, ?2, ?3)
-                         ON CONFLICT ({column}) DO UPDATE SET
-                            status = excluded.status, decided_at = excluded.decided_at"
-                    ),
-                    params![key, decision.as_str(), now],
-                )?,
-                None => tx.execute(&format!("DELETE FROM {table} WHERE {column} = ?1"), [&key])?,
-            };
-            let addresses: Vec<String> = match &change.screen {
-                Screen::Sender(_) => vec![key],
-                Screen::Domain(_) => {
-                    let mut stmt = tx.prepare(
-                        "SELECT DISTINCT from_address FROM messages
-                         WHERE substr(from_address, instr(from_address, '@') + 1) = ?1 COLLATE NOCASE",
-                    )?;
-                    stmt.query_map([&key], |r| r.get(0))?
-                        .collect::<Result<_>>()?
-                }
-            };
-            for address in addresses {
-                resettle(&tx, &address, now)?;
-            }
+            undo.push(decide_in(&tx, change, now)?);
         }
         tx.commit()?;
         undo.reverse();
@@ -390,6 +319,89 @@ impl Store {
         )?;
         stmt.query_map([], |r| r.get(0))?.collect()
     }
+}
+
+/// `Store::set_gatekeeper_mode`, in the caller's transaction.
+pub(crate) fn set_mode(conn: &Connection, mode: GatekeeperMode) -> Result<()> {
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('gatekeeperMode', ?1)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        [mode.as_str()],
+    )?;
+    if mode == GatekeeperMode::Off {
+        // Not those whose domain was decided: that decision stands.
+        conn.execute(
+            "INSERT OR IGNORE INTO gatekeeper_senders (address, status)
+             SELECT DISTINCT from_address, 'accepted' FROM messages
+             WHERE screening = 1 AND from_address != ''
+               AND NOT EXISTS (SELECT 1 FROM gatekeeper_domains d
+                               WHERE d.domain = substr(from_address, instr(from_address, '@') + 1))",
+            [],
+        )?;
+        conn.execute("UPDATE messages SET screening = 0 WHERE screening = 1", [])?;
+    }
+    Ok(())
+}
+
+/// Makes one of `Store::decide`'s decisions, in the caller's transaction.
+/// Returns the change that undoes it.
+pub(crate) fn decide_in(conn: &Connection, change: &Change, now: i64) -> Result<Change> {
+    let (table, column, key) = match &change.screen {
+        Screen::Sender(address) => {
+            if domain_of(address).is_none() {
+                return Err(refused("That isn't an email address."));
+            }
+            ("gatekeeper_senders", "address", address.trim().to_owned())
+        }
+        Screen::Domain(domain) => {
+            let domain = domain.trim().trim_start_matches('@').to_lowercase();
+            if domain.is_empty() {
+                return Err(refused("That isn't a domain."));
+            }
+            if is_public_domain(&domain) {
+                return Err(refused(&format!(
+                    "Anyone can have an address at {domain}, so its senders can only be accepted or blocked one by one."
+                )));
+            }
+            ("gatekeeper_domains", "domain", domain)
+        }
+    };
+    let previous: Option<String> = conn
+        .query_row(
+            &format!("SELECT status FROM {table} WHERE {column} = ?1"),
+            [&key],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match change.decision {
+        Some(decision) => conn.execute(
+            &format!(
+                "INSERT INTO {table} ({column}, status, decided_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT ({column}) DO UPDATE SET
+                    status = excluded.status, decided_at = excluded.decided_at"
+            ),
+            params![key, decision.as_str(), now],
+        )?,
+        None => conn.execute(&format!("DELETE FROM {table} WHERE {column} = ?1"), [&key])?,
+    };
+    let addresses: Vec<String> = match &change.screen {
+        Screen::Sender(_) => vec![key],
+        Screen::Domain(_) => {
+            let mut stmt = conn.prepare(
+                "SELECT DISTINCT from_address FROM messages
+                 WHERE substr(from_address, instr(from_address, '@') + 1) = ?1 COLLATE NOCASE",
+            )?;
+            stmt.query_map([&key], |r| r.get(0))?
+                .collect::<Result<_>>()?
+        }
+    };
+    for address in addresses {
+        resettle(conn, &address, now)?;
+    }
+    Ok(Change {
+        screen: change.screen.clone(),
+        decision: previous.as_deref().map(Decision::parse),
+    })
 }
 
 /// SQL: whether the decision about a `messages` row's sender (theirs, else

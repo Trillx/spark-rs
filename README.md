@@ -31,9 +31,10 @@ and the +AI tools, rebuilt as a Windows app with a Rust core. Windows on ARM
 It differs from Spark on purpose in a few places. AI runs on your own
 Anthropic, OpenAI or OpenAI-compatible account. The app talks to your mail
 servers itself, so snooze, Set Aside, reminders, Priority and new-sender
-screening stay on the computer you set them on. Nothing goes through
-spark-rs's servers, because there aren't any; notifications on your phone come
-from [a server of your own](#your-phone).
+screening stay on the computer you set them on, unless you connect it to
+[a server of your own](#your-phone). That's also where notifications on your
+phone come from. Nothing goes through spark-rs's servers, because there aren't
+any.
 
 Created in [T3 Code](https://t3.codes).
 
@@ -591,20 +592,38 @@ approved, and those can't be connected. For Fulcrum, the address is
 `https://your-site.fulcrumpro.com/api/mcp`, and your user needs its Connect OAuth
 permission.
 
-What you do reaches your PC through your mail servers, a few seconds later, and
-can be undone until then.
+### Your PC and your phone together
 
-The desktop app syncing with the server comes later. Until then the desktop app
-stays in charge of your mailbox: the server sends only what you write on the
-phone, and changes only what you do there. Your rules don't run on it yet, so
-mail a rule files away notifies too. What only spark-rs knows (snooze, Set
-Aside, muted conversations, reminders, Priority, templates and whom you accepted
-or blocked) is as it was when you brought the mailbox over, and what you snooze,
-set aside or mute on the phone stays in the Inbox on your PC. A reminder comes
-only where you set it, and one from before you brought the mailbox over comes on
-both.
+Connect the desktop app to your server, and what you do on your PC shows on your
+phone, and the other way around. On the phone, open the gear's settings and tap
+**Connect another device**, under Devices, for a pairing code. On your PC, open
+Settings → Your server and enter it. The PC needs Tailscale too, and then
+spark-rs finds the server's address by itself. Connect as many computers as you
+like.
 
-On that computer, run:
+Mail, read, pins, Done and folders go through your mail servers, as always. What
+only spark-rs knows goes through your server, in about a second: snooze, Set
+Aside, muted conversations, reminders, Priority, senders you accepted, blocked or
+moved to another category, templates and signatures. If you change the same thing
+on both, the later change holds. The first time, the two are put together, so
+what you had on either is on both. What's about an account only one of them has
+waits until you add it to the other.
+
+Your PC keeps its own copy of everything and gets mail straight from your mail
+provider. With the server off, or your PC offline, it works as before, and both
+catch up when they see each other again. Disconnect in the same place, or remove
+the computer under Devices on the phone: your mail and settings stay on both, and
+only stop following each other.
+
+Rules, labels made in spark-rs, Auto-Labels, Auto-Drafts and AI settings still
+stay on your PC. So mail a rule files away notifies your phone too, unless the
+rule got to it first. Without connecting, only what goes through your mail
+servers reaches the other: what you snooze, set aside or mute on the phone stays
+in your PC's Inbox, and a reminder comes only where you set it.
+
+### Setting it up
+
+On the computer that's always on, run:
 
 ```sh
 curl -fsSL https://github.com/Trillx/spark-rs/releases/latest/download/install-server.sh | sh
@@ -631,7 +650,7 @@ or nothing), what the number on the app's icon counts, the assistant's AI
 provider, where mail from new senders waits, what swipes do and how long you can
 undo sending, connect other apps, and list recent notifications, your accounts
 and the devices that are let in. On the server, `spark-server add` adds a mail
-account, `spark-server pair` lets in another device, and `spark-server devices`
+account, `spark-server pair` gives a pairing code too, and `spark-server devices`
 and `spark-server forget <number>` list them and lock one out. `journalctl
 --user -u spark-server` has its log.
 
@@ -996,6 +1015,7 @@ crates/mail               IMAP/SMTP and Microsoft Graph: sync, sending, Microsof
 crates/ai                 bring-your-own-key AI client (Anthropic, OpenAI-compatible)
 crates/assistant          the AI Assistant for the desktop app and the phone app: its chats, tools and settings
 crates/mcp                MCP client: signs in to other apps and runs their tools for the assistant
+crates/link               connects the desktop app to the user's spark-server and keeps the two in step
 crates/documents          reads attachments for the AI Assistant: pictures, PDFs, Office files, text
 crates/alerts             which new mail and events notify, and what the notification says
 crates/agent              how spark-cli reaches the running app (loopback port + token)

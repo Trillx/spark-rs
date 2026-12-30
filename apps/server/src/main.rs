@@ -30,6 +30,8 @@ mod senders;
 #[cfg(unix)]
 mod setup;
 #[cfg(unix)]
+mod shared;
+#[cfg(unix)]
 mod sync;
 #[cfg(unix)]
 mod tailnet;

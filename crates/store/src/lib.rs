@@ -31,6 +31,7 @@ mod reminders;
 mod rules;
 mod search;
 mod sent_copies;
+mod shared;
 mod signatures;
 mod templates;
 
@@ -60,6 +61,7 @@ pub use rules::{
 pub use rusqlite::Error;
 pub use search::{Query, Term};
 pub use sent_copies::SentCopy;
+pub use shared::{Answer, Ask, Shared};
 pub use signatures::{DefaultSignature, Signature};
 pub use templates::{NewTemplate, Template};
 pub type Result<T> = rusqlite::Result<T>;
@@ -844,7 +846,9 @@ impl Store {
              UPDATE gatekeeper_senders SET decided_at = 0;
              UPDATE gatekeeper_domains SET decided_at = 0;
              COMMIT;",
-        )
+        )?;
+        // Nor is it the copy a server or the desktop app shares with.
+        shared::forget(&self.conn)
     }
 
     fn configure(conn: Connection) -> Result<Self> {
@@ -1099,6 +1103,13 @@ impl Store {
             tx.pragma_update(None, "user_version", 35)?;
             tx.commit()?;
         }
+        if version < 36 {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(shared::SCHEMA_SHARED)?;
+            tx.pragma_update(None, "user_version", 36)?;
+            tx.commit()?;
+        }
+        shared::prune(&conn, now_ms())?;
         conn.execute_batch(contacts::WATCH_CONTACTS)?;
         conn.execute_batch(&changes::WATCH_MESSAGES)?;
         conn.execute_batch(drafts::WATCH_SENDS)?;
@@ -1834,6 +1845,16 @@ impl Store {
     /// show as such. Returns their ids.
     pub fn wake_snoozed(&self, now: i64) -> Result<Vec<i64>> {
         let tx = self.conn.unchecked_transaction()?;
+        let over: Vec<(i64, i64)> = tx
+            .prepare_cached(
+                "SELECT id, snoozed_until FROM messages
+                 WHERE state = 'snoozed' AND snoozed_until IS NOT NULL AND snoozed_until <= ?1",
+            )?
+            .query_map([now], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_>>()?;
+        for (id, until) in over {
+            shared::came_back(&tx, id, until)?;
+        }
         let woken: Vec<(i64, i64, i64)> = tx
             .prepare_cached(&WAKE_SNOOZED)?
             .query_map([now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
@@ -1872,22 +1893,7 @@ impl Store {
                 |r| r.get(0),
             )
             .optional()?;
-        match category {
-            Some(c) => tx.execute(
-                "INSERT INTO sender_categories (address, category) VALUES (?1, ?2)
-                 ON CONFLICT (address) DO UPDATE SET category = excluded.category",
-                params![address, category_str(c)],
-            )?,
-            None => tx.execute(
-                "DELETE FROM sender_categories WHERE address = ?1",
-                [address],
-            )?,
-        };
-        tx.execute(
-            "UPDATE messages SET category = COALESCE(?2, auto_category, category)
-             WHERE from_address = ?1",
-            params![address, category.map(category_str)],
-        )?;
+        set_sender_category_in(&tx, address, category.map(category_str))?;
         tx.commit()?;
         Ok(before.as_deref().map(parse_category))
     }
@@ -2616,6 +2622,27 @@ fn set_muted_in(conn: &Connection, conversation: i64, muted: bool) -> Result<boo
     Ok(conn.execute(sql, [conversation])? > 0)
 }
 
+/// `Store::set_sender_category`, in the caller's transaction.
+fn set_sender_category_in(conn: &Connection, address: &str, category: Option<&str>) -> Result<()> {
+    match category {
+        Some(category) => conn.execute(
+            "INSERT INTO sender_categories (address, category) VALUES (?1, ?2)
+             ON CONFLICT (address) DO UPDATE SET category = excluded.category",
+            params![address, category],
+        )?,
+        None => conn.execute(
+            "DELETE FROM sender_categories WHERE address = ?1",
+            [address],
+        )?,
+    };
+    conn.execute(
+        "UPDATE messages SET category = COALESCE(?2, auto_category, category)
+         WHERE from_address = ?1",
+        params![address, category],
+    )?;
+    Ok(())
+}
+
 /// `Store::set_sync_state`, in the caller's transaction.
 fn set_sync_state_in(conn: &Connection, id: i64, sync_state: &str) -> Result<()> {
     conn.prepare_cached("UPDATE accounts SET sync_state = ?2 WHERE id = ?1")?
@@ -2686,6 +2713,7 @@ fn add_to_inbox(conn: &Connection, m: &Incoming, screen_new_senders: bool) -> Re
                 screening,
                 arrival_change(state)
             ])?;
+            shared::arrived(conn, id)?;
             unpark_conversation(conn, id)?;
             return Ok(Added::New(id));
         }
@@ -2717,6 +2745,7 @@ fn add_to_inbox(conn: &Connection, m: &Incoming, screen_new_senders: bool) -> Re
     let id = insert_message(conn, m, state, screening, Place::Inbox)?;
     conn.prepare_cached("UPDATE messages SET changed_at = ?2 WHERE id = ?1")?
         .execute(params![id, arrival_change(state)])?;
+    shared::arrived(conn, id)?;
     unpark_conversation(conn, id)?;
     Ok(Added::New(id))
 }
@@ -2733,7 +2762,7 @@ fn unpark_conversation(conn: &Connection, id: i64) -> Result<()> {
     if auto_reply || reminders::is_automatic(&from, &subject) {
         return Ok(());
     }
-    conn.prepare_cached(
+    let mut unpark = conn.prepare_cached(
         "UPDATE messages SET state = 'inbox', snoozed_until = NULL, aside_at = NULL
          FROM (SELECT id, account_id, conversation, date FROM messages
                WHERE id = ?1 AND state = 'inbox' AND screening = 0
@@ -2743,9 +2772,15 @@ fn unpark_conversation(conn: &Connection, id: i64) -> Result<()> {
            AND NOT EXISTS (SELECT 1 FROM messages later
                            WHERE later.account_id = new.account_id
                              AND later.conversation = new.conversation
-                             AND later.state IN ('snoozed', 'aside') AND later.date > new.date)",
-    )?
-    .execute([id])?;
+                             AND later.state IN ('snoozed', 'aside') AND later.date > new.date)
+         RETURNING id, (SELECT date FROM messages WHERE id = ?1)",
+    )?;
+    let back: Vec<(i64, i64)> = unpark
+        .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_>>()?;
+    for (id, at) in back {
+        shared::came_back(conn, id, at)?;
+    }
     Ok(())
 }
 

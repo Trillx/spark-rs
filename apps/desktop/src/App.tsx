@@ -116,6 +116,7 @@ import {
   onAgentSending,
   onFoldersChanged,
   onMailboxChanged,
+  onSharedChanged,
   onOpenCalendar,
   onOpenMessage,
   onOpenSettings,
@@ -1120,6 +1121,7 @@ export default function App() {
     searchFromWindow,
     summarizeOpen,
     reloadAppPrefs,
+    reloadShared,
   });
   events.current = {
     reloadMessages,
@@ -1136,6 +1138,7 @@ export default function App() {
     searchFromWindow,
     summarizeOpen,
     reloadAppPrefs,
+    reloadShared,
   };
   useEffect(() => {
     const stops = [
@@ -1143,6 +1146,7 @@ export default function App() {
         void events.current.reloadMessages();
         events.current.reloadPlanned();
       }),
+      onSharedChanged(() => events.current.reloadShared()),
       onFoldersChanged(() => void events.current.reloadFolders()),
       onAccountsChanged(() => void events.current.reloadAccounts()),
       onSyncStatus((e) => events.current.syncStatus(e)),
@@ -1591,6 +1595,12 @@ export default function App() {
       },
       (error) => showToast(`Couldn't load Priority senders: ${String(error)}`, undefined, ICONS.error),
     );
+  }
+
+  /** Reloads what a phone can change that isn't mail. */
+  function reloadShared() {
+    void getGatekeeperMode().then(setGatekeeperMode, () => {});
+    void reloadPrioritySenders();
   }
 
   /** Reloads the folder list; folders that are gone leave the sidebar, and the list closes if it was open. */

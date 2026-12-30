@@ -4915,6 +4915,7 @@ dependencies = [
  "spark-ai",
  "spark-alerts",
  "spark-assistant",
+ "spark-link",
  "spark-mail",
  "spark-store",
  "tauri",
@@ -4942,6 +4943,19 @@ dependencies = [
  "serde",
  "serde_json",
  "zip",
+]
+
+[[package]]
+name = "spark-link"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "spark-store",
+ "tokio",
+ "url",
 ]
 
 [[package]]
@@ -5008,6 +5022,7 @@ dependencies = [
  "spark-ai",
  "spark-alerts",
  "spark-assistant",
+ "spark-link",
  "spark-mail",
  "spark-mcp",
  "spark-store",

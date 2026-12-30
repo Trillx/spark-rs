@@ -50,6 +50,16 @@ export const HINTS = {
       example: "For ana@example.com, it tries smtp.example.com.",
     },
   },
+  server: {
+    shared: {
+      text: "Changes go both ways as you make them. If one of the two was off, it catches up later, and the later change to the same thing holds.",
+      example: "You snooze an email on your phone at lunch. Back at your desk, it's snoozed here too, until the same time.",
+    },
+    code: {
+      text: "Lets this computer in, once, within 10 minutes. The server can make one too: run spark-server pair there.",
+      example: "Your phone shows K7RM-2XQD. Type it here with or without the dash.",
+    },
+  },
   composer: {
     undoSend: {
       text: "The email waits on this computer until the time is up. Undo stops it and opens it again for you to change. Emails you schedule go out at the time you picked.",

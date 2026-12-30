@@ -78,6 +78,8 @@ const SENT_COPY_RETRY: Duration = Duration::from_secs(5 * 60);
 
 pub struct Live {
     pub engine: Arc<Engine>,
+    /// The engine's, for what keeps it in step with the user's server.
+    store: Arc<Mutex<Store>>,
     workers: Mutex<HashMap<i64, Worker>>,
     status: Arc<Mutex<HashMap<i64, SyncView>>>,
     /// Cancels the Microsoft sign-in in progress.
@@ -201,20 +203,23 @@ impl Live {
         store
             .requeue_interrupted_sends()
             .map_err(|e| e.to_string())?;
+        let store = Arc::new(Mutex::new(store));
         Ok(Self {
             engine: Arc::new(
-                Engine::new(
-                    Arc::new(Mutex::new(store)),
-                    Arc::new(MailSecrets::platform()),
-                )
-                .with_attachment_cache(data_dir.join("attachments")),
+                Engine::new(store.clone(), Arc::new(MailSecrets::platform()))
+                    .with_attachment_cache(data_dir.join("attachments")),
             ),
+            store,
             workers: Mutex::new(HashMap::new()),
             status: Arc::new(Mutex::new(HashMap::new())),
             sign_in: Mutex::new(None),
             watched: Arc::new(Mutex::new(HashSet::new())),
             search: Notify::new(),
         })
+    }
+
+    pub fn store(&self) -> Arc<Mutex<Store>> {
+        self.store.clone()
     }
 
     pub fn has_accounts(&self) -> bool {

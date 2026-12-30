@@ -72,8 +72,16 @@ notifications on a phone. The desktop app's own is the first-run setup.
 _Avoid_: Wizard, onboarding, install
 
 **Device**:
-A phone or computer the server lets in, through its web app.
+A phone or computer the server lets in: a browser with its web app, or a connected computer.
 _Avoid_: Client, session
+
+**Connected computer**:
+A computer whose spark-rs is connected to the server, in Settings → Your server.
+_Avoid_: Linked, synced, client
+
+**Shared state**:
+What only spark-rs knows, kept the same on the server and connected computers: snooze, Set Aside, Priority, reminders, decisions about senders, templates and the like. Not mail, which each has from the mail server.
+_Avoid_: Sync data, metadata
 
 **Phone app**:
 The web app the server gives its devices: the lists, search, the reader, the composer, reminders, the calendar, the AI Assistant and settings.
@@ -88,5 +96,5 @@ Another app the user signed in to for the AI Assistant, over MCP. It's the serve
 _Avoid_: Integration, plugin, connector, MCP server (that's the app's side)
 
 **Pairing code**:
-The code the server prints that lets one device in, once, for ten minutes.
+The code from the server, or from a device that's in, that lets one device in, once, for ten minutes.
 _Avoid_: Password, PIN, token

@@ -10,6 +10,7 @@ use tauri::{App, AppHandle, Emitter, Manager, WebviewWindow, Window, WindowEvent
 use crate::mailbox::Mailbox;
 use crate::notify;
 use crate::prefs::PrefsState;
+use crate::server::Server;
 
 /// Passed by the sign-in entry: start with the window hidden.
 const BACKGROUND_ARG: &str = "--background";
@@ -111,6 +112,7 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
             notify::withdraw_focus_reminder(window.app_handle());
             if window.label() == "main" {
                 window.state::<Mailbox>().live.focused();
+                window.state::<Server>().focused();
             }
         }
         return;

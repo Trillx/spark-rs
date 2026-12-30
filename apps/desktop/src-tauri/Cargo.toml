@@ -26,6 +26,7 @@ spark-agent = { version = "0.1.0", path = "../../../crates/agent" }
 spark-ai = { version = "0.1.0", path = "../../../crates/ai" }
 spark-alerts = { version = "0.1.0", path = "../../../crates/alerts" }
 spark-assistant = { version = "0.1.0", path = "../../../crates/assistant" }
+spark-link = { version = "0.1.0", path = "../../../crates/link" }
 spark-mail = { version = "0.1.0", path = "../../../crates/mail" }
 spark-store = { version = "0.1.0", path = "../../../crates/store" }
 tauri = { version = "2.12.5", features = ["tray-icon"] }

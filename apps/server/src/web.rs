@@ -33,6 +33,7 @@ use crate::devices::Device;
 use crate::mail::{self, Card, Change, List, Was};
 use crate::push::{Note, Subscription};
 use crate::reminders;
+use crate::shared;
 use crate::sync::{Server, Settings};
 use crate::write::Start;
 use crate::writing;
@@ -87,6 +88,8 @@ pub fn app(server: Arc<Server>) -> Router {
         .route("/api/settings", put(settings))
         .route("/api/clock", put(clock))
         .route("/api/devices/{id}", delete(forget))
+        .route("/api/pairing", post(new_code))
+        .route("/api/shared", post(share))
         .route("/api/inbox", get(inbox))
         .route("/api/brief", post(catch_up).delete(put_brief_away))
         .route("/api/brief/live", get(live_brief))
@@ -401,13 +404,14 @@ async fn only_paired(
         None => None,
     };
     let Some(device) = device else {
-        return Err(Failed(
-            StatusCode::UNAUTHORIZED,
-            "This device isn't paired.".into(),
-        ));
+        return Err(not_paired());
     };
     request.extensions_mut().insert(device);
     Ok(next.run(request).await)
+}
+
+fn not_paired() -> Failed {
+    Failed(StatusCode::UNAUTHORIZED, "This device isn't paired.".into())
 }
 
 #[derive(Deserialize)]
@@ -442,6 +446,7 @@ async fn state(State(server): State<Arc<Server>>, Extension(device): Extension<D
             json!({
                 "id": d.id, "name": d.name, "added": d.added,
                 "push": d.push.is_some(), "current": d.id == device.id,
+                "computer": d.computer,
             })
         })
         .collect();
@@ -514,6 +519,25 @@ async fn forget(State(server): State<Arc<Server>>, Path(id): Path<u32>) -> Answe
         ));
     }
     Ok(Json(json!({})))
+}
+
+/// A pairing code for another device, from one that's let in: the user needn't
+/// go to the server for it.
+async fn new_code(State(server): State<Arc<Server>>) -> Answer {
+    let code = server.devices.new_code(now_ms())?;
+    Ok(Json(json!({"code": code})))
+}
+
+async fn share(
+    State(server): State<Arc<Server>>,
+    Extension(device): Extension<Device>,
+    Json(asked): Json<shared::Asked>,
+) -> Answer<Json<spark_store::Answer>> {
+    if !device.computer {
+        server.devices.is_computer(device.id)?;
+    }
+    let answer = server.share(device.id, &asked).await?;
+    answer.map(Json).ok_or_else(not_paired)
 }
 
 /// Rows to a card, before the user asks for more.
@@ -1411,6 +1435,12 @@ mod tests {
                 Some(json!({"zone": "Asia/Tokyo", "hour12": false})),
             ),
             (Method::DELETE, "/api/devices/1", None),
+            (Method::POST, "/api/pairing", None),
+            (
+                Method::POST,
+                "/api/shared",
+                Some(json!({"copy": null, "since": 0, "changes": []})),
+            ),
             (Method::GET, "/api/inbox", None),
             (Method::POST, "/api/brief", Some(json!({}))),
             (Method::DELETE, "/api/brief", None),
@@ -1545,6 +1575,12 @@ mod tests {
             server.settings().unwrap().notify,
             spark_alerts::NotifyFor::All
         );
+
+        // It lets the next one in, without the user going to the server.
+        let (_, body) = ask(at, Method::POST, "/api/pairing", credential, None).await;
+        let next = json!({"code": body["code"], "name": "PC"});
+        let (status, _) = ask(at, Method::POST, "/api/pair", "", Some(next)).await;
+        assert_eq!(status, StatusCode::OK);
 
         ask(at, Method::DELETE, "/api/devices/1", credential, None).await;
         let (status, _) = ask(at, Method::GET, "/api/state", credential, None).await;

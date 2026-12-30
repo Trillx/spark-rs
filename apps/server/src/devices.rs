@@ -31,6 +31,9 @@ pub struct Device {
     token: String,
     /// Set while it wants notifications.
     pub push: Option<Subscription>,
+    /// It has a mailbox of its own: it's the desktop app.
+    #[serde(default)]
+    pub computer: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -112,7 +115,10 @@ impl Devices {
             right
         })?;
         if !right {
-            bail!("That code is wrong or has expired. Get a new one with: spark-server pair");
+            bail!(
+                "That code is wrong or has expired. Get a new one on your phone (Settings, Connect \
+                 another device) or on your server (spark-server pair)."
+            );
         }
         let mut token = [0; 32];
         aws_lc_rs::rand::fill(&mut token).map_err(|_| anyhow!("no random numbers"))?;
@@ -130,6 +136,7 @@ impl Devices {
                 added: now,
                 token: hash(&token),
                 push: None,
+                computer: false,
             });
             paired.last
         })?;
@@ -158,6 +165,15 @@ impl Devices {
                     // The same browser, paired again: it would get each twice.
                     device.push = None;
                 }
+            }
+        })
+    }
+
+    pub fn is_computer(&self, id: u32) -> Result<()> {
+        self.paired.update(|paired: &mut Paired| {
+            let mut devices = paired.devices.iter_mut();
+            if let Some(device) = devices.find(|d| d.id == id) {
+                device.computer = true;
             }
         })
     }

@@ -381,6 +381,17 @@ export interface AgentsView {
   computer: string;
 }
 
+/** Settings → Your server. */
+export interface ServerView {
+  /** Null without a server. */
+  address: string | null;
+  /** "failing" is tried again; "removed" needs a new code. */
+  is: "off" | "connecting" | "connected" | "failing" | "removed";
+  problem: string | null;
+  /** When it last answered (Unix ms), if it did since the app started. */
+  last: number | null;
+}
+
 /** Something an agent did, from spark-rs's record of them (Settings → Agents → Agent activity). */
 export interface AgentActivity {
   id: number;

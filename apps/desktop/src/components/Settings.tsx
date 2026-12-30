@@ -29,6 +29,7 @@ import {
   LoaderCircle,
   LogIn,
   Mail,
+  MonitorSmartphone,
   Monitor,
   Moon,
   SquareTerminal,
@@ -156,6 +157,7 @@ import SignatureFrame, { type SignatureFrameHandle } from "./SignatureFrame";
 import TemplatesPage, { type TemplateDraft } from "./TemplatesPage";
 import InboxAutomationPage from "./InboxAutomationPage";
 import RulesPage from "./RulesPage";
+import ServerPage from "./ServerPage";
 import LabelsPage from "./LabelsPage";
 import { matchShortcut } from "../lib/shortcuts";
 import { tipAttrs } from "../lib/tooltip";
@@ -165,6 +167,7 @@ import Hint from "./Hint";
 
 export type SettingsPage =
   | "accounts"
+  | "server"
   | "composer"
   | "signatures"
   | "templates"
@@ -185,6 +188,7 @@ export type SettingsPage =
 const NAV: { key: SettingsPage; label: string; Icon: LucideIcon }[][] = [
   [
     { key: "accounts", label: "Accounts", Icon: UsersRound },
+    { key: "server", label: "Your server", Icon: MonitorSmartphone },
     { key: "composer", label: "Composer", Icon: SquarePen },
     { key: "signatures", label: "Signatures", Icon: SignatureIcon },
     { key: "templates", label: "Templates", Icon: LayoutTemplate },
@@ -380,6 +384,7 @@ export default function Settings({
           >
             <div className="max-w-[560px]">
               {page === "accounts" && <AccountsPage onChanged={onAccountsChanged} onSetup={onSetup} />}
+              {page === "server" && <ServerPage />}
               {page === "composer" && <ComposerPage />}
               {page === "signatures" && <SignaturesPage />}
               {page === "templates" && <TemplatesPage start={newTemplate} onStarted={onNewTemplateTaken} />}
@@ -1000,7 +1005,7 @@ function GmailForm(form: FormProps) {
   );
 }
 
-function TextLink({ onClick, children }: { onClick: () => void; children: ReactNode }) {
+export function TextLink({ onClick, children }: { onClick: () => void; children: ReactNode }) {
   return (
     <button type="button" className="text-primary hover:underline" onClick={onClick}>
       {children}

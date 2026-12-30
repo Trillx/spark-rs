@@ -20,6 +20,7 @@ mod notify;
 mod prefs;
 mod rules;
 mod secrets;
+mod server;
 mod signatures;
 mod templates;
 mod thread_window;
@@ -72,6 +73,7 @@ fn main() {
             app.manage(alerts::Alerts::default());
             app.manage(ai::AiState::new(config_dir.clone(), ai::Keys::platform()));
             app.manage(gifs::Gifs::platform());
+            app.manage(server::Server::platform());
             app.manage(ai::assistant::AssistantState::new(
                 app.path().app_local_data_dir()?.join("assistant"),
             ));
@@ -92,6 +94,7 @@ fn main() {
             background::setup(app)?;
             meetings::start(app.handle());
             alerts::start(app.handle(), &config_dir);
+            server::start(app.handle());
             app.manage(updates::Updates::default());
             updates::start(app.handle());
             Ok(())
@@ -248,6 +251,11 @@ fn main() {
             agents::set_agent_access,
             agents::agent_activity,
             agents::undo_agent_activity,
+            server::get_server,
+            server::find_servers,
+            server::connect_server,
+            server::disconnect_server,
+            server::retry_server,
             updates::get_updates,
             updates::check_for_updates,
             updates::install_update,

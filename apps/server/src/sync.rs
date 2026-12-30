@@ -1,9 +1,10 @@
 //! Fetches new mail for every account and notifies the devices about it, and
 //! sends what the user writes on them.
 //!
-//! The desktop app is still in charge of the mailbox, so the engine here is
-//! a second copy's: of what changes, only what the user does on a phone goes
-//! to the mail servers. The user's rules don't run here yet, so mail one
+//! The desktop app has a mailbox of its own, so the engine here is a second
+//! copy's: of what changes, only what the user does on a phone goes to the
+//! mail servers. What those don't know, such as a snooze, the two copies tell
+//! each other (`shared`). The user's rules don't run here yet, so mail one
 //! would file away notifies.
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -193,6 +194,7 @@ impl Server {
         let mut tasks = tokio::task::JoinSet::new();
         let server = self.clone();
         tasks.spawn(async move { server.keep_calendars_read().await });
+        let mut noted = None;
         loop {
             let accounts = self.engine.store().accounts()?;
             for account in accounts {
@@ -204,6 +206,7 @@ impl Server {
             self.wake_snoozed()?;
             self.wake_reminders()?;
             self.alert_events()?;
+            self.note_shared(&mut noted)?;
             tokio::select! {
                 Some(ended) = tasks.join_next() => ended?,
                 () = tokio::time::sleep(LOOK_EVERY) => {}

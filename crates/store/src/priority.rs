@@ -108,6 +108,25 @@ impl Store {
     }
 }
 
+/// Makes a sender Priority or not, and all the mail they sent, for the other
+/// copy of the mailbox where the user did (`shared`).
+pub(crate) fn set_sender(conn: &Connection, address: &str, priority: bool) -> Result<()> {
+    conn.execute(
+        if priority {
+            "INSERT OR IGNORE INTO priority_senders (address) VALUES (?1)"
+        } else {
+            "DELETE FROM priority_senders WHERE address = ?1"
+        },
+        [address],
+    )?;
+    conn.execute(
+        "UPDATE messages SET priority = ?2
+         WHERE from_address = ?1 COLLATE NOCASE AND priority != ?2",
+        params![address, priority],
+    )?;
+    Ok(())
+}
+
 /// Marks a newly stored email Priority if a Priority sender sent it, or its
 /// conversation is Priority.
 pub(crate) fn arrived(conn: &Connection, id: i64) -> Result<()> {
@@ -267,6 +286,6 @@ mod tests {
                 |r| r.get(3),
             )
             .unwrap();
-        assert!(plan.contains("messages_from_address"), "{plan}");
+        assert!(plan.contains("messages_priority_of"), "{plan}");
     }
 }

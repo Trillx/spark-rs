@@ -330,6 +330,43 @@ select + .quiet {
   text-transform: uppercase;
 }
 
+#adding-device {
+  margin-top: 16px;
+}
+
+#adding-device dl {
+  margin: 0 0 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--back);
+}
+
+#adding-device dt {
+  color: var(--quiet);
+  font-size: 14px;
+}
+
+#adding-device dd {
+  margin: 2px 0 0;
+  font-family: ui-monospace, monospace;
+  overflow-wrap: anywhere;
+  user-select: all;
+  -webkit-user-select: all;
+}
+
+#adding-device dd + dt {
+  margin-top: 10px;
+}
+
+#new-code {
+  font-size: 24px;
+  letter-spacing: 0.04em;
+}
+
+#device-added {
+  margin: 12px 0 0;
+}
+
 button.primary {
   border-color: transparent;
   background: var(--primary);

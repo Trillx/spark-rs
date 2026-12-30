@@ -5,7 +5,7 @@ import { rankCommands } from "./commandRank.ts";
 import { PAGE_KEYWORDS, SETTINGS, findSetting, type SettingEntry } from "./settingsSearch.ts";
 
 const read = (name: string) => readFileSync(new URL(`../components/${name}.tsx`, import.meta.url), "utf8");
-const source = ["Settings", "InboxAutomationPage", "LabelsPage", "RulesPage", "TemplatesPage", "About"].map(read).join("\n");
+const source = ["Settings", "InboxAutomationPage", "LabelsPage", "RulesPage", "TemplatesPage", "ServerPage", "About"].map(read).join("\n");
 
 /** The names written out on the pages: those of rows, of groups, and the ones given for the search. */
 const all = (pattern: RegExp) => [...source.matchAll(pattern)].map((m) => m[1]);
@@ -20,6 +20,8 @@ const NOT_LISTED = new Set([
   ...["Application (client) ID", "Directory (tenant) ID", "Client ID", "Client secret", "IMAP (incoming)", "SMTP (outgoing)"],
   // Making a label
   "Name",
+  // Connecting to a server
+  ...["Server address", "Pairing code"],
   "All signatures",
   "No mail accounts yet",
   "spark-cli is missing",
@@ -62,6 +64,7 @@ test("people's own words find settings", () => {
     ["bcc", "Automatic Cc and Bcc"],
     ["drafts", "Auto-Drafts"],
     ["auto drafts", "Auto-Drafts"],
+    ["iphone", "Connect to your server"],
   ]) {
     assert.equal(found(query)[0], label, query);
   }

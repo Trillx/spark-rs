@@ -135,7 +135,7 @@
 
       <form id="pair" class="card" hidden>
         <h2>Pair this device</h2>
-        <p>On your server, run <code>spark-server pair</code> and enter the code it prints.</p>
+        <p>Enter a pairing code. A device that's already in shows one under Settings, Connect another device. Or run <code>spark-server pair</code> on your server.</p>
         <label for="code">Pairing code</label>
         <input id="code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX" required />
         <label for="name">Name of this device</label>
@@ -387,6 +387,19 @@
         <section class="card">
           <h2>Devices</h2>
           <ul id="devices"></ul>
+          <button id="add-device">Connect another device</button>
+          <div id="adding-device" hidden>
+            <p><strong>On a computer,</strong> open spark-rs, then Settings and Your server, and enter these there.</p>
+            <p><strong>On a phone,</strong> open the address in its browser. It needs Tailscale too.</p>
+            <dl>
+              <dt>Server address</dt>
+              <dd id="own-address"></dd>
+              <dt>Pairing code</dt>
+              <dd id="new-code"></dd>
+            </dl>
+            <p class="quiet">The code works once, within 10 minutes.</p>
+          </div>
+          <p id="device-added" role="status" hidden></p>
         </section>
       </div>
     </main>

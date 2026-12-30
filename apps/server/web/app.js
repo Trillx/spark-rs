@@ -127,7 +127,9 @@ function showSettings() {
   );
   $("devices").replaceChildren(
     ...state.devices.map((d) => {
-      const text = `${d.current ? "This device. " : ""}Notifications ${d.push ? "on" : "off"}`;
+      const text = d.computer
+        ? "Computer"
+        : `${d.current ? "This device. " : ""}Notifications ${d.push ? "on" : "off"}`;
       const li = row(d.name, text);
       const remove = el("button", "", "Remove");
       remove.ariaLabel = `Remove ${d.name}`;
@@ -141,7 +143,34 @@ function showSettings() {
       return li;
     }),
   );
+  showAdded();
 }
+
+/** The devices there were when the code that shows was made. */
+let devicesBefore;
+
+acts($("add-device"), "click", async () => {
+  const { code } = await ask("POST", "/api/pairing");
+  devicesBefore = new Set(state.devices.map((d) => d.id));
+  $("own-address").textContent = location.host;
+  $("new-code").textContent = code;
+  $("add-device").textContent = "New code";
+  $("adding-device").hidden = false;
+  $("device-added").hidden = true;
+});
+
+/** Says the device that the code was for is in, once it is. */
+function showAdded() {
+  const added = devicesBefore && state.devices.find((d) => !devicesBefore.has(d.id));
+  if (!added) return;
+  devicesBefore = undefined;
+  $("add-device").textContent = "Connect another device";
+  $("adding-device").hidden = true;
+  $("device-added").textContent = `${added.name} is connected.`;
+  $("device-added").hidden = false;
+}
+
+setInterval(() => document.hidden || !devicesBefore || view !== "settings" || refresh(), 3_000);
 
 // ---- getting around ----
 

@@ -26,3 +26,6 @@ spark-mcp = { version = "0.1.0", path = "../../crates/mcp" }
 spark-store = { version = "0.1.0", path = "../../crates/store" }
 tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 url = "2.5.8"
+
+[dev-dependencies]
+spark-link = { version = "0.1.0", path = "../../crates/link" }
