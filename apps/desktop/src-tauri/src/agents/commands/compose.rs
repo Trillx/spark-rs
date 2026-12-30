@@ -7,6 +7,7 @@ use std::path::Path;
 
 use chrono::{Local, TimeZone};
 use serde_json::{Value, json};
+use spark_mail::answer::{Answer, mailbox_entry};
 use spark_mail::draft::{Draft, OutgoingAttachment};
 use spark_mail::signature;
 use spark_store::{Account, Message, Store, Template};
@@ -117,13 +118,6 @@ fn delete(env: &Env, id: i64) -> Done {
     })
 }
 
-/// What the draft answers or forwards.
-enum Answer {
-    Reply,
-    ReplyAll,
-    Forward,
-}
-
 async fn compose(env: &Env<'_>, a: &Args<'_>) -> Done {
     let edit = a.string("edit").map(|s| message_id(&s)).transpose()?;
     let reply_to = a.string("reply_to").map(|s| message_id(&s)).transpose()?;
@@ -204,7 +198,7 @@ async fn compose(env: &Env<'_>, a: &Args<'_>) -> Done {
     env.need(&account, Access::Triage, "write drafts")?;
 
     if let (Some((kind, _)), Some(m)) = (&answering, &original) {
-        answer(env, &mut draft, kind, m, &account)?;
+        answer(env, &mut draft, *kind, m, &account)?;
     }
 
     // Recipients and subject the agent gave win over what answering made.
@@ -377,12 +371,12 @@ fn first_writable(env: &Env) -> Result<Account, Fail> {
         })
 }
 
-/// Fills in a reply's or forward's recipients, subject, threading and
-/// quote, as the app's Reply, Reply All and Forward do.
+/// Starts `draft` as an answer to `m`, as the app's Reply, Reply All and
+/// Forward do.
 fn answer(
     env: &Env,
     draft: &mut Draft,
-    kind: &Answer,
+    kind: Answer,
     m: &Message,
     account: &Account,
 ) -> Result<(), Fail> {
@@ -391,143 +385,13 @@ fn answer(
         .content(m.id)
         .map_err(db)?
         .ok_or_else(|| super::no_message(m.id))?;
-    match kind {
-        Answer::Reply | Answer::ReplyAll => {
-            // A forward isn't a reply: the composer leaves it out too.
-            draft.reply_to = Some(m.id);
-            let (to, cc) = recipients(
-                m,
-                &content,
-                &account.email,
-                matches!(kind, Answer::ReplyAll),
-            );
-            draft.to = to.join(", ");
-            draft.cc = cc.join(", ");
-            draft.subject = if m.subject.to_lowercase().starts_with("re:") {
-                m.subject.clone()
-            } else {
-                format!("Re: {}", m.subject)
-            };
-        }
-        Answer::Forward => {
-            let lower = m.subject.to_lowercase();
-            draft.subject = if lower.starts_with("fwd:") || lower.starts_with("fw:") {
-                m.subject.clone()
-            } else {
-                format!("Fwd: {}", m.subject)
-            };
-            let to: Vec<&String> = content.to.iter().filter(|t| *t != "You").collect();
-            let date = Local
-                .timestamp_millis_opt(m.date)
-                .single()
-                .map(|t| t.format("%a, %-d %b %Y at %H:%M").to_string())
-                .unwrap_or_default();
-            let mut header = vec![
-                "---------- Forwarded message ----------".to_owned(),
-                format!("From: {} <{}>", m.from_name, m.from_address),
-                format!("Date: {date}"),
-                format!("Subject: {}", m.subject),
-            ];
-            if !to.is_empty() {
-                header.push(format!(
-                    "To: {}",
-                    to.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
-                ));
-            }
-            draft.quote = Some(format!("{}\n\n{}", header.join("\n"), content.text));
-            draft.attachments = content
-                .attachments
-                .iter()
-                .enumerate()
-                .map(|(index, a)| OutgoingAttachment::Message {
-                    message: m.id,
-                    index,
-                    name: a.name.clone(),
-                    size: a.size,
-                })
-                .collect();
-        }
-    }
+    let date = Local
+        .timestamp_millis_opt(m.date)
+        .single()
+        .map(|t| t.format("%a, %-d %b %Y at %H:%M").to_string())
+        .unwrap_or_default();
+    kind.start(draft, m, &content, &account.email, &date);
     Ok(())
-}
-
-/// Who a reply goes to: the Reply-To addresses, else the sender; on your
-/// own email, its recipients. Reply All adds everyone else on To and Cc,
-/// leaving out your own address.
-fn recipients(
-    m: &Message,
-    content: &spark_store::Content,
-    own: &str,
-    all: bool,
-) -> (Vec<String>, Vec<String>) {
-    let own = own.trim().to_lowercase();
-    let sender = m.from_address.to_lowercase();
-    let from_you = sender == own;
-    let mut seen: Vec<String> = vec![String::new(), "you".into(), own.clone()];
-    let mut take = |list: &[String], exclude_sender: bool| -> Vec<String> {
-        let mut out = Vec::new();
-        for entry in list {
-            let address = address_of(entry).to_lowercase();
-            if seen.contains(&address) || (exclude_sender && address == sender) {
-                continue;
-            }
-            seen.push(address);
-            out.push(entry_for(entry));
-        }
-        out
-    };
-    let from = mailbox_entry(&m.from_name, &m.from_address);
-    let targets = if content.reply_to.is_empty() {
-        vec![from]
-    } else {
-        content.reply_to.clone()
-    };
-    let mut to = take(if from_you { &content.to } else { &targets }, false);
-    if all && !from_you {
-        to.extend(take(&content.to, true));
-    }
-    let cc = if all {
-        take(&content.cc, true)
-    } else {
-        Vec::new()
-    };
-    (to, cc)
-}
-
-/// `Name <address>` written so it parses back: a name with a comma or
-/// other specials quoted, as `"Ruiz, Ana" <ana@example.com>`.
-fn mailbox_entry(name: &str, address: &str) -> String {
-    let name = name.trim().trim_matches('"').trim();
-    if name.is_empty() || name.eq_ignore_ascii_case(address) {
-        return address.to_owned();
-    }
-    if name.chars().any(|c| ",;<>\"@:()[]\\".contains(c)) {
-        format!(
-            "\"{}\" <{address}>",
-            name.replace('\\', "\\\\").replace('"', "\\\"")
-        )
-    } else {
-        format!("{name} <{address}>")
-    }
-}
-
-/// A stored display entry (`Ruiz, Ana <ana@example.com>`) written so it
-/// parses back.
-fn entry_for(entry: &str) -> String {
-    let address = address_of(entry);
-    let name = match entry.rfind('<') {
-        Some(at) => &entry[..at],
-        None => "",
-    };
-    mailbox_entry(name, address)
-}
-
-/// The address in `Name <address>`, or the entry itself.
-pub(super) fn address_of(entry: &str) -> &str {
-    match (entry.rfind('<'), entry.rfind('>')) {
-        (Some(start), Some(end)) if start < end => entry[start + 1..end].trim(),
-        _ => entry.trim(),
-    }
 }
 
 fn split(field: &str) -> Vec<String> {
@@ -906,25 +770,5 @@ mod tests {
         let html = markdown("Hi **Ana**,\n\n- one\n- two");
         assert!(html.contains("<strong>Ana</strong>"));
         assert!(html.contains("<li>one</li>"));
-    }
-
-    #[test]
-    fn names_with_commas_are_quoted_so_they_parse() {
-        let entry = mailbox_entry("Ruiz, Ana", "ana@example.com");
-        assert_eq!(entry, "\"Ruiz, Ana\" <ana@example.com>");
-        assert_eq!(entry_for("Ruiz, Ana <ana@example.com>"), entry);
-        assert_eq!(
-            entry_for("Bo Lind <bo@example.com>"),
-            "Bo Lind <bo@example.com>"
-        );
-        assert_eq!(entry_for("bo@example.com"), "bo@example.com");
-        let both = format!("{entry}, {}", entry_for("Say \"Hi\" <hi@example.com>"));
-        assert_eq!(spark_mail::draft::recipients(&both).unwrap().len(), 2);
-    }
-
-    #[test]
-    fn addresses_come_out_of_entries() {
-        assert_eq!(address_of("Ana Ruiz <ana@example.com>"), "ana@example.com");
-        assert_eq!(address_of(" bo@example.com "), "bo@example.com");
     }
 }

@@ -499,16 +499,22 @@ it with its attachments. Fingers do the rest:
 - **Pull down** to look for new mail now.
 - The check on a card marks everything in it done.
 
+The pencil starts a new message, and Reply is under every email. Write with
+formatting, your signature and files or photos attached, and send now or later;
+Undo takes a message back for the first seconds. One you leave unfinished goes
+to Drafts, where your PC finds it too. Messages waiting for their time are in
+Folders, under Scheduled, and go out with your phone and PC off.
+
 What you do reaches your PC through your mail servers, a few seconds later, and
 can be undone until then.
 
-Answering mail on the phone comes next, and then the desktop app syncing with
-the server. Until then the desktop app stays in charge of your mailbox: the
-server never sends, and changes only what you do on the phone. Your rules don't
-run on it yet, so mail a rule files away notifies too. What only spark-rs knows
-(snooze, Set Aside, muted conversations, reminders, Priority and new-sender
-decisions) is as it was when you brought the mailbox over, and what you snooze,
-set aside or mute on the phone stays in the Inbox on your PC.
+The desktop app syncing with the server comes later. Until then the desktop app
+stays in charge of your mailbox: the server sends only what you write on the
+phone, and changes only what you do there. Your rules don't run on it yet, so
+mail a rule files away notifies too. What only spark-rs knows (snooze, Set
+Aside, muted conversations, reminders, Priority and new-sender decisions) is as
+it was when you brought the mailbox over, and what you snooze, set aside or mute
+on the phone stays in the Inbox on your PC.
 
 On that computer, run:
 
@@ -533,9 +539,9 @@ Stop whenever you like: `spark-server setup` goes on where it was. To update the
 server, run the line above again.
 
 Its settings (the gear) pick what notifies (mail from people, Priority mail, all
-or nothing), what the number on the app's icon counts and what swipes do, and
-list recent notifications, your accounts and the devices that are let in.
-On the server, `spark-server add` adds a mail account, `spark-server pair` lets
+or nothing), what the number on the app's icon counts, what swipes do and how
+long you can undo sending, and list recent notifications, your accounts and the
+devices that are let in. On the server, `spark-server add` adds a mail account, `spark-server pair` lets
 in another device, and `spark-server devices` and `spark-server forget <number>`
 list them and lock one out. `journalctl --user -u spark-server` has its log.
 

@@ -33,7 +33,7 @@ pub fn whole(dir: Option<&Path>) -> Result<Option<PathBuf>> {
 }
 
 /// Writes `bytes` to a file only the user can read, all or nothing.
-fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+pub fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     let temp = path.with_extension("tmp");
     // One left by a crash may be anyone's to read.
     let _ = fs::remove_file(&temp);

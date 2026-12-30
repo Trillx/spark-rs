@@ -8,7 +8,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
-use spark_mail::attachment::{AttachmentData, InlineImage, cid_refs, mime_for};
+use spark_mail::attachment::{AttachmentData, InlineImage, mime_for};
 use spark_mail::draft::{self, Draft, OutgoingAttachment};
 use spark_mail::engine::{AccountConfig, folder_has_older, gmail_servers, inbox_has_older};
 use spark_mail::imap::Server;
@@ -16,7 +16,7 @@ use spark_mail::invite::{Answer, Card, Invite};
 use spark_mail::sending::{SendingMail, SentContent};
 use spark_mail::unsubscribe::Unsubscribed;
 use spark_mail::{Error, QueuedChange, Service, Untrusted, google};
-use spark_mail::{signature, trackers};
+use spark_mail::trackers;
 use spark_store::{
     Account, AccountKind, AutoLabel, Category, Change, Contact, DraftFile, DraftSend, DueReminder,
     Folder, FolderRole, GatekeeperMode, Mark, MessageState, OutboxFile, Patch, PriorityUndo,
@@ -2510,30 +2510,11 @@ pub async fn open_draft(mailbox: State<'_, Mailbox>, id: i64) -> Result<Draft, S
 
 /// A real account's saved draft, as the composer gets it.
 pub(crate) async fn open_live(engine: &spark_mail::Engine, id: i64) -> Result<Draft, String> {
-    let mut draft = engine
-        .open_draft(id)
+    engine
+        .open_draft_whole(id)
+        .await
         .map_err(text)?
-        .ok_or_else(|| "That draft is gone.".to_owned())?;
-    // A copy from the server shows its pictures by cid: they come back as
-    // data, for the editor to show and a send to carry again.
-    let shown = [draft.body_html.as_deref(), draft.signature.as_deref()]
-        .into_iter()
-        .flatten()
-        .any(|html| !cid_refs(html).is_empty());
-    if shown {
-        match engine.inline_images(id).await {
-            Ok(images) => {
-                for html in [&mut draft.body_html, &mut draft.signature]
-                    .into_iter()
-                    .flatten()
-                {
-                    *html = signature::inline_parts(html, &images);
-                }
-            }
-            Err(e) => eprintln!("spark-rs: the draft's pictures didn't load: {e}"),
-        }
-    }
-    Ok(draft)
+        .ok_or_else(|| "That draft is gone.".to_owned())
 }
 
 /// Deletes a draft, here and on the server.

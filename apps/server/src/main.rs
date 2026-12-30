@@ -23,6 +23,8 @@ mod tailnet;
 mod terminal;
 #[cfg(unix)]
 mod web;
+#[cfg(unix)]
+mod write;
 
 #[cfg(unix)]
 fn main() -> anyhow::Result<()> {

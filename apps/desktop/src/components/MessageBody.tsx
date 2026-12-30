@@ -579,6 +579,8 @@ const QUOTE_MARKERS = [
   ".yahoo_quoted",
   ".protonmail_quote",
   ".zmail_extra",
+  // Ours and Spark's: also around a forwarded email, which stays
+  "[name='messageReplySection']:has(> blockquote[type='cite' i])",
 ].join(", ");
 
 /**

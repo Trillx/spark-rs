@@ -1,7 +1,7 @@
 // The reader: one conversation, and what's done with it.
 import { ACTIONS, bringUpToDate, decide, leaving, perform } from "./actions.js";
 import { showBody } from "./body.js";
-import { $, acts, ask, avatar, download, el, icon, pref, problem, when } from "./common.js";
+import { $, acts, ask, avatar, download, el, holdKeys, icon, pref, problem, size, when, writes } from "./common.js";
 import { copyCode, inOrder, known, leaves, redraw, toolButton } from "./list.js";
 import { sheet } from "./sheet.js";
 
@@ -27,6 +27,10 @@ function bodyOf(id) {
 }
 
 const fetchMail = async (id) => keep(conversations, id, await ask("GET", `/api/mail/${id}`));
+
+/** The conversation of email `id`, as it was last seen if it was. */
+export const conversationOf = async (id) =>
+  [...conversations.values()].find(({ emails }) => emails.some((e) => e.id === id)) ?? fetchMail(id);
 
 /** Which of a conversation's emails open with it: the unread ones on, or the newest. */
 function opensFrom(emails) {
@@ -67,15 +71,20 @@ export async function openMail(id) {
   try {
     const fresh = await fetchMail(id);
     if (opened !== id) return;
-    const ids = ({ emails }) => String(emails.map((e) => e.id));
-    if (kept && ids(kept) === ids(fresh)) {
-      mail = fresh;
-      showTools();
-    } else show(id, fresh);
+    if (kept) update(fresh);
+    else show(id, fresh);
     if (fresh.emails.some((e) => e.unread)) markRead(id);
   } catch (error) {
     if (opened === id && !kept) $("emails").replaceChildren(...failed(error, () => openMail(id)));
   }
+}
+
+/** Brings the open conversation up to date. */
+export async function refreshMail() {
+  const id = opened;
+  if (id === undefined || !mail) return;
+  const fresh = await fetchMail(id);
+  if (opened === id) update(fresh);
 }
 
 async function markRead(id) {
@@ -106,7 +115,67 @@ function show(id, conversation) {
     });
     folded[0].before(all);
   }
+  $("emails").append(el("div", "ends"));
+  showEnds();
   showTools();
+}
+
+/** Shows what's new in the open conversation, its other emails left as they are. */
+function update(fresh) {
+  mail = fresh;
+  const sections = new Map();
+  for (const section of $("emails").querySelectorAll("[data-email]")) {
+    const id = Number(section.dataset.email);
+    if (fresh.emails.some((e) => e.id === id)) sections.set(id, section);
+    else section.remove();
+  }
+  let after = $("emails").querySelector(".ends");
+  for (const email of fresh.emails.toReversed()) {
+    const section = sections.get(email.id) ?? emailSection(email, true);
+    if (!section.isConnected) after.before(section);
+    after = section;
+  }
+  showEnds();
+  showTools();
+}
+
+/** How long until an answer that's on its way out is looked at again. */
+const GOING_MS = 3_000;
+let looks;
+
+/** Shows what follows the emails: answers on their way out, ones being written, and how to write one. */
+function showEnds() {
+  const going = mail.going.map(({ text, sent, failed }) =>
+    el(
+      "section",
+      "card going",
+      el("p", failed ? "bad" : "quiet", failed ? `Not sent yet: ${failed}` : sent ? "Sent" : "Sending…"),
+      el("div", "text", text),
+    ),
+  );
+  const drafts = mail.drafts.map(({ id, snippet }) =>
+    writes(`draft-${id}`, "card unsent", el("strong", "", "Draft"), el("span", "snippet", snippet || "Nothing written yet")),
+  );
+  const last = mail.emails.at(-1);
+  const ways = [
+    ["reply", "Reply"],
+    ["replyAll", "Reply all"],
+    ["forward", "Forward"],
+  ].map(([kind, label]) => writes(`${kind}-${last.id}`, "answer", icon(kind), label));
+  ways[1].hidden = !answers.get(last.id);
+  manyOn(last.id).then((many) => (ways[1].hidden = !many));
+  $("emails").querySelector(".ends").replaceChildren(...going, ...drafts, el("div", "answers", ...ways));
+  clearTimeout(looks);
+  if (going.length) looks = setTimeout(() => refreshMail().catch(() => {}), GOING_MS);
+}
+
+/** Whether emails went to several, for Reply all, once that's known. */
+const answers = new Map();
+
+async function manyOn(id) {
+  const { to, cc } = await bodyOf(id).catch(() => ({ to: [], cc: [] }));
+  answers.set(id, to.length + cc.length > 1);
+  return answers.get(id);
 }
 
 export function closeMail() {
@@ -115,6 +184,7 @@ export function closeMail() {
 }
 
 function clear() {
+  clearTimeout(looks);
   opened = mail = undefined;
   $("emails").replaceChildren();
   $("tools").replaceChildren();
@@ -142,6 +212,7 @@ function emailSection(email, open) {
     ),
   );
   const made = el("details", "card email", summary, inside);
+  made.dataset.email = email.id;
   made.addEventListener("toggle", () => {
     if (made.open && !inside.hasChildNodes()) fill(inside, email);
   });
@@ -159,8 +230,11 @@ async function fill(inside, email) {
     if (body.cc.length) addresses.push(`Cc ${body.cc.join(", ")}`);
     const code = email.code && el("button", "code", icon("copy"), `Copy ${email.code}`);
     code?.addEventListener("click", () => copyCode(email.code));
+    const more = el("button", "about", icon("more"));
+    more.ariaLabel = `Answer ${email.from || "this email"}`;
+    acts(more, "click", () => answer(email));
     inside.replaceChildren(
-      ...[addresses.length && el("p", "quiet addresses", addresses.join("\n")), code].filter(Boolean),
+      ...[el("div", "over", el("p", "quiet addresses", addresses.join("\n")), more), code].filter(Boolean),
     );
     showBody(inside, email.id, body);
     inside.append(...body.files.map((file, i) => fileButton(email.id, file, i)));
@@ -169,9 +243,16 @@ async function fill(inside, email) {
   }
 }
 
-function size(bytes) {
-  if (bytes < 1_000_000) return `${Math.max(1, Math.round(bytes / 1000))} KB`;
-  return `${(bytes / 1_000_000).toFixed(1)} MB`;
+/** Asks how to answer `email`. */
+async function answer({ id, from, address }) {
+  const many = await manyOn(id);
+  const to = await sheet(from || address, [
+    { label: "Reply", value: `reply-${id}`, icon: "reply", types: true },
+    many && { label: "Reply all", value: `replyAll-${id}`, icon: "replyAll", types: true },
+    { label: "Forward", value: `forward-${id}`, icon: "forward", types: true },
+    { label: "New message to them", value: `compose-${encodeURIComponent(address)}`, icon: "compose", types: true },
+  ]);
+  if (to) location.hash = to;
 }
 
 /** An attachment. Phones open and save it from their share sheet, which they
@@ -227,11 +308,18 @@ function showTools() {
   const done = state === "done" ? "inbox" : "done";
   const erase = state === "deleted" ? "inbox" : "delete";
   $("tools").replaceChildren(
-    ...[done, erase, "snooze", mail.pinned ? "unpin" : "pin"].map((action) =>
-      toolButton(action, () => actOn(action)),
-    ),
+    ...[done, erase, "snooze"].map((action) => toolButton(action, () => actOn(action))),
+    toolButton("reply", async () => {
+      const last = mail.emails.at(-1);
+      // At once if there's nothing to ask, while the tap brings up the keyboard.
+      if (answers.get(last.id) === false) {
+        holdKeys();
+        location.hash = `reply-${last.id}`;
+      } else await answer(last);
+    }),
     toolButton("more", async () => {
       const action = await sheet(mail.subject || "No subject", [
+        mail.pinned ? { label: "Unpin", value: "unpin", icon: "unpin" } : { label: "Pin", value: "pin", icon: "pin" },
         { label: "Mark unread", value: "unread", icon: "unread" },
         state !== "aside" && { label: "Set Aside", value: "aside", icon: "aside" },
         { label: "Move to a folder…", value: "move", icon: "move" },

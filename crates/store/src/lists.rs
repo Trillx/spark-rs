@@ -10,7 +10,8 @@ use crate::{FolderRole, GatekeeperMode, LISTED, Message, MessageState, Result, S
 pub enum MailList {
     Pinned,
     State(MessageState),
-    /// Every account's folder with this role.
+    /// Every account's folder with this role. Drafts has each draft, also
+    /// one saved here that its account has no folder for yet.
     Role(FolderRole),
     /// A stored folder.
     Folder(i64),
@@ -45,14 +46,22 @@ impl Store {
                 (format!("state = '{}'", crate::state_str(state)), order)
             }
             MailList::Role(role) => {
+                let saved = match role {
+                    FolderRole::Drafts => "OR id IN (SELECT message_id FROM draft_uploads)",
+                    _ => "",
+                };
                 let role = role.as_str();
                 let folders = format!("IN (SELECT id FROM folders WHERE role = '{role}'))");
-                (format!("{LIVE} AND {IN_FOLDER} {folders}"), "date")
+                (format!("{LIVE} AND ({IN_FOLDER} {folders} {saved})"), "date")
             }
             MailList::Folder(id) => {
                 values.push(id);
                 (format!("{LIVE} AND {IN_FOLDER} = ?2)"), "date")
             }
+        };
+        let together = match list {
+            MailList::Role(FolderRole::Drafts) => "id",
+            _ => "account_id, COALESCE(conversation, id)",
         };
         let account = account.map_or(String::new(), |id| {
             values.push(id);
@@ -61,7 +70,7 @@ impl Store {
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT id, MAX({order}) AS first FROM messages
              WHERE {LISTED} AND {test} {account}
-             GROUP BY account_id, COALESCE(conversation, id)
+             GROUP BY {together}
              ORDER BY first DESC, id LIMIT ?1"
         ))?;
         let ids: Vec<i64> = stmt

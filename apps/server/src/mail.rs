@@ -92,6 +92,15 @@ pub struct Conversation {
     pub state: MessageState,
     /// Oldest first.
     pub emails: Vec<Email>,
+    /// Answers still being written, such as the desktop app's Auto-Drafts.
+    pub drafts: Vec<Unsent>,
+}
+
+/// A draft in a conversation.
+#[derive(Debug, Serialize)]
+pub struct Unsent {
+    pub id: i64,
+    pub snippet: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -228,7 +237,10 @@ fn inbox_time(m: &Message) -> i64 {
 /// What it takes to put mail in words: which emails are drafts still being
 /// written, and which are the user's own.
 struct Words {
+    /// The Drafts folders.
     drafts: HashSet<i64>,
+    /// Drafts that may not be in one yet.
+    waiting: HashSet<i64>,
     own: HashSet<String>,
 }
 
@@ -241,12 +253,13 @@ impl Words {
                 .filter(|f| f.role == Some(FolderRole::Drafts))
                 .map(|f| f.id)
                 .collect(),
+            waiting: store.waiting_drafts()?,
             own: accounts.iter().map(|a| a.email.to_lowercase()).collect(),
         })
     }
 
     fn is_draft(&self, m: &Message) -> bool {
-        m.folders.iter().any(|id| self.drafts.contains(id))
+        self.waiting.contains(&m.id) || m.folders.iter().any(|id| self.drafts.contains(id))
     }
 
     /// Who wrote in a conversation, in order of their first email: one's
@@ -496,15 +509,27 @@ fn shown_with(store: &Store, words: &Words, id: i64) -> Result<Option<(Message, 
 
 /// The conversation of email `id`; `None` if that's gone.
 pub fn conversation(store: &Store, id: i64) -> Result<Option<Conversation>> {
-    let Some((opened, all)) = shown_with(store, &Words::new(store)?, id)? else {
+    let words = Words::new(store)?;
+    let Some((opened, all)) = shown_with(store, &words, id)? else {
         return Ok(None);
     };
+    let mut drafts = Vec::new();
+    for m in store.conversation(id)? {
+        // One held by a send is on its way out.
+        if words.is_draft(&m) && !gone(&m) && !store.draft_held(m.id)? {
+            drafts.push(Unsent {
+                id: m.id,
+                snippet: m.snippet,
+            });
+        }
+    }
     Ok(Some(Conversation {
         account: opened.account_id,
         pinned: all.iter().any(|m| m.pinned),
         muted: opened.muted,
         state: opened.state,
         subject: opened.subject,
+        drafts,
         emails: all
             .iter()
             .map(|m| Email {

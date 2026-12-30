@@ -1,4 +1,5 @@
-//! Fetches new mail for every account and notifies the devices about it.
+//! Fetches new mail for every account and notifies the devices about it, and
+//! sends what the user writes on them.
 //!
 //! The desktop app is still in charge of the mailbox, so the engine here is
 //! a second copy's: of what changes, only what the user does on a phone goes
@@ -14,7 +15,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use spark_alerts::{Alert, NotifyFor, Told};
-use spark_mail::engine::{SETTLE_MS, password_key, token_key};
+use spark_mail::draft::Draft;
+use spark_mail::engine::{SETTLE_MS, SendOutcome, password_key, token_key};
 use spark_mail::{AccountConfig, CutShort, Engine, Round, Watch};
 use spark_store::{Account, Folder, Message, Store, now_ms};
 use tokio::sync::Notify;
@@ -23,6 +25,7 @@ use crate::devices::Devices;
 use crate::files::{JsonFile, Secrets};
 use crate::mail::{self, Badge};
 use crate::push::{Delivered, Note, Pusher};
+use crate::write::Uploads;
 
 /// How often an inbox IDLE doesn't watch is checked, as in the desktop app.
 const INBOX_EVERY: Duration = Duration::from_secs(30);
@@ -39,6 +42,19 @@ const PUSH_AFTER: Duration = Duration::from_millis(SETTLE_MS as u64 + 500);
 /// How long the app waits for a check it asked for, or a mail server's
 /// answer to a search.
 const REFRESH_WAIT: Duration = Duration::from_secs(20);
+/// How often to look for mail whose time to go out has come.
+const SEND_EVERY: Duration = Duration::from_secs(1);
+/// When, after mail goes out, to look in the Sent folder for its copy, until
+/// it's there: a mail server may take a moment to file it.
+const SENT_CHECKS: [Duration; 4] = [
+    Duration::from_secs(1),
+    Duration::from_secs(3),
+    Duration::from_secs(9),
+    Duration::from_secs(10),
+];
+/// How long a mail server has to file sent mail in Sent itself, before this
+/// one does.
+const SENT_COPY_AFTER_MS: i64 = 12_000;
 /// Recent notifications the app lists.
 const RECENT: usize = 50;
 /// Of a notification's text, so it fits what push services take (4 KB).
@@ -86,6 +102,10 @@ pub struct Server {
     pub engine: Engine,
     pub devices: Devices,
     pub pusher: Pusher,
+    pub uploads: Uploads,
+    /// The messages sent lately from phones, by the names those gave them,
+    /// with their outbox ids, newest first.
+    pub sent_keys: Mutex<VecDeque<(String, i64)>>,
     secrets: Arc<Secrets>,
     settings: JsonFile,
     recent: JsonFile,
@@ -105,6 +125,8 @@ impl Server {
                 .with_attachment_cache(data.join("attachments")),
             devices: Devices::open(data),
             pusher: Pusher::open(&secrets)?,
+            uploads: Uploads::new(data.join("uploads")),
+            sent_keys: Mutex::new(VecDeque::new()),
             secrets,
             settings: JsonFile::new(data.join("settings.json")),
             recent: JsonFile::new(data.join("recent.json")),
@@ -135,6 +157,7 @@ impl Server {
     /// Keeps every account in sync, until the program ends. One added
     /// meanwhile (`spark-server add`) joins in.
     pub async fn run(self: &Arc<Self>) -> Result<()> {
+        self.engine.store().requeue_interrupted_sends()?;
         let mut known = HashSet::new();
         let mut tasks = tokio::task::JoinSet::new();
         loop {
@@ -255,8 +278,99 @@ impl Server {
         let watching = AtomicBool::new(false);
         tokio::join!(
             self.watch(account, &wake, &watching),
-            self.fetch(account, &wake, &watching)
+            self.fetch(account, &wake, &watching),
+            self.send_as_due(account)
         );
+    }
+
+    /// Sends the account's mail as its time comes, beside its checks for new
+    /// mail, which can take a while.
+    async fn send_as_due(self: &Arc<Self>, account: &Account) {
+        loop {
+            let tried = self
+                .engine
+                .send_due_each(account.id, |_| {}, |outcome| self.went(account, outcome))
+                .await;
+            if let Err(e) = tried {
+                eprintln!("spark-server: sending from {}: {e}", account.label);
+            }
+            tokio::time::sleep(SEND_EVERY).await;
+        }
+    }
+
+    /// Brings in the copy of an email that's out, or tells the user of one
+    /// that isn't.
+    fn went(self: &Arc<Self>, account: &Account, outcome: SendOutcome) {
+        match &outcome.result {
+            Ok(true) => {
+                let (server, id) = (self.clone(), account.id);
+                tokio::spawn(async move { server.find_copy(id, outcome.message_id).await });
+            }
+            // It's tried again.
+            Ok(false) => {}
+            Err(e) => {
+                eprintln!("spark-server: sending from {}: {e}", account.label);
+                if !outcome.queued {
+                    self.not_sent(outcome.id);
+                }
+                if let Err(e) = self.tell_unsent(&outcome, &e.to_string()) {
+                    eprintln!("spark-server: {e:#}");
+                }
+            }
+        }
+    }
+
+    /// Looks in the Sent folder for the copy of the email just sent as
+    /// `message_id`, and puts one there if the mail server hasn't.
+    async fn find_copy(&self, account_id: i64, message_id: Option<String>) {
+        for wait in SENT_CHECKS {
+            tokio::time::sleep(wait).await;
+            let found = message_id
+                .as_deref()
+                .map(|id| self.engine.has_message_id(account_id, id));
+            if matches!(found, Some(Ok(true))) {
+                return;
+            }
+            self.file_copies(account_id).await;
+            // Asked after filing, which makes the folder if there's none.
+            if let Ok(Some(sent)) = self.engine.sent_folder_id(account_id) {
+                let mut asks = self.asks.lock().unwrap();
+                asks.entry(account_id).or_default().folders.insert(sent);
+            }
+            self.waker(account_id).notify_one();
+        }
+    }
+
+    /// Puts sent mail in Sent, where the mail server had its chance to.
+    async fn file_copies(&self, account_id: i64) {
+        let before = now_ms() - SENT_COPY_AFTER_MS;
+        if let Err(e) = self.engine.file_sent_copies(account_id, before).await {
+            eprintln!("spark-server: filing sent mail: {e}");
+        }
+    }
+
+    fn tell_unsent(self: &Arc<Self>, outcome: &SendOutcome, why: &str) -> Result<()> {
+        let store = self.engine.store();
+        let subject = match (outcome.draft_id, store.outbox_draft(outcome.id)?) {
+            (Some(id), _) => store.message(id)?.map(|m| m.subject),
+            (None, Some(json)) => Some(serde_json::from_str::<Draft>(&json)?.subject),
+            (None, None) => None,
+        };
+        drop(store);
+        let subject = subject.filter(|s| !s.trim().is_empty());
+        let subject = subject.as_deref().unwrap_or("(no subject)");
+        let why = why.trim_end_matches('.');
+        let (title, then, tag) = match outcome.draft_id {
+            _ if outcome.queued => ("Not sent yet", "It keeps trying.", "scheduled".into()),
+            Some(id) => ("Not sent", "It's in Drafts.", format!("draft-{id}")),
+            None => ("Not sent", "", "unsent".into()),
+        };
+        self.tell_note(short_note(
+            &format!("{title}: {subject}"),
+            format!("{why}. {then}").trim_end(),
+            tag,
+        ));
+        Ok(())
     }
 
     /// Keeps IDLE on an IMAP inbox, so new mail is fetched as it arrives.
@@ -295,6 +409,7 @@ impl Server {
                 asks.remove(&account.id).unwrap_or_default()
             };
             if sweep {
+                self.file_copies(account.id).await;
                 // For the user's own replies to show in their conversations.
                 let sent = self.engine.sent_folder_id(account.id);
                 asks.folders.extend(sent.ok().flatten());
@@ -342,7 +457,7 @@ impl Server {
         }
     }
 
-    fn tell_status(&self, account_id: i64, change: impl FnOnce(&mut Status)) {
+    pub fn tell_status(&self, account_id: i64, change: impl FnOnce(&mut Status)) {
         change(self.status.lock().unwrap().entry(account_id).or_default());
     }
 
@@ -366,21 +481,24 @@ impl Server {
     /// Sends each of `alerts` to the devices, and lists it in the app.
     fn tell(self: &Arc<Self>, alerts: Vec<Alert>) {
         for alert in alerts {
-            let note = note(alert);
-            let kept = self.recent.update(|recent: &mut VecDeque<Sent>| {
-                recent.push_front(Sent {
-                    at: now_ms(),
-                    note: note.clone(),
-                });
-                recent.truncate(RECENT);
-            });
-            if let Err(e) = kept {
-                eprintln!("spark-server: {e:#}");
-            }
-            // Beside the sync: a push service that's down is tried for a while.
-            let server = self.clone();
-            tokio::spawn(async move { server.notify(&note).await });
+            self.tell_note(note(alert));
         }
+    }
+
+    fn tell_note(self: &Arc<Self>, note: Note) {
+        let kept = self.recent.update(|recent: &mut VecDeque<Sent>| {
+            recent.push_front(Sent {
+                at: now_ms(),
+                note: note.clone(),
+            });
+            recent.truncate(RECENT);
+        });
+        if let Err(e) = kept {
+            eprintln!("spark-server: {e:#}");
+        }
+        // Beside the sync: a push service that's down is tried for a while.
+        let server = self.clone();
+        tokio::spawn(async move { server.notify(&note).await });
     }
 
     /// The number for the app's icon.
@@ -448,18 +566,23 @@ pub fn signed_in(secrets: &Secrets, account: &Account) -> bool {
 fn note(alert: Alert) -> Note {
     let mut lines = alert.lines;
     lines.extend(alert.attribution);
-    let text = lines.join("\n");
+    let tag = match alert.message {
+        Some(id) => format!("mail-{id}"),
+        None => "mail".into(),
+    };
+    short_note(&alert.title, &lines.join("\n"), tag)
+}
+
+/// A note no longer than push services take.
+fn short_note(title: &str, text: &str, tag: String) -> Note {
     let mut body: String = text.chars().take(BODY_CHARS).collect();
     if body.len() < text.len() {
         body.push('…');
     }
     Note {
-        title: alert.title.chars().take(BODY_CHARS).collect(),
+        title: title.chars().take(BODY_CHARS).collect(),
         body,
-        tag: match alert.message {
-            Some(id) => format!("mail-{id}"),
-            None => "mail".into(),
-        },
+        tag,
         badge: None,
     }
 }

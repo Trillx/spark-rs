@@ -504,10 +504,10 @@ impl Engine {
     }
 
     /// For a second copy of a mailbox, where another one is in charge: of
-    /// what changes here, only what the user does with an email goes to the
-    /// mail server, such as Done. Blocked senders' mail is left for the other
-    /// copy to move, which may know better who's blocked. No drafts or labels
-    /// are pushed, and nothing is sent or filed in Sent.
+    /// what changes here, only what the user does goes to the mail servers,
+    /// such as Done, a draft or a reply. Blocked senders' mail is left for
+    /// the other copy to move, which may know better who's blocked, and no
+    /// labels are pushed.
     pub fn second_copy(mut self) -> Self {
         self.second_copy = true;
         self
@@ -1044,7 +1044,7 @@ impl Engine {
         }
         // Saves settle like other changes, so a burst of them goes up once.
         let settled = now - SETTLE_MS;
-        let draft_work = !self.second_copy && self.store().has_draft_work(account_id, settled)?;
+        let draft_work = self.store().has_draft_work(account_id, settled)?;
         let label_work = !self.second_copy && self.store().has_label_work(account_id)?;
         let removals: HashSet<i64> = if draft_work {
             let removals = self.store().draft_removals(account_id)?;
@@ -1663,9 +1663,6 @@ impl Engine {
     /// Returns its stored id if that added any, for it to sync. Mail that
     /// can't be put there for `SENT_COPY_KEPT_MS` is given up on.
     pub async fn file_sent_copies(&self, account_id: i64, before: i64) -> Result<Option<i64>> {
-        if self.second_copy {
-            return Ok(None);
-        }
         let copies = {
             let store = self.store();
             let mut copies = Vec::new();
@@ -2352,9 +2349,6 @@ impl Engine {
         mut trying: impl FnMut(i64),
         mut tell: impl FnMut(SendOutcome),
     ) -> Result<()> {
-        if self.second_copy {
-            return Ok(());
-        }
         let due = self.store().due_sends(account_id, now_ms())?;
         for id in due {
             // Taken back or put off meanwhile.
@@ -6864,7 +6858,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_second_copy_sends_nothing_and_leaves_blocked_mail() {
+    async fn a_second_copy_leaves_blocked_mail() {
         let raw = b"Message-ID: <1@x>\r\nFrom: ana@x.com\r\n\r\nHello\r\n";
         let server = ImapStandIn::start(7, vec![(1, raw.to_vec())]).await;
         let mut store = Store::open_in_memory().unwrap();
@@ -6875,18 +6869,10 @@ mod tests {
             ..Default::default()
         };
         store.update(blocked, &patch, now_ms() - 60_000).unwrap();
-        store
-            .queue_send(account.id, "{}", now_ms() - 1, &[])
-            .unwrap();
         let engine = Engine::new(Arc::new(Mutex::new(store)), Arc::new(TestSecrets)).second_copy();
 
-        // With a move and a send due, there's still nothing to do.
+        // With a move due, there's still nothing to do.
         engine.run(account.id, false).await.unwrap();
-        assert!(engine.send_due(account.id).await.unwrap().is_empty());
-        assert_eq!(
-            engine.file_sent_copies(account.id, now_ms()).await.unwrap(),
-            None
-        );
         assert_eq!(server.counts().0, 0, "didn't even connect");
 
         // A fetch leaves them be too.

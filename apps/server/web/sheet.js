@@ -1,5 +1,5 @@
 // Choices that come up from the bottom of the screen.
-import { el, icon } from "./common.js";
+import { el, holdKeys, icon } from "./common.js";
 
 let open;
 
@@ -7,7 +7,7 @@ let open;
 export const closeSheet = () => open?.close();
 
 /**
- * Asks to choose one of `items` ({ label, value, icon, detail, danger, on }),
+ * Asks to choose one of `items` ({ label, value, icon, detail, danger, on, types }),
  * or, with `field`, to fill in an input, which `done` confirms. Resolves to
  * the value, or to `undefined` if it's closed.
  */
@@ -16,6 +16,7 @@ export function sheet(title, items, { note, field, done } = {}) {
   const dialog = el("dialog", "asks");
   const heading = el("h2", "", title);
   heading.id = "sheet-title";
+  heading.tabIndex = -1;
   dialog.setAttribute("aria-labelledby", heading.id);
   const list = el("div", "choices");
   let chosen;
@@ -34,7 +35,10 @@ export function sheet(title, items, { note, field, done } = {}) {
     );
     if (item.indent) button.style.paddingLeft = `${16 + 20 * item.indent}px`;
     button.disabled = !!item.off;
-    button.addEventListener("click", () => choose(item.value));
+    button.addEventListener("click", () => {
+      choose(item.value);
+      if (item.types) holdKeys();
+    });
     list.append(button);
   }
   if (field) {
@@ -52,6 +56,8 @@ export function sheet(title, items, { note, field, done } = {}) {
   dragAway(dialog, list);
   document.body.append(dialog);
   dialog.showModal();
+  // Not the first choice, which would look chosen.
+  if (!field) heading.focus();
   open = dialog;
   return new Promise((resolve) => {
     dialog.addEventListener("close", () => {

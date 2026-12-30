@@ -43,6 +43,32 @@ impl Engine {
     pub fn open_draft(&self, id: i64) -> Result<Option<Draft>> {
         open(&self.store(), id)
     }
+
+    /// `open_draft`, with the pictures of a copy from the server back in its
+    /// HTML as data, for the editor to show and a send to carry again.
+    pub async fn open_draft_whole(&self, id: i64) -> Result<Option<Draft>> {
+        let Some(mut draft) = self.open_draft(id)? else {
+            return Ok(None);
+        };
+        let shown = [draft.body_html.as_deref(), draft.signature.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(|html| !attachment::cid_refs(html).is_empty());
+        if shown {
+            match self.inline_images(id).await {
+                Ok(images) => {
+                    for html in [&mut draft.body_html, &mut draft.signature]
+                        .into_iter()
+                        .flatten()
+                    {
+                        *html = signature::inline_parts(html, &images);
+                    }
+                }
+                Err(e) => eprintln!("spark-rs: the draft's pictures didn't load: {e}"),
+            }
+        }
+        Ok(Some(draft))
+    }
 }
 
 /// Saves the composer's draft as of `now` (see `Store::save_draft`), with

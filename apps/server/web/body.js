@@ -41,6 +41,8 @@ const QUOTE_MARKERS = [
   ".yahoo_quoted",
   ".protonmail_quote",
   ".zmail_extra",
+  // Ours and Spark's: also around a forwarded email, which stays.
+  "[name='messageReplySection']:has(> blockquote[type='cite' i])",
 ].join(", ");
 
 /** How a plain-text reply's quote starts: an attribution line, Outlook's header, or "> " lines. */
@@ -62,9 +64,11 @@ function linked(text) {
   let last = 0;
   for (const { 0: found, index } of text.matchAll(LINK)) {
     const a = el("a", "", found);
-    a.href = /^http/i.test(found) ? found : `mailto:${found}`;
-    a.target = "_blank";
-    a.rel = "noopener noreferrer";
+    if (/^http/i.test(found)) Object.assign(a, { href: found, target: "_blank", rel: "noopener noreferrer" });
+    else {
+      a.href = `#compose-${encodeURIComponent(found)}`;
+      a.dataset.types = "";
+    }
     parts.push(text.slice(last, index), a);
     last = index + found.length;
   }

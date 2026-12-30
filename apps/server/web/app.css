@@ -47,13 +47,15 @@ html {
 header {
   position: sticky;
   z-index: 2;
-  top: 0;
+  /* iPhones push the page up to make room for the keyboard. */
+  top: var(--above, 0px);
   padding-top: env(safe-area-inset-top);
   background: var(--back);
   view-transition-name: header;
 }
 
 #bar,
+#over,
 #chosen {
   display: flex;
   align-items: center;
@@ -61,7 +63,9 @@ header {
 }
 
 #chosen,
+#over,
 .picking #bar,
+[data-view="compose"] #bar,
 #find,
 #way,
 body:not([data-view="inbox"]) #gear,
@@ -70,6 +74,7 @@ body:not([data-view="inbox"]) #gear,
 }
 
 .picking #chosen,
+[data-view="compose"] #over,
 [data-view="reader"] #way {
   display: flex;
 }
@@ -446,6 +451,17 @@ h2 + .slot,
   user-select: none;
 }
 
+button.mail {
+  width: 100%;
+  border: 0;
+  border-radius: 0;
+  text-align: left;
+}
+
+.mail + .mail {
+  border-top: 1px solid var(--line);
+}
+
 .mail:active {
   background: var(--back);
 }
@@ -690,6 +706,10 @@ h2 + .slot,
   color: var(--quiet);
 }
 
+.choice:focus-visible {
+  outline-offset: -2px;
+}
+
 .choice:active {
   background: var(--back);
 }
@@ -751,6 +771,7 @@ h2 + .slot,
 
 .asks h2 {
   flex: none;
+  outline: none;
   margin: 0;
   padding: 4px 16px 10px;
   overflow: hidden;
@@ -772,6 +793,333 @@ h2 + .slot,
 .choices {
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+
+/* The composer. */
+[data-view="compose"],
+[data-view="compose"] header {
+  background: var(--card);
+}
+
+#over {
+  gap: 4px;
+}
+
+#over strong {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#over button,
+#formats button,
+.field button,
+#attached button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--primary);
+}
+
+#close {
+  margin-left: -8px;
+}
+
+#over #send {
+  width: 52px;
+  min-height: 38px;
+  border-radius: 999px;
+  background: var(--primary);
+  color: var(--on-primary);
+}
+
+#send .icon {
+  width: 19px;
+  height: 19px;
+}
+
+#hold {
+  position: fixed;
+  top: 40%;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.field {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-height: 48px;
+  border-bottom: 1px solid var(--line);
+}
+
+.field > :is(label, .quiet) {
+  flex: none;
+  margin: 0;
+  font-size: 15px;
+  line-height: 47px;
+}
+
+.field :is(input, select) {
+  flex: 1;
+  height: 47px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  outline: none;
+}
+
+.field select {
+  margin-right: -20px;
+  padding-right: 24px;
+  appearance: none;
+  text-overflow: ellipsis;
+}
+
+.field select + .icon {
+  align-self: center;
+  width: 16px;
+  height: 16px;
+  color: var(--quiet);
+  pointer-events: none;
+}
+
+#subject {
+  font-weight: 600;
+}
+
+.chips {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 0;
+}
+
+.chips input {
+  min-width: 110px;
+  height: 35px;
+  min-height: 0;
+}
+
+.field .person {
+  display: block;
+  overflow: hidden;
+  width: auto;
+  max-width: 100%;
+  min-height: 35px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--primary) 14%, var(--card));
+  color: inherit;
+  font-size: 15px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.field .person.bad {
+  background: color-mix(in srgb, var(--error) 16%, var(--card));
+  color: var(--error);
+}
+
+.field .copies {
+  width: auto;
+  min-height: 47px;
+  color: var(--quiet);
+  font-size: 15px;
+}
+
+#suggestions {
+  margin: 0 calc(-1 * var(--right)) 0 calc(-1 * var(--left));
+  border-bottom: 1px solid var(--line);
+  background: var(--back);
+}
+
+#suggestions .choice {
+  min-height: 56px;
+}
+
+#suggestions .name :is(strong, span) {
+  display: block;
+  overflow: hidden;
+  font-weight: 500;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+}
+
+#editor {
+  /* Nothing pasted or picked up from a draft can cover the rest of the page. */
+  contain: paint;
+  min-height: 30vh;
+  padding: 14px 0;
+  outline: none;
+  overflow-wrap: anywhere;
+}
+
+#editor.blank::before {
+  float: left;
+  height: 0;
+  color: var(--quiet);
+  content: attr(data-hint);
+  pointer-events: none;
+}
+
+#editor img {
+  max-width: 100%;
+  height: auto;
+}
+
+#editor :is(ul, ol) {
+  display: block;
+  margin: 0;
+  padding-left: 24px;
+  list-style: revert;
+}
+
+#editor li {
+  display: list-item;
+  padding: 0;
+  border: 0;
+}
+
+/* Colors chosen for white don't read on dark; they're still sent. */
+@media (prefers-color-scheme: dark) {
+  #editor * {
+    background-color: transparent !important;
+    color: inherit !important;
+  }
+
+  #editor a {
+    color: var(--primary) !important;
+  }
+}
+
+#attached .file {
+  min-height: 48px;
+  margin: 0 0 8px;
+  padding-left: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+#attached img {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 6px;
+  object-fit: cover;
+}
+
+#signed {
+  margin: 8px 0 16px;
+}
+
+#signed .sheet {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 10px;
+}
+
+@media (prefers-color-scheme: light) {
+  #signed .sheet {
+    padding: 0;
+  }
+}
+
+#quoted {
+  border-top: 1px solid var(--line);
+}
+
+#quoted summary {
+  align-items: center;
+  min-height: 48px;
+  padding: 0;
+  color: var(--quiet);
+  font-size: 15px;
+}
+
+#quoted summary::before {
+  width: 8px;
+  height: 8px;
+  margin: 0 3px;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  rotate: -45deg;
+  content: "";
+}
+
+#quoted[open] summary::before {
+  rotate: 45deg;
+}
+
+#quoted .sheet {
+  margin: 0;
+  border-radius: 10px;
+}
+
+#formats {
+  position: fixed;
+  z-index: 2;
+  right: 0;
+  bottom: var(--keyboard, 0px);
+  left: 0;
+  display: none;
+  justify-content: space-between;
+  padding: 2px var(--right) calc(2px + var(--bottom)) var(--left);
+  border-top: 1px solid var(--line);
+  background: var(--card);
+}
+
+[data-view="compose"] #formats {
+  display: flex;
+}
+
+#formats [aria-pressed="true"] {
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--primary) 18%, var(--card));
+}
+
+/* Opens the composer, over the bar at the bottom. */
+#new {
+  position: fixed;
+  z-index: 2;
+  right: max(16px, env(safe-area-inset-right));
+  bottom: calc(76px + var(--bottom));
+  display: none;
+  width: 56px;
+  height: 56px;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--primary);
+  color: var(--on-primary);
+  box-shadow: 0 3px 12px rgb(0 0 0 / 28%);
+  view-transition-name: new;
+}
+
+#new:active {
+  filter: brightness(0.9);
+}
+
+#new .icon {
+  width: 24px;
+  height: 24px;
+}
+
+/* A message about what was done takes its place. */
+body:has(#toast:not([hidden])) #new {
+  visibility: hidden;
 }
 
 /* The reader. */
@@ -819,6 +1167,79 @@ summary .address {
 
 [open] > summary .snippet {
   display: none;
+}
+
+/* What follows a conversation: answers, and how to write one. */
+.answers {
+  display: flex;
+  gap: 8px;
+}
+
+.answer {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 46px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+  font-size: 15px;
+  text-decoration: none;
+}
+
+.answer .icon {
+  width: 18px;
+  height: 18px;
+}
+
+.going {
+  padding: 12px 14px;
+}
+
+.going p {
+  margin: 0 0 4px;
+  font-size: 13px;
+}
+
+.going .text {
+  opacity: 0.65;
+}
+
+.unsent {
+  display: block;
+  padding: 12px 14px;
+  border-style: dashed;
+  color: inherit;
+  text-decoration: none;
+}
+
+.unsent strong {
+  color: var(--error);
+  font-size: 14px;
+}
+
+.over {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.over .addresses {
+  flex: 1;
+}
+
+.about {
+  display: grid;
+  flex: none;
+  width: 44px;
+  margin: -14px -10px -4px 0;
+  padding: 0;
+  place-items: center;
+  border: 0;
+  background: none;
+  color: var(--quiet);
 }
 
 .waits {
@@ -908,10 +1329,21 @@ summary .address {
   background: var(--card);
 }
 
-body:not(.picking):is([data-view="inbox"], [data-view="list"], [data-view="folders"], [data-view="search"]) #tabs,
+body:not(.picking):is(
+    [data-view="inbox"],
+    [data-view="list"],
+    [data-view="scheduled"],
+    [data-view="folders"],
+    [data-view="search"]
+  )
+  #tabs,
 [data-view="reader"] #tools:not(:empty),
 .picking #picks {
   display: flex;
+}
+
+body:not(.picking):is([data-view="inbox"], [data-view="list"], [data-view="scheduled"], [data-view="folders"]) #new {
+  display: grid;
 }
 
 #tabs {
@@ -960,7 +1392,13 @@ body:not(.picking):is([data-view="inbox"], [data-view="list"], [data-view="folde
   view-transition-name: toast;
 }
 
+#toast span {
+  padding: 8px 0;
+  overflow-wrap: anywhere;
+}
+
 #toast button {
+  flex: none;
   border: 0;
   background: none;
   color: #7dbcff;

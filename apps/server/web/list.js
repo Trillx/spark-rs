@@ -1,6 +1,6 @@
 // The lists: the Inbox's cards, the other lists, and searches. What they show
 // comes from src/mail.rs.
-import { $, acts, ask, avatar, daysTo, el, icon, problem, setPref, when, whenDue } from "./common.js";
+import { $, acts, ask, avatar, daysTo, el, holdKeys, icon, problem, setPref, when, whenDue } from "./common.js";
 import { ACTIONS, asTree, decide, leaving, perform, say, swipeAction } from "./actions.js";
 import { during, leave, rowGestures, touching } from "./gestures.js";
 import { sheet } from "./sheet.js";
@@ -50,7 +50,7 @@ class List {
     rowGestures(box, {
       offers: (slot, side) => this.offers(slot, side),
       act: (slot, action, side) => this.act(slot, action.name, side),
-      touched: (slot) => picked || prefetch(Number(slot.dataset.id)),
+      touched: (slot) => picked || this.name === "drafts" || prefetch(Number(slot.dataset.id)),
       held: (slot) => (picked ? pick(slot) : startPicking(slot)),
     });
     box.addEventListener("click", (e) => {
@@ -108,7 +108,7 @@ class List {
     const looks = JSON.stringify([row, this.accounts.get(row.account), this.accounts.size]);
     let slot = before.get(row.id);
     if (slot?.looks !== looks || slot.hidden) {
-      slot = el("div", "slot", mailRow(row, this.accounts));
+      slot = el("div", "slot", mailRow(row, this.accounts, this.name === "drafts"));
       slot.dataset.id = row.id;
       slot.looks = looks;
       slot.day = when(row.at);
@@ -143,6 +143,11 @@ class List {
   /** Does `action` to a row. Resolves, once it's out of the way, to whether it left. */
   async act(slot, action, side) {
     const row = known.get(Number(slot.dataset.id));
+    if (action === "reply") {
+      holdKeys();
+      location.hash = `reply-${row.id}`;
+      return false;
+    }
     try {
       const change = await decide(action, [row.account]);
       if (change === undefined) return false;
@@ -161,7 +166,7 @@ class List {
   }
 }
 
-function mailRow(row, accounts) {
+function mailRow(row, accounts, draft) {
   const own = accounts.size > 1 && accounts.get(row.account);
   const mark = own && el("span", "account");
   if (mark) {
@@ -204,7 +209,7 @@ function mailRow(row, accounts) {
       code,
     ),
   );
-  made.href = `#mail-${row.id}`;
+  made.href = `#${draft ? "draft" : "mail"}-${row.id}`;
   made.draggable = false;
   return made;
 }
@@ -461,16 +466,17 @@ export async function showFolders() {
   const { accounts, folders } = await ask("GET", "/api/folders");
   const row = (name, label, mark, depth = 0) => {
     const link = el("a", "choice", icon(mark), el("span", "name", label), icon("next"));
-    link.href = `#list-${name}`;
+    link.href = `#${name}`;
     link.style.paddingLeft = `${16 + 20 * depth}px`;
     return link;
   };
-  const shared = Object.entries(LISTS).map(([name, { label, icon: mark }]) => row(name, label, mark));
+  const shared = Object.entries(LISTS).map(([name, { label, icon: mark }]) => row(`list-${name}`, label, mark));
+  shared.splice(Object.keys(LISTS).indexOf("drafts") + 1, 0, row("scheduled", "Scheduled", "later"));
   const tree = asTree(folders);
   const own = accounts.flatMap(({ id, label }) => {
     const rows = tree(id).map((f) =>
       f.selectable
-        ? row(`folder-${f.id}`, f.name, "folder", f.depth)
+        ? row(`list-folder-${f.id}`, f.name, "folder", f.depth)
         : Object.assign(row("", f.name, "folder", f.depth), { inert: true }),
     );
     return rows.length ? [el("h2", "period", label), el("section", "card rows", ...rows)] : [];

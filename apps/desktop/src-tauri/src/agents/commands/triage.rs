@@ -1070,13 +1070,13 @@ fn visible_people(env: &Env) -> Result<HashSet<String>, Fail> {
         if readable.contains(&m.account_id) {
             people.insert(m.from_address.to_lowercase());
             for to in &m.to {
-                people.insert(super::compose::address_of(to).to_lowercase());
+                people.insert(spark_mail::answer::address_of(to).to_lowercase());
             }
         }
     }
     let accounts: Vec<i64> = readable.into_iter().collect();
     for copied in store.copied_in(&accounts).map_err(db)? {
-        people.insert(super::compose::address_of(&copied).to_lowercase());
+        people.insert(spark_mail::answer::address_of(&copied).to_lowercase());
     }
     Ok(people)
 }

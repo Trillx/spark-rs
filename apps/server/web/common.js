@@ -6,6 +6,9 @@ const KEPT = "credential";
 
 export const keepCredential = (credential) => localStorage.setItem(KEPT, credential);
 
+const bearer = () => `Bearer ${localStorage.getItem(KEPT) ?? ""}`;
+const UNREACHABLE = "Can't reach your server. Check that Tailscale is on.";
+
 /** The server's response, or an error in words for the user. */
 async function request(method, path, body) {
   let response;
@@ -13,13 +16,13 @@ async function request(method, path, body) {
     response = await fetch(path, {
       method,
       headers: {
-        Authorization: `Bearer ${localStorage.getItem(KEPT) ?? ""}`,
+        Authorization: bearer(),
         ...(body !== undefined && { "Content-Type": "application/json" }),
       },
       body: JSON.stringify(body),
     });
   } catch {
-    throw new Error("Can't reach your server. Check that Tailscale is on.");
+    throw new Error(UNREACHABLE);
   }
   if (!response.ok) {
     const answer = await response.json().catch(() => ({}));
@@ -33,6 +36,28 @@ async function request(method, path, body) {
 export const ask = async (method, path, body) => (await request(method, path, body)).json();
 
 export const download = async (path) => (await request("GET", path)).blob();
+
+/** Takes a file to the server, telling `progress` how much of it is there (0 to 1). Resolves to its name there. */
+export function upload(file, progress) {
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open("POST", "/api/files");
+    request.setRequestHeader("Authorization", bearer());
+    request.setRequestHeader("Content-Type", "application/octet-stream");
+    request.upload.onprogress = (e) => progress(e.loaded / (e.total || 1));
+    request.onload = () => {
+      if (request.status === 200) resolve(JSON.parse(request.responseText).path);
+      else reject(new Error(`Your server didn't take the file (${request.status}).`));
+    };
+    request.onerror = () => reject(new Error(UNREACHABLE));
+    request.send(file);
+  });
+}
+
+export function size(bytes) {
+  if (bytes < 1_000_000) return `${Math.max(1, Math.round(bytes / 1000))} KB`;
+  return `${(bytes / 1_000_000).toFixed(1)} MB`;
+}
 
 export function problem(error) {
   $("problem").textContent = error?.message ?? "";
@@ -87,6 +112,12 @@ const PREFS = {
   farLeft: "pin",
   /** What the reader shows after Done, Delete or Snooze: "list" or "next". */
   after: "list",
+  /** Seconds to undo a send. */
+  undo: "10",
+  /** What becomes of a conversation once it's answered: "nothing" or "done". */
+  afterReply: "nothing",
+  /** The account last written from. */
+  from: "",
 };
 
 export const pref = (name) => localStorage.getItem(name) ?? PREFS[name];
@@ -122,6 +153,18 @@ export function whenDue(ms) {
   const days = daysTo(ms);
   const on = days <= 0 ? "Today" : days === 1 ? "Tomorrow" : days < 7 ? weekday(ms) : day(ms);
   return `${on}, ${time(ms)}`;
+}
+
+/** Brings up the keyboard right at a tap, which phones insist on, for a field that comes later. */
+export const holdKeys = () => $("hold").focus({ preventScroll: true });
+document.addEventListener("click", (e) => e.target.closest("[data-types]") && holdKeys(), true);
+
+/** A link that opens the composer at `address`. */
+export function writes(address, name, ...children) {
+  const made = el("a", name, ...children);
+  made.href = `#${address}`;
+  made.dataset.types = "";
+  return made;
 }
 
 /** A sender's initials in a circle, in a color that's always theirs. */

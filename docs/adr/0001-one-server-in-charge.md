@@ -25,7 +25,7 @@ itself.
 
 **On the way there.** Until the desktop app can be a client, it stays in
 charge, and the server's engine is a second copy's (`Engine::second_copy`): it
-brings mail in, and only what the user does with an email on a phone, such as
-Done, goes out to the mail servers, where the desktop app picks it up. It never
-sends, labels or moves mail by itself. The copy it starts from leaves behind
-what was queued to go out (`Store::copy`).
+brings mail in, and only what the user does on a phone goes out to the mail
+servers, where the desktop app picks it up: Done on an email, a draft, a reply.
+It never sends, labels or moves mail by itself. The copy it starts from leaves
+behind what was queued to go out (`Store::copy`).

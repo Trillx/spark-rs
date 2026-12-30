@@ -6,7 +6,8 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, LazyLock};
 
-use axum::extract::{Path, Query, Request, State};
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -14,8 +15,9 @@ use axum::routing::{delete, get, post, put};
 use axum::{Extension, Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use spark_mail::draft::{Draft, MAX_ATTACHMENTS_BYTES};
 use spark_mail::engine::{folder_has_older, inbox_has_older};
-use spark_mail::{Error, trackers};
+use spark_mail::{Error, QueuedChange, trackers};
 use spark_store::{Folder, now_ms};
 use url::Url;
 
@@ -23,6 +25,7 @@ use crate::devices::Device;
 use crate::mail::{self, Card, Change, List, Was};
 use crate::push::{Note, Subscription};
 use crate::sync::{Server, Settings};
+use crate::write::Start;
 
 /// An error, in words for the user.
 struct Failed(StatusCode, String);
@@ -51,6 +54,7 @@ impl From<Error> for Failed {
                 StatusCode::BAD_GATEWAY,
                 format!("It hasn't been downloaded yet. {e}."),
             ),
+            Error::Config(why) => Self(StatusCode::BAD_REQUEST, why),
             e => Self(StatusCode::BAD_GATEWAY, e.to_string()),
         }
     }
@@ -83,6 +87,18 @@ pub fn app(server: Arc<Server>) -> Router {
         .route("/api/mail/{id}/body", get(body))
         .route("/api/mail/{id}/images", get(images))
         .route("/api/mail/{id}/files/{index}", get(file))
+        .route("/api/write", post(write))
+        .route("/api/senders", get(senders))
+        .route("/api/people", get(people))
+        .route("/api/files", post(upload))
+        .route("/api/send", post(send))
+        .route("/api/drafts", post(save_draft))
+        .route("/api/drafts/{id}", delete(discard_draft))
+        .route("/api/outbox", get(outbox))
+        .route("/api/outbox/{id}", put(reschedule).delete(take_back))
+        .route("/api/outbox/{id}/undo", post(undo_send))
+        // Signatures can have pictures in them, beside the files.
+        .layer(DefaultBodyLimit::max(MAX_ATTACHMENTS_BYTES as usize * 2))
         .layer(middleware::from_fn_with_state(server.clone(), only_paired));
     let mut app = Router::new().route("/api/pair", post(pair)).merge(paired);
     for (path, kind, bytes) in FILES {
@@ -146,6 +162,21 @@ const FILES: &[(&str, &str, &[u8])] = &[
         include_bytes!("../web/reader.js"),
     ),
     (
+        "/addresses.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../web/addresses.js"),
+    ),
+    (
+        "/compose.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../web/compose.js"),
+    ),
+    (
+        "/outbox.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../web/outbox.js"),
+    ),
+    (
         "/app.css",
         "text/css; charset=utf-8",
         include_bytes!("../web/app.css"),
@@ -173,7 +204,7 @@ static VERSION: LazyLock<String> = LazyLock::new(|| {
 /// What a page of ours may do. Emails show in frames of the page, which its
 /// policy holds for too: they bring styles and pictures of their own. The
 /// frames' own policy (web/body.js) allows them nothing else.
-const POLICY: &str = "default-src 'self'; img-src 'self' data: https:; \
+const POLICY: &str = "default-src 'self'; img-src 'self' data: blob: https:; \
      style-src 'self' 'unsafe-inline'; font-src 'self' data:; \
      frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
@@ -489,7 +520,9 @@ fn no_email() -> Failed {
 
 async fn conversation(State(server): State<Arc<Server>>, Path(id): Path<i64>) -> Answer {
     let conversation = mail::conversation(&server.engine.store(), id)?.ok_or_else(no_email)?;
-    Ok(Json(json!(conversation)))
+    let mut conversation = json!(conversation);
+    conversation["going"] = json!(server.going(id)?);
+    Ok(Json(conversation))
 }
 
 #[derive(Deserialize)]
@@ -569,6 +602,123 @@ async fn file(
         (header::CONTENT_DISPOSITION, "attachment"),
     ];
     Ok((headers, file.bytes))
+}
+
+#[derive(Deserialize)]
+struct Write {
+    start: Start,
+    account: Option<i64>,
+    #[serde(default)]
+    date: String,
+}
+
+/// The message to write, as it starts.
+async fn write(State(server): State<Arc<Server>>, Json(asked): Json<Write>) -> Answer {
+    let draft = server
+        .start_writing(asked.start, asked.account, &asked.date)
+        .await?;
+    Ok(Json(json!(draft)))
+}
+
+/// What a message can be from and signed with.
+async fn senders(State(server): State<Arc<Server>>) -> Answer {
+    let store = server.engine.store();
+    let accounts = store.accounts()?;
+    let accounts = accounts.iter().map(|a| {
+        let signature = store.signature_for(&a.email)?.map(|s| s.id);
+        Ok(json!({"id": a.id, "label": a.label, "email": a.email, "signature": signature}))
+    });
+    let accounts = accounts.collect::<Result<Vec<Value>, spark_store::Error>>()?;
+    Ok(Json(
+        json!({"accounts": accounts, "signatures": store.signatures()?}),
+    ))
+}
+
+#[derive(Deserialize)]
+struct Named {
+    #[serde(default)]
+    q: String,
+}
+
+/// Who to suggest for what's typed: those the user writes to, to begin with.
+async fn people(State(server): State<Arc<Server>>, Query(named): Query<Named>) -> Answer {
+    const PEOPLE: usize = 8;
+    let store = server.engine.store();
+    let found = if named.q.trim().is_empty() {
+        store.top_contacts(now_ms(), PEOPLE)?
+    } else {
+        store.suggest_contacts(&named.q, now_ms(), PEOPLE)?
+    };
+    let found = found
+        .iter()
+        .map(|c| json!({"name": c.name, "address": c.address}));
+    Ok(Json(found.collect()))
+}
+
+/// Keeps a file to attach.
+async fn upload(State(server): State<Arc<Server>>, file: Bytes) -> Answer {
+    Ok(Json(json!({"path": server.uploads.add(&file)?})))
+}
+
+#[derive(Deserialize)]
+struct Send {
+    draft: Draft,
+    /// How long the user can undo it, in milliseconds.
+    undo: i64,
+    key: String,
+}
+
+async fn send(State(server): State<Arc<Server>>, Json(asked): Json<Send>) -> Answer {
+    let id = server.send(asked.draft, asked.undo, &asked.key)?;
+    Ok(Json(json!({"id": id})))
+}
+
+async fn undo_send(State(server): State<Arc<Server>>, Path(id): Path<i64>) -> Answer {
+    Ok(Json(json!({"undone": server.undo_send(id)?})))
+}
+
+async fn save_draft(State(server): State<Arc<Server>>, Json(draft): Json<Draft>) -> Answer {
+    Ok(Json(json!({"id": server.save_draft(draft)?})))
+}
+
+async fn discard_draft(State(server): State<Arc<Server>>, Path(id): Path<i64>) -> Answer {
+    server.discard_draft(id)?;
+    Ok(Json(json!({})))
+}
+
+async fn outbox(State(server): State<Arc<Server>>) -> Answer {
+    Ok(Json(json!(server.waiting()?)))
+}
+
+#[derive(Deserialize)]
+struct SendAt {
+    /// Unix ms, or now.
+    at: Option<i64>,
+}
+
+/// What became of a change to a send, if it was too late for it.
+fn changed(change: QueuedChange) -> Answer {
+    let why = match change {
+        QueuedChange::Moved => return Ok(Json(json!({}))),
+        QueuedChange::TakenBack { draft_id } => return Ok(Json(json!({"draft": draft_id}))),
+        QueuedChange::Sent => "It has been sent already.",
+        QueuedChange::Failed { .. } => "It couldn't be sent. It's in Drafts.",
+        QueuedChange::Gone => "It's no longer waiting to be sent.",
+    };
+    Err(Failed(StatusCode::CONFLICT, why.into()))
+}
+
+async fn reschedule(
+    State(server): State<Arc<Server>>,
+    Path(id): Path<i64>,
+    Json(asked): Json<SendAt>,
+) -> Answer {
+    changed(server.engine.reschedule(id, asked.at).await?)
+}
+
+/// Takes a send out of the queue into Drafts.
+async fn take_back(State(server): State<Arc<Server>>, Path(id): Path<i64>) -> Answer {
+    changed(server.take_back(id).await?)
 }
 
 /// The address someone pasted from the browser after signing in,
@@ -657,6 +807,17 @@ mod tests {
             (Method::GET, "/api/mail/1/body", None),
             (Method::GET, "/api/mail/1/images", None),
             (Method::GET, "/api/mail/1/files/0", None),
+            (Method::POST, "/api/write", Some(json!({"start": "new"}))),
+            (Method::GET, "/api/senders", None),
+            (Method::GET, "/api/people?q=a", None),
+            (Method::POST, "/api/files", None),
+            (Method::POST, "/api/send", Some(json!({}))),
+            (Method::POST, "/api/drafts", Some(json!({}))),
+            (Method::DELETE, "/api/drafts/1", None),
+            (Method::GET, "/api/outbox", None),
+            (Method::PUT, "/api/outbox/1", Some(json!({"at": null}))),
+            (Method::DELETE, "/api/outbox/1", None),
+            (Method::POST, "/api/outbox/1/undo", None),
         ] {
             let (status, _) = ask(at, method, path, "1.x", body).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");

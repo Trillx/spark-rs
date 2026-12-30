@@ -220,6 +220,14 @@ impl Store {
         is_draft_in(&self.conn, id)
     }
 
+    /// The drafts saved here that wait to be uploaded.
+    pub fn waiting_drafts(&self) -> Result<HashSet<i64>> {
+        self.conn
+            .prepare_cached("SELECT message_id FROM draft_uploads")?
+            .query_map([], |r| r.get(0))?
+            .collect()
+    }
+
     /// The draft as last saved here, while it waits to be uploaded.
     pub fn draft(&self, id: i64) -> Result<Option<String>> {
         self.conn
