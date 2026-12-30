@@ -1,8 +1,9 @@
 //! Fetches new mail for every account and notifies the devices about it.
 //!
 //! The desktop app is still in charge of the mailbox, so the engine here is
-//! read-only: it brings mail in and changes nothing on the mail servers. The
-//! user's rules don't run here yet, so mail one would file away notifies.
+//! a second copy's: of what changes, only what the user does on a phone goes
+//! to the mail servers. The user's rules don't run here yet, so mail one
+//! would file away notifies.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
@@ -13,7 +14,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use spark_alerts::{Alert, NotifyFor, Told};
-use spark_mail::engine::{password_key, token_key};
+use spark_mail::engine::{SETTLE_MS, password_key, token_key};
 use spark_mail::{AccountConfig, CutShort, Engine, Round, Watch};
 use spark_store::{Account, Store, now_ms};
 use tokio::sync::Notify;
@@ -31,6 +32,9 @@ const RETRY_AFTER: Duration = Duration::from_secs(30);
 /// How often to look for accounts the user added or signed in to beside the
 /// running server.
 const LOOK_EVERY: Duration = Duration::from_secs(5);
+/// How long after a change on a phone it goes to the mail server: Undo has
+/// until then.
+const PUSH_AFTER: Duration = Duration::from_millis(SETTLE_MS as u64 + 500);
 /// Recent notifications the app lists.
 const RECENT: usize = 50;
 /// Of a notification's text, so it fits what push services take (4 KB).
@@ -69,13 +73,17 @@ pub struct Server {
     recent: JsonFile,
     told: Mutex<Told>,
     status: Mutex<HashMap<i64, Status>>,
+    /// Has an account checked now rather than when it's due.
+    wake: Mutex<HashMap<i64, Arc<Notify>>>,
 }
 
 impl Server {
     pub fn open(data: &Path, secrets: Arc<Secrets>) -> Result<Self> {
         let store = Store::open(&data.join("mail.sqlite")).context("Couldn't open the mailbox")?;
         Ok(Self {
-            engine: Engine::new(Arc::new(Mutex::new(store)), secrets.clone()).read_only(),
+            engine: Engine::new(Arc::new(Mutex::new(store)), secrets.clone())
+                .second_copy()
+                .with_attachment_cache(data.join("attachments")),
             devices: Devices::open(data),
             pusher: Pusher::open(&secrets)?,
             secrets,
@@ -83,6 +91,7 @@ impl Server {
             recent: JsonFile::new(data.join("recent.json")),
             told: Mutex::new(Told::new()),
             status: Mutex::new(HashMap::new()),
+            wake: Mutex::new(HashMap::new()),
         })
     }
 
@@ -116,6 +125,7 @@ impl Server {
                     tasks.spawn(async move { server.keep_synced(&account).await });
                 }
             }
+            self.wake_snoozed()?;
             tokio::select! {
                 Some(ended) = tasks.join_next() => ended?,
                 () = tokio::time::sleep(LOOK_EVERY) => {}
@@ -123,12 +133,37 @@ impl Server {
         }
     }
 
+    /// Brings back mail whose snooze is over. The desktop app, which it was
+    /// snoozed in, tells the mail server it's unread again, if it still is
+    /// snoozed there.
+    fn wake_snoozed(&self) -> Result<()> {
+        let store = self.engine.store();
+        for id in store.wake_snoozed(now_ms())? {
+            store.drop_pending(id)?;
+        }
+        Ok(())
+    }
+
+    fn waker(&self, account_id: i64) -> Arc<Notify> {
+        let mut wake = self.wake.lock().unwrap();
+        wake.entry(account_id).or_default().clone()
+    }
+
+    /// Has a change to `account_id`'s mail go to its mail server soon.
+    pub fn push_soon(&self, account_id: i64) {
+        let wake = self.waker(account_id);
+        tokio::spawn(async move {
+            tokio::time::sleep(PUSH_AFTER).await;
+            wake.notify_one();
+        });
+    }
+
     async fn keep_synced(self: &Arc<Self>, account: &Account) {
         while !signed_in(&self.secrets, account) {
             tokio::time::sleep(LOOK_EVERY).await;
         }
         self.tell_status(account.id, |status| status.signed_in = true);
-        let wake = Notify::new();
+        let wake = self.waker(account.id);
         let watching = AtomicBool::new(false);
         tokio::join!(
             self.watch(account, &wake, &watching),

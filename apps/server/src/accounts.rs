@@ -172,7 +172,7 @@ async fn with_google(terminal: &mut Terminal) -> Result<bool> {
 
 fn engine(folders: &Folders) -> Result<Engine> {
     let store = Store::open(&folders.mailbox())?;
-    Ok(Engine::new(Arc::new(Mutex::new(store)), folders.secrets()?).read_only())
+    Ok(Engine::new(Arc::new(Mutex::new(store)), folders.secrets()?).second_copy())
 }
 
 async fn new_address(engine: &Engine, terminal: &mut Terminal) -> Result<String> {

@@ -429,8 +429,8 @@ fn reconcile_every(older: usize) -> Duration {
 pub struct Engine {
     store: Arc<Mutex<Store>>,
     secrets: Arc<dyn Secrets>,
-    /// Its rounds only fetch (`read_only`).
-    read_only: bool,
+    /// Another copy of the mailbox is in charge (`second_copy`).
+    second_copy: bool,
     /// Microsoft and Google access tokens and their expiry (Unix ms), in memory only.
     tokens: Mutex<HashMap<i64, (String, i64)>>,
     /// How each account's last calendar refresh went.
@@ -476,7 +476,7 @@ impl Engine {
         Self {
             store,
             secrets,
-            read_only: false,
+            second_copy: false,
             tokens: Mutex::new(HashMap::new()),
             calendars: Mutex::new(HashMap::new()),
             turns: Mutex::new(HashMap::new()),
@@ -494,11 +494,13 @@ impl Engine {
         }
     }
 
-    /// Rounds only bring mail in: they push no changes, drafts or labels,
-    /// and nothing is sent or filed in Sent. For a second copy of a mailbox,
-    /// where another one is in charge.
-    pub fn read_only(mut self) -> Self {
-        self.read_only = true;
+    /// For a second copy of a mailbox, where another one is in charge: of
+    /// what changes here, only what the user does with an email goes to the
+    /// mail server, such as Done. Blocked senders' mail is left for the other
+    /// copy to move, which may know better who's blocked. No drafts or labels
+    /// are pushed, and nothing is sent or filed in Sent.
+    pub fn second_copy(mut self) -> Self {
+        self.second_copy = true;
         self
     }
 
@@ -1020,15 +1022,14 @@ impl Engine {
     async fn round(&self, account_id: i64, round: &Round, report: &mut Report) -> Result<()> {
         let account = self.account(account_id)?;
         let now = now_ms();
-        let pending = if self.read_only {
-            Vec::new()
-        } else {
-            self.store().pending(account_id, now, SETTLE_MS)?
-        };
+        let mut pending = self.store().pending(account_id, now, SETTLE_MS)?;
+        if self.second_copy {
+            pending.retain(|p| p.place != Place::Blocked);
+        }
         // Saves settle like other changes, so a burst of them goes up once.
         let settled = now - SETTLE_MS;
-        let draft_work = !self.read_only && self.store().has_draft_work(account_id, settled)?;
-        let label_work = !self.read_only && self.store().has_label_work(account_id)?;
+        let draft_work = !self.second_copy && self.store().has_draft_work(account_id, settled)?;
+        let label_work = !self.second_copy && self.store().has_label_work(account_id)?;
         let removals: HashSet<i64> = if draft_work {
             let removals = self.store().draft_removals(account_id)?;
             removals.iter().map(|r| r.id).collect()
@@ -1646,7 +1647,7 @@ impl Engine {
     /// Returns its stored id if that added any, for it to sync. Mail that
     /// can't be put there for `SENT_COPY_KEPT_MS` is given up on.
     pub async fn file_sent_copies(&self, account_id: i64, before: i64) -> Result<Option<i64>> {
-        if self.read_only {
+        if self.second_copy {
             return Ok(None);
         }
         let copies = {
@@ -2335,7 +2336,7 @@ impl Engine {
         mut trying: impl FnMut(i64),
         mut tell: impl FnMut(SendOutcome),
     ) -> Result<()> {
-        if self.read_only {
+        if self.second_copy {
             return Ok(());
         }
         let due = self.store().due_sends(account_id, now_ms())?;
@@ -6682,23 +6683,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_read_only_engine_pushes_and_sends_nothing() {
+    async fn a_second_copy_sends_nothing_and_leaves_blocked_mail() {
         let raw = b"Message-ID: <1@x>\r\nFrom: ana@x.com\r\n\r\nHello\r\n";
         let server = ImapStandIn::start(7, vec![(1, raw.to_vec())]).await;
         let mut store = Store::open_in_memory().unwrap();
         let account = imap_account(&store, &server.server, 7);
-        let done = store_imap(&mut store, account.id, "INBOX", 1, raw);
+        let blocked = store_imap(&mut store, account.id, "INBOX", 1, raw);
         let patch = spark_store::Patch {
-            state: Some(spark_store::MessageState::Done),
+            state: Some(spark_store::MessageState::Blocked),
             ..Default::default()
         };
-        store.update(done, &patch, now_ms() - 60_000).unwrap();
+        store.update(blocked, &patch, now_ms() - 60_000).unwrap();
         store
             .queue_send(account.id, "{}", now_ms() - 1, &[])
             .unwrap();
-        let engine = Engine::new(Arc::new(Mutex::new(store)), Arc::new(TestSecrets)).read_only();
+        let engine = Engine::new(Arc::new(Mutex::new(store)), Arc::new(TestSecrets)).second_copy();
 
-        // With a change and a send due, there's still nothing to do.
+        // With a move and a send due, there's still nothing to do.
         engine.run(account.id, false).await.unwrap();
         assert!(engine.send_due(account.id).await.unwrap().is_empty());
         assert_eq!(

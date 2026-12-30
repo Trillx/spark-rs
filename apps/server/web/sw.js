@@ -1,7 +1,16 @@
 // Shows notifications while the app is closed, and opens the app from its own
 // copy when the server can't be reached.
 const SHELL = "shell-1";
-const FILES = ["/", "/app.js", "/app.css", "/app.webmanifest", "/icon.png"];
+const FILES = [
+  "/",
+  "/app.js",
+  "/common.js",
+  "/mail.js",
+  "/body.js",
+  "/app.css",
+  "/app.webmanifest",
+  "/icon.png",
+];
 
 addEventListener("install", (event) => {
   event.waitUntil(caches.open(SHELL).then((cache) => cache.addAll(FILES)).then(() => skipWaiting()));
@@ -31,11 +40,16 @@ addEventListener("push", (event) => {
   );
 });
 
+// Opens the email a notification is for.
 addEventListener("notificationclick", (event) => {
+  const { tag } = event.notification;
+  const open = /^mail-\d+$/.test(tag) ? `#${tag}` : "#";
   event.notification.close();
   event.waitUntil(
-    clients
-      .matchAll({ type: "window" })
-      .then(([open]) => (open ? open.focus() : clients.openWindow("/"))),
+    clients.matchAll({ type: "window" }).then(([app]) => {
+      if (!app) return clients.openWindow(`/${open}`);
+      app.postMessage({ open });
+      return app.focus();
+    }),
   );
 });

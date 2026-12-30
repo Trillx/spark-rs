@@ -75,6 +75,10 @@ _Avoid_: Wizard, onboarding, install
 A phone or computer the server lets in, through its web app.
 _Avoid_: Client, session
 
+**Phone app**:
+The web app the server gives its devices: the Inbox, the reader and settings.
+_Avoid_: PWA, mobile app, webapp
+
 **Pairing code**:
 The code the server prints that lets one device in, once, for ten minutes.
 _Avoid_: Password, PIN, token

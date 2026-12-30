@@ -1,4 +1,5 @@
-const $ = (id) => document.getElementById(id);
+import { $, acts, ask, el, keepCredential, problem, when } from "./common.js";
+import { closeMail, openMail, showInbox } from "./mail.js";
 
 const ios =
   /iPhone|iPad/.test(navigator.userAgent) ||
@@ -6,72 +7,16 @@ const ios =
   (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 const installed = navigator.standalone || matchMedia("(display-mode: standalone)").matches;
 
-/** What this device signs in with, once paired. Kept for this address alone,
- * port and all, where a cookie would go to everything the server's computer serves. */
-const KEPT = "credential";
-
-/** The server's answer, or an error in words for the user. */
-async function ask(method, path, body) {
-  let response;
-  try {
-    response = await fetch(path, {
-      method,
-      headers: {
-        Authorization: `Bearer ${localStorage.getItem(KEPT) ?? ""}`,
-        ...(body && { "Content-Type": "application/json" }),
-      },
-      body: body && JSON.stringify(body),
-    });
-  } catch {
-    throw new Error("Can't reach your server. Check that Tailscale is on.");
-  }
-  const answer = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const error = new Error(answer.error ?? `The server answered ${response.status}.`);
-    error.unpaired = response.status === 401;
-    throw error;
-  }
-  return answer;
-}
-
-function problem(error) {
-  $("problem").textContent = error?.message ?? "";
-  $("problem").hidden = !error;
-}
-
-/** Runs what a control does, with the control off meanwhile, and shows what went wrong. */
-function acts(control, event, act) {
-  control.addEventListener(event, async (e) => {
-    e.preventDefault();
-    const button = control.tagName === "FORM" ? control.querySelector("button") : control;
-    button.disabled = true;
-    try {
-      problem();
-      await act();
-    } catch (error) {
-      problem(error);
-    } finally {
-      button.disabled = false;
-    }
-  });
-}
-
-function when(ms) {
-  const date = new Date(ms);
-  const today = date.toDateString() === new Date().toDateString();
-  return date.toLocaleString(
-    undefined,
-    today ? { hour: "numeric", minute: "2-digit" } : { month: "short", day: "numeric" },
-  );
-}
+/** An email's address in the app, which its notification has for a tag. */
+const MAIL = /^mail-(\d+)$/;
 
 function row(title, text, at) {
-  const li = $("row").content.firstElementChild.cloneNode(true);
-  li.querySelector("strong").textContent = title;
-  li.querySelector("span").textContent = text;
-  if (at) li.querySelector("time").textContent = when(at);
-  else li.querySelector("time").remove();
-  return li;
+  return el(
+    "li",
+    "",
+    el("div", "", el("strong", "", title), el("span", "", text)),
+    at && el("time", "", when(at)),
+  );
 }
 
 const canPush = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
@@ -114,7 +59,14 @@ function showPush(on) {
 
 function showLists() {
   $("notify").value = state.settings.notify;
-  $("recent").replaceChildren(...state.recent.map((r) => row(r.title, r.body, r.at)));
+  $("recent").replaceChildren(
+    ...state.recent.map(({ title, body, at, tag }) => {
+      if (!MAIL.test(tag)) return row(title, body, at);
+      const link = el("a", "", title);
+      link.href = `#${tag}`;
+      return row(link, body, at);
+    }),
+  );
   $("no-recent").hidden = state.recent.length > 0;
   $("accounts").replaceChildren(
     ...state.accounts.map(({ label, email, status }) => {
@@ -130,8 +82,7 @@ function showLists() {
     ...state.devices.map((d) => {
       const text = `${d.current ? "This device. " : ""}Notifications ${d.push ? "on" : "off"}`;
       const li = row(d.name, text);
-      const remove = document.createElement("button");
-      remove.textContent = "Remove";
+      const remove = el("button", "", "Remove");
       remove.ariaLabel = `Remove ${d.name}`;
       acts(remove, "click", async () => {
         if (!confirm(`Remove ${d.name}? It'll need a new pairing code to come back.`)) return;
@@ -145,18 +96,52 @@ function showLists() {
   );
 }
 
+const VIEWS = { inbox: "Inbox", reader: "", settings: "Settings" };
+
+/** The view that's open; none until this device is paired. */
+let view;
+/** The Inbox was open just before, so going back is going there. */
+let fromInbox = false;
+/** How far down the Inbox was. */
+let scrolled = 0;
+
+/** Opens the view the address says. */
+function route() {
+  const asked = location.hash.slice(1);
+  const id = MAIL.exec(asked)?.[1];
+  if (view === "inbox") scrolled = scrollY;
+  fromInbox = view === "inbox";
+  view = id ? "reader" : asked === "settings" ? "settings" : "inbox";
+  for (const name in VIEWS) $(name).hidden = name !== view;
+  $("title").textContent = VIEWS[view];
+  $("back").hidden = view === "inbox";
+  $("gear").hidden = view !== "inbox";
+  scrollTo(0, view === "inbox" ? scrolled : 0);
+  problem();
+  if (id) openMail(Number(id));
+  else closeMail();
+}
+
+/** What a device that isn't paired sees. */
+function showPairing() {
+  view = undefined;
+  closeMail();
+  for (const name of [...Object.keys(VIEWS), "back", "gear"]) $(name).hidden = true;
+  $("title").textContent = "spark-rs";
+  $("install").hidden = !ios || installed;
+  $("pair").hidden = ios && !installed;
+}
+
 async function load() {
   try {
-    state = await ask("GET", "/api/state");
+    [state] = await Promise.all([ask("GET", "/api/state"), showInbox()]);
   } catch (error) {
     if (!error.unpaired) throw error;
-    $("home").hidden = true;
-    $("install").hidden = !ios || installed;
-    $("pair").hidden = ios && !installed;
+    showPairing();
     return;
   }
   $("install").hidden = $("pair").hidden = true;
-  $("home").hidden = false;
+  if (!view) route();
   showLists();
   const mine = await subscription();
   let on = !!mine && !!state.pushEndpoint;
@@ -173,7 +158,7 @@ $("name").value = ios ? (/iPhone/.test(navigator.userAgent) ? "iPhone" : "iPad")
 acts($("pair"), "submit", async () => {
   const asked = { code: $("code").value, name: $("name").value };
   const { credential } = await ask("POST", "/api/pair", asked);
-  localStorage.setItem(KEPT, credential);
+  keepCredential(credential);
   $("code").value = "";
   await load();
 });
@@ -195,7 +180,22 @@ acts($("test"), "click", async () => {
 });
 acts($("notify"), "change", () => ask("PUT", "/api/settings", { notify: $("notify").value }));
 
-if (canPush) navigator.serviceWorker.register("/sw.js").catch(problem);
+acts($("back"), "click", () => (fromInbox ? history.back() : location.replace("#")));
+
+if (canPush) {
+  navigator.serviceWorker.register("/sw.js").catch(problem);
+  // A notification was tapped.
+  navigator.serviceWorker.addEventListener("message", ({ data }) => {
+    if (location.hash === data.open) route();
+    else location.hash = data.open;
+  });
+}
+history.scrollRestoration = "manual";
+addEventListener("hashchange", () => {
+  if (!view) return;
+  route();
+  if (view === "inbox") refresh();
+});
 document.addEventListener("visibilitychange", () => document.hidden || refresh());
-setInterval(() => document.hidden || $("home").hidden || refresh(), 30_000);
+setInterval(() => document.hidden || !view || refresh(), 30_000);
 refresh();

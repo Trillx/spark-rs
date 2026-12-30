@@ -1,0 +1,235 @@
+// An email's body. Its HTML is untrusted, so it shows in a sandboxed frame
+// with a policy of its own: no scripts, forms or frames, only its styles and
+// pictures (tracking pixels are gone by then). `allow-same-origin` is for this
+// side to size the frame. The desktop app does the same (MessageBody.tsx).
+//
+// Safari runs none of our listeners in a frame without `allow-scripts`. So
+// links open by themselves, and the frame's size is looked at now and then.
+import { ask, el } from "./common.js";
+
+const SANDBOX = "allow-same-origin allow-popups allow-popups-to-escape-sandbox";
+
+/** A runaway layout stops growing here. */
+const MAX_HEIGHT = 50_000;
+/** No email is made for a screen wider than this. */
+const MAX_WIDTH = 2_000;
+
+/** `:root:root` outranks the email's own rules, so its height is its content's. */
+const FRAME_CSS = `
+:root:root { height: auto !important; min-height: 0 !important; overflow-y: hidden !important; overflow-x: auto; color-scheme: light; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+:root:root > body { height: auto !important; min-height: 0 !important; box-sizing: border-box; }
+body { margin: 0; background: #fff; color: #141414; font: 16px/1.5 -apple-system, system-ui, sans-serif; overflow-wrap: break-word; }
+img { max-width: 100%; height: auto; }
+img[src^="cid:" i] { visibility: hidden; }
+table { max-width: 100%; }
+pre { white-space: pre-wrap; }
+a { color: #0062cc; }
+#spark-quoted[hidden] { display: none !important; }
+`;
+
+/** Where mail apps' replies start their quote of earlier mail (MessageBody.tsx has which is whose). */
+const QUOTE_MARKERS = [
+  ".gmail_quote_container",
+  ".gmail_quote",
+  "#divRplyFwdMsg",
+  "#appendonsend",
+  "[id^='mail-editor-reference-message-container']",
+  "div[style*='border-top:solid #E1E1E1' i]",
+  "div[style*='border-top:solid #B5C4DF' i]",
+  ".moz-cite-prefix",
+  "blockquote[type='cite' i]",
+  ".yahoo_quoted",
+  ".protonmail_quote",
+  ".zmail_extra",
+].join(", ");
+
+/** How a plain-text reply's quote starts: an attribution line, Outlook's header, or "> " lines. */
+const TEXT_QUOTE = [
+  /^(?:On\b[^]{0,300}?|[^\n]{1,200}\s)wrote:\s*(?:\n|$)/,
+  /^-{2,}\s*Original Message\s*-{2,}/i,
+  /^From:[^\n]*\n(?:Sent|Date):/,
+  /^>/,
+];
+
+/** Web and email addresses written out in text, without the punctuation that
+ * ends a sentence. Brackets are part of one only in pairs. */
+const LINK =
+  /\bhttps?:\/\/(?:[^\s<>"()]|\([^\s<>"()]*\))*(?:\([^\s<>"()]*\)|[^\s<>"().,;:!?'*\]}])|(?<![\w.%+-])[\w.%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}\b/gi;
+
+/** `text`'s pieces, its addresses as links. */
+function linked(text) {
+  const parts = [];
+  let last = 0;
+  for (const { 0: found, index } of text.matchAll(LINK)) {
+    const a = el("a", "", found);
+    a.href = /^http/i.test(found) ? found : `mailto:${found}`;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    parts.push(text.slice(last, index), a);
+    last = index + found.length;
+  }
+  return [...parts, text.slice(last)];
+}
+
+/** The "•••" that shows or hides a reply's quote of earlier mail. */
+function quoteToggle(show) {
+  const button = el("button", "quote", "•••");
+  const set = (shown) => {
+    button.ariaExpanded = String(shown);
+    button.ariaLabel = shown ? "Hide quoted text" : "Show quoted text";
+    show(shown);
+  };
+  button.addEventListener("click", () => set(button.ariaExpanded !== "true"));
+  set(false);
+  return button;
+}
+
+function textBody(text) {
+  const paragraphs = text.trim().replace(/\r\n?/g, "\n").split(/\n{2,}/);
+  const start = paragraphs.findIndex((p) => TEXT_QUOTE.some((quote) => quote.test(p.trimStart())));
+  const block = (part) => el("div", "text", ...linked(part.join("\n\n")));
+  // One that's all quote shows it.
+  if (start < 1) return [block(paragraphs)];
+  const quoted = block(paragraphs.slice(start));
+  return [
+    block(paragraphs.slice(0, start)),
+    quoteToggle((shown) => (quoted.hidden = !shown)),
+    quoted,
+  ];
+}
+
+/** Moves a reply's quote, from its marker to the end, into a hidden `#spark-quoted`. */
+function foldQuote(doc) {
+  const { body } = doc;
+  let start = body.querySelector(QUOTE_MARKERS);
+  if (!start) return false;
+  // Outlook rules a line above its header block.
+  if (start.previousElementSibling?.tagName === "HR") start = start.previousElementSibling;
+  const before = doc.createRange();
+  before.setStart(body, 0);
+  before.setEndBefore(start);
+  if (!before.toString().trim() && !before.cloneContents().querySelector("img")) return false;
+  const quote = doc.createRange();
+  quote.setStartBefore(start);
+  quote.setEndAfter(body.lastChild);
+  const folded = doc.createElement("div");
+  folded.id = "spark-quoted";
+  folded.hidden = true;
+  folded.append(quote.extractContents());
+  body.append(folded);
+  return true;
+}
+
+const XLINK = "http://www.w3.org/1999/xlink";
+
+/** The document for an email's frame, and whether it folds a quote. */
+export function frameDocument(html) {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const banned = "script, meta[http-equiv], base, link, iframe, frame, frameset, object, embed, template";
+  for (const found of doc.querySelectorAll(banned)) found.remove();
+  for (const link of doc.querySelectorAll("a, area")) {
+    const href = (link.getAttribute("href") ?? link.getAttributeNS(XLINK, "href") ?? "").trim();
+    link.removeAttribute("href");
+    link.removeAttributeNS(XLINK, "href");
+    if (!/^(?:https?|mailto|tel):/i.test(href)) continue;
+    link.setAttribute(link instanceof SVGElement ? "xlink:href" : "href", href);
+    link.setAttribute("target", "_blank");
+    link.setAttribute("rel", "noopener noreferrer");
+  }
+  // It's on a white sheet, whatever this device's theme: always-true and always-false queries.
+  const scheme = /\(\s*prefers-color-scheme\s*:\s*(dark|light)\s*\)/gi;
+  const answer = (_, asked) => (asked.toLowerCase() === "light" ? "(color)" : "(monochrome)");
+  for (const style of doc.querySelectorAll("style")) {
+    style.textContent = style.textContent.replace(scheme, answer);
+    if (style.media) style.media = style.media.replace(scheme, answer);
+  }
+  const quoted = foldQuote(doc);
+  doc.head.insertAdjacentHTML(
+    "afterbegin",
+    `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: https:; style-src 'unsafe-inline'; font-src data:">
+     <meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width">
+     <style>${FRAME_CSS}</style>`,
+  );
+  return { srcdoc: `<!doctype html>${doc.documentElement.outerHTML}`, quoted };
+}
+
+/**
+ * Keeps the frame as tall as its email, and shrinks one that's too wide for
+ * the screen to fit, for as long as the frame is on the page.
+ */
+function keepFitting(frame) {
+  const began = performance.now();
+  let shown, screen, natural;
+  const fit = () => {
+    if (!frame.isConnected) return;
+    const doc = frame.contentDocument;
+    const width = frame.clientWidth;
+    if (width && doc?.URL === "about:srcdoc" && doc.body) {
+      const { documentElement: root, body } = doc;
+      if (doc !== shown || width !== screen) {
+        [shown, screen, natural] = [doc, width, width];
+        for (const name of ["width", "max-width", "zoom"]) body.style.removeProperty(name);
+      }
+      // Shrunk to fit, it may turn out to need more still.
+      for (let i = 0; i < 4 && root.scrollWidth > width + 1 && natural < MAX_WIDTH; i++) {
+        natural = Math.min(MAX_WIDTH, Math.ceil((natural * root.scrollWidth) / width));
+        body.style.setProperty("width", `${natural}px`, "important");
+        body.style.setProperty("max-width", "none", "important");
+        body.style.setProperty("zoom", width / natural, "important");
+      }
+      const height = Math.min(Math.ceil(root.getBoundingClientRect().height), MAX_HEIGHT);
+      if (frame.style.height !== `${height}px`) frame.style.height = `${height}px`;
+    }
+    setTimeout(fit, performance.now() - began < 5_000 ? 60 : 500);
+  };
+  fit();
+}
+
+/** Puts the pictures an email has inside it in place, once the server has them. */
+async function showImages(frame, id) {
+  const images = await ask("GET", `/api/mail/${id}/images`);
+  const name = (src) => {
+    const cid = src.trim().slice(4);
+    try {
+      return decodeURIComponent(cid);
+    } catch {
+      return cid;
+    }
+  };
+  const put = () => {
+    for (const img of frame.contentDocument.querySelectorAll('img[src^="cid:" i]')) {
+      const data = images[name(img.getAttribute("src"))];
+      if (data) img.src = data;
+    }
+  };
+  // Its document may still be coming in.
+  const ready = () => frame.contentDocument?.URL === "about:srcdoc" && frame.contentDocument.readyState !== "loading";
+  while (frame.isConnected && !ready()) await new Promise((done) => setTimeout(done, 30));
+  if (frame.isConnected) put();
+}
+
+/** Fills `box` with the body of email `id`: its HTML, or else its text. */
+export function showBody(box, id, { html, text }) {
+  if (!html) {
+    box.append(...textBody(text));
+    return;
+  }
+  const { srcdoc, quoted } = frameDocument(html);
+  const frame = el("iframe");
+  frame.setAttribute("sandbox", SANDBOX);
+  frame.title = "Email";
+  frame.referrerPolicy = "no-referrer";
+  frame.srcdoc = srcdoc;
+  box.append(el("div", "sheet", frame));
+  if (quoted) {
+    box.append(
+      quoteToggle((shown) => {
+        const folded = frame.contentDocument?.getElementById("spark-quoted");
+        if (folded) folded.hidden = !shown;
+      }),
+    );
+  }
+  keepFitting(frame);
+  // Pictures that don't come leave their place empty.
+  if (/["'=(]cid:/i.test(html)) showImages(frame, id).catch(() => {});
+}

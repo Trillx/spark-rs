@@ -2,9 +2,10 @@
 //! only; `tailscale serve` puts it on the user's own devices over HTTPS,
 //! which browsers want for notifications.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use axum::extract::{Path, Request, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -12,10 +13,12 @@ use axum::routing::{delete, get, post, put};
 use axum::{Extension, Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use spark_mail::{Error, trackers};
 use spark_store::now_ms;
 use url::Url;
 
 use crate::devices::Device;
+use crate::mail::{self, Card, Change};
 use crate::push::{Note, Subscription};
 use crate::sync::{Server, Settings};
 
@@ -25,6 +28,29 @@ struct Failed(StatusCode, String);
 impl IntoResponse for Failed {
     fn into_response(self) -> Response {
         (self.0, Json(json!({"error": self.1}))).into_response()
+    }
+}
+
+impl From<spark_store::Error> for Failed {
+    fn from(e: spark_store::Error) -> Self {
+        anyhow::Error::from(e).into()
+    }
+}
+
+/// What a mail server answered, when an email had to be fetched from it.
+impl From<Error> for Failed {
+    fn from(e: Error) -> Self {
+        match e {
+            Error::Gone => Self(
+                StatusCode::NOT_FOUND,
+                "It's no longer on the mail server.".into(),
+            ),
+            Error::Network { .. } => Self(
+                StatusCode::BAD_GATEWAY,
+                format!("It hasn't been downloaded yet. {e}."),
+            ),
+            e => Self(StatusCode::BAD_GATEWAY, e.to_string()),
+        }
     }
 }
 
@@ -44,6 +70,11 @@ pub fn app(server: Arc<Server>) -> Router {
         .route("/api/test", post(test))
         .route("/api/settings", put(settings))
         .route("/api/devices/{id}", delete(forget))
+        .route("/api/inbox", get(inbox).post(put_back))
+        .route("/api/mail/{id}", get(conversation).post(change))
+        .route("/api/mail/{id}/body", get(body))
+        .route("/api/mail/{id}/images", get(images))
+        .route("/api/mail/{id}/files/{index}", get(file))
         .layer(middleware::from_fn_with_state(server.clone(), only_paired));
     let mut app = Router::new().route("/api/pair", post(pair)).merge(paired);
     for (path, kind, bytes) in FILES {
@@ -67,6 +98,21 @@ const FILES: &[(&str, &str, &[u8])] = &[
         include_bytes!("../web/app.js"),
     ),
     (
+        "/common.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../web/common.js"),
+    ),
+    (
+        "/body.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../web/body.js"),
+    ),
+    (
+        "/mail.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../web/mail.js"),
+    ),
+    (
         "/app.css",
         "text/css; charset=utf-8",
         include_bytes!("../web/app.css"),
@@ -84,6 +130,13 @@ const FILES: &[(&str, &str, &[u8])] = &[
     ("/icon.png", "image/png", include_bytes!("../web/icon.png")),
 ];
 
+/// What a page of ours may do. Emails show in frames of the page, which its
+/// policy holds for too: they bring styles and pictures of their own. The
+/// frames' own policy (web/body.js) allows them nothing else.
+const POLICY: &str = "default-src 'self'; img-src 'self' data: https:; \
+     style-src 'self' 'unsafe-inline'; font-src 'self' data:; \
+     frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+
 /// Turns away changes another website asks for, such as trying pairing
 /// codes, and says what a page of ours may do.
 async fn guard(request: Request, next: Next) -> Response {
@@ -94,10 +147,7 @@ async fn guard(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
     for (name, value) in [
-        (
-            header::CONTENT_SECURITY_POLICY,
-            "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
-        ),
+        (header::CONTENT_SECURITY_POLICY, POLICY),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         (header::REFERRER_POLICY, "no-referrer"),
         (header::CACHE_CONTROL, "no-cache"),
@@ -241,6 +291,96 @@ async fn forget(State(server): State<Arc<Server>>, Path(id): Path<u32>) -> Answe
     Ok(Json(json!({})))
 }
 
+/// Rows to a card, before the user asks for more.
+const ROWS: usize = 5;
+const SEEN_ROWS: usize = 30;
+
+/// `rows` has how many the user wants of the cards they asked for more of.
+async fn inbox(
+    State(server): State<Arc<Server>>,
+    Query(rows): Query<HashMap<Card, usize>>,
+) -> Answer {
+    let cards = mail::inbox(&server.engine.store(), |card| {
+        let few = if card == Card::Seen { SEEN_ROWS } else { ROWS };
+        rows.get(&card).copied().unwrap_or(few)
+    })?;
+    let accounts = server.engine.store().accounts()?;
+    let accounts: Vec<Value> = accounts
+        .iter()
+        .map(|a| json!({"id": a.id, "label": a.label, "color": a.color}))
+        .collect();
+    Ok(Json(json!({"accounts": accounts, "cards": cards})))
+}
+
+fn no_email() -> Failed {
+    Failed(
+        StatusCode::NOT_FOUND,
+        "That email isn't here anymore.".into(),
+    )
+}
+
+async fn conversation(State(server): State<Arc<Server>>, Path(id): Path<i64>) -> Answer {
+    let conversation = mail::conversation(&server.engine.store(), id)?.ok_or_else(no_email)?;
+    Ok(Json(json!(conversation)))
+}
+
+async fn change(
+    State(server): State<Arc<Server>>,
+    Path(id): Path<i64>,
+    Json(what): Json<Change>,
+) -> Answer {
+    let changed = mail::change(&mut server.engine.store(), id, what, now_ms())?;
+    let (account, ids) = changed.ok_or_else(no_email)?;
+    server.push_soon(account);
+    Ok(Json(json!({"ids": ids})))
+}
+
+async fn put_back(State(server): State<Arc<Server>>, Json(ids): Json<Vec<i64>>) -> Answer {
+    let accounts = mail::put_back(&mut server.engine.store(), &ids, now_ms())?;
+    for account in accounts {
+        server.push_soon(account);
+    }
+    Ok(Json(json!({})))
+}
+
+async fn body(State(server): State<Arc<Server>>, Path(id): Path<i64>) -> Answer {
+    // Older mail is stored without its body until it's opened.
+    server.engine.fetch_body(id).await?;
+    let content = server.engine.store().content(id)?.ok_or_else(no_email)?;
+    let files: Vec<Value> = content
+        .attachments
+        .iter()
+        .map(|a| json!({"name": a.name, "mime": a.mime, "size": a.size}))
+        .collect();
+    Ok(Json(json!({
+        "text": content.text,
+        "html": content.html.as_deref().map(trackers::strip),
+        "to": content.to,
+        "cc": content.cc,
+        "files": files,
+    })))
+}
+
+/// The pictures an email has inside it, by the ids its HTML names them with.
+async fn images(State(server): State<Arc<Server>>, Path(id): Path<i64>) -> Answer {
+    let images = server.engine.inline_images(id).await?;
+    let images = images.iter().map(|i| (i.cid.clone(), json!(i.data_url())));
+    Ok(Json(Value::Object(images.collect())))
+}
+
+/// An attachment. It never opens as a page of ours, whatever it is.
+async fn file(
+    State(server): State<Arc<Server>>,
+    Path((id, index)): Path<(i64, usize)>,
+) -> Answer<impl IntoResponse> {
+    let file = server.engine.attachment(id, index).await?;
+    let headers = [
+        (header::CONTENT_TYPE, "application/octet-stream"),
+        (header::CONTENT_DISPOSITION, "attachment"),
+    ];
+    Ok((headers, file.bytes))
+}
+
 /// The address someone pasted from the browser after signing in,
 /// if it's the one the sign-in at `port` waits for.
 pub fn pasted_redirect(pasted: &str, port: u16) -> Option<Url> {
@@ -311,6 +451,13 @@ mod tests {
             (Method::POST, "/api/test", None),
             (Method::PUT, "/api/settings", Some(json!({"notify": "off"}))),
             (Method::DELETE, "/api/devices/1", None),
+            (Method::GET, "/api/inbox", None),
+            (Method::POST, "/api/inbox", Some(json!([1]))),
+            (Method::GET, "/api/mail/1", None),
+            (Method::POST, "/api/mail/1", Some(json!("done"))),
+            (Method::GET, "/api/mail/1/body", None),
+            (Method::GET, "/api/mail/1/images", None),
+            (Method::GET, "/api/mail/1/files/0", None),
         ] {
             let (status, _) = ask(at, method, path, "1.x", body).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
@@ -350,6 +497,76 @@ mod tests {
         ask(at, Method::DELETE, "/api/devices/1", credential, None).await;
         let (status, _) = ask(at, Method::GET, "/api/state", credential, None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "locked out");
+    }
+
+    #[tokio::test]
+    async fn a_phone_reads_mail_and_marks_it_done() {
+        let dir = TestDir::new("mail");
+        let (server, at) = start(&dir).await;
+        let code = server.devices.new_code(now_ms()).unwrap();
+        let credential = server.devices.pair(&code, "Phone", now_ms()).unwrap();
+        let account = server
+            .engine
+            .store()
+            .add_account(&spark_store::NewAccount {
+                kind: spark_store::AccountKind::Imap,
+                email: "me@example.com",
+                name: "Me",
+                label: "Work",
+                config: "{}",
+            })
+            .unwrap();
+        for uid in 1..=7 {
+            let incoming = spark_store::Incoming {
+                account_id: account.id,
+                mailbox: Some("INBOX".into()),
+                uid: Some(uid),
+                message_id: Some(format!("<{uid}@x>")),
+                from_address: "ana@example.com".into(),
+                subject: format!("Lunch {uid}"),
+                text: "At noon?".into(),
+                date: uid.into(),
+                unread: true,
+                ..Default::default()
+            };
+            server
+                .engine
+                .store()
+                .add_incoming(&incoming, false)
+                .unwrap();
+        }
+        let get = |path: &'static str| ask(at, Method::GET, path, &credential, None);
+
+        let (_, inbox) = get("/api/inbox").await;
+        assert_eq!(inbox["accounts"][0]["label"], "Work");
+        let card = &inbox["cards"][0];
+        assert_eq!(
+            (&card["card"], &card["total"]),
+            (&json!("people"), &json!(7))
+        );
+        assert_eq!(card["rows"].as_array().unwrap().len(), ROWS);
+        let (_, more) = get("/api/inbox?people=6&seen=40").await;
+        assert_eq!(more["cards"][0]["rows"].as_array().unwrap().len(), 6);
+
+        let id = card["rows"][0]["id"].as_i64().unwrap();
+        let mail = format!("/api/mail/{id}");
+        let (_, opened) = ask(at, Method::GET, &mail, &credential, None).await;
+        assert_eq!(opened["subject"], "Lunch 7");
+        let body = format!("{mail}/body");
+        let (_, body) = ask(at, Method::GET, &body, &credential, None).await;
+        assert_eq!(body["text"], "At noon?");
+
+        let done = Some(json!("done"));
+        let (status, changed) = ask(at, Method::POST, &mail, &credential, done).await;
+        assert_eq!((status, &changed["ids"]), (StatusCode::OK, &json!([id])));
+        assert_eq!(get("/api/inbox").await.1["cards"][0]["total"], 6);
+        let ids = Some(changed["ids"].clone());
+        ask(at, Method::POST, "/api/inbox", &credential, ids).await;
+        assert_eq!(get("/api/inbox").await.1["cards"][0]["total"], 7);
+
+        let (status, gone) = get("/api/mail/999").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(gone["error"].is_string());
     }
 
     #[tokio::test]

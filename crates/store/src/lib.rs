@@ -1473,6 +1473,31 @@ impl Store {
         message_in(&self.conn, id)
     }
 
+    /// The Inbox's emails, each with the rest of its conversation, wherever
+    /// that's kept. Newest first.
+    pub fn inbox_conversations(&self) -> Result<Vec<Message>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {MESSAGE_COLUMNS} FROM messages
+             WHERE {LISTED} AND (account_id, COALESCE(conversation, id)) IN (
+                 SELECT account_id, COALESCE(conversation, id) FROM messages
+                 WHERE state = 'inbox')
+             ORDER BY date DESC, id"
+        ))?;
+        stmt.query_map([], message_row)?.collect()
+    }
+
+    /// The conversation email `id` is part of, oldest first; empty if
+    /// there's no such email.
+    pub fn conversation(&self, id: i64) -> Result<Vec<Message>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {MESSAGE_COLUMNS} FROM messages
+             WHERE {LISTED} AND (id = ?1 OR (account_id, conversation) IN (
+                 SELECT account_id, conversation FROM messages WHERE id = ?1))
+             ORDER BY date, id"
+        ))?;
+        stmt.query_map([id], message_row)?.collect()
+    }
+
     /// The Cc and Bcc entries of the email in `accounts`, as stored
     /// (display strings): the people copied on it.
     pub fn copied_in(&self, accounts: &[i64]) -> Result<Vec<String>> {

@@ -473,16 +473,22 @@ Starting spark-rs again while it runs brings the running window forward.
 
 ## Your phone
 
-A server of your own notifies your phone of new mail, with your PC off too. It
-runs on a Linux computer that's always on: an old PC, a Raspberry Pi with a
-64-bit system, or a small rented server. Without one, spark-rs works as it
-always has.
+A server of your own notifies your phone of new mail and has your Inbox in a web
+app, with your PC off too. It runs on a Linux computer that's always on: an old
+PC, a Raspberry Pi with a 64-bit system, or a small rented server. Without one,
+spark-rs works as it always has.
 
-So far it only notifies: reading and answering mail on the phone comes next,
-and then the desktop app syncing with the server. Until then the desktop app
-stays in charge of your mailbox, and the server changes nothing in it: it never
-sends, moves or marks mail. Your rules don't run on it yet, so mail a rule files
-away notifies too.
+On the phone, the Inbox has the same cards as on your PC. Open an email from it,
+or by tapping its notification, to read it with its attachments, and mark it
+Done, delete it, pin it or mark it unread. Those reach your PC through your mail
+servers, a few seconds later. Done and Delete can be undone.
+
+Answering mail on the phone comes next, and then the desktop app syncing with
+the server. Until then the desktop app stays in charge of your mailbox: the
+server never sends, and changes only what you do on the phone. Your rules don't
+run on it yet, so mail a rule files away notifies too, and what only spark-rs
+knows (snooze, Set Aside, reminders, Priority and new-sender decisions) is as it
+was when you brought the mailbox over.
 
 On that computer, run:
 
@@ -506,8 +512,9 @@ It asks a few questions, and goes through everything with you:
 Stop whenever you like: `spark-server setup` goes on where it was. To update the
 server, run the line above again.
 
-The page picks what notifies (mail from people, Priority mail, all or nothing),
-and lists recent notifications, your accounts and the devices that are let in.
+Its settings (the gear) pick what notifies (mail from people, Priority mail, all
+or nothing), and list recent notifications, your accounts and the devices that
+are let in.
 On the server, `spark-server add` adds a mail account, `spark-server pair` lets
 in another device, and `spark-server devices` and `spark-server forget <number>`
 list them and lock one out. `journalctl --user -u spark-server` has its log.
@@ -876,7 +883,7 @@ crates/agent              how spark-cli reaches the running app (loopback port +
 apps/cli                  spark-cli: the command line and MCP server for AI agents, plus headless dev checks
 apps/desktop              desktop app UI: React + Tailwind + daisyUI (Vite)
 apps/desktop/src-tauri    desktop app shell (Tauri 2): accounts, sync workers, demo mailbox
-apps/server               spark-server: notifies phones of new mail from an always-on Linux computer, with its web app
+apps/server               spark-server: new mail's notifications and the Inbox on phones, from an always-on Linux computer
 tools/cross               Docker image for building Windows binaries on Linux
 tools/server              what installs spark-server from a release
 ```

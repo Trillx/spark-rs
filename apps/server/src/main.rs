@@ -10,6 +10,8 @@ mod devices;
 #[cfg(unix)]
 mod files;
 #[cfg(unix)]
+mod mail;
+#[cfg(unix)]
 mod push;
 #[cfg(unix)]
 mod setup;

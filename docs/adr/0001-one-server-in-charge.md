@@ -24,6 +24,8 @@ itself.
   the user's own devices. Each is let in with a one-time code as well.
 
 **On the way there.** Until the desktop app can be a client, it stays in
-charge, and the server's engine is read-only (`Engine::read_only`): it brings
-mail in and never sends, moves or labels. The copy it starts from leaves
-behind what was queued to go out (`Store::copy`).
+charge, and the server's engine is a second copy's (`Engine::second_copy`): it
+brings mail in, and only what the user does with an email on a phone, such as
+Done, goes out to the mail servers, where the desktop app picks it up. It never
+sends, labels or moves mail by itself. The copy it starts from leaves behind
+what was queued to go out (`Store::copy`).
