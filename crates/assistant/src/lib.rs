@@ -43,7 +43,7 @@ pub use attached::{Attach, ChatFile};
 use clock::Tz;
 use errors::{describe, redact};
 pub use sessions::{Answer, Entry, SessionInfo, Status};
-use sessions::{Session, Sessions, drop_files, forget_thinking, tools_mark};
+use sessions::{PARAGRAPH, Session, Sessions, drop_files, forget_thinking, tools_mark};
 pub use tools::NewEvent;
 use tools::{Apply, Card, CardState, EmailFile, EmailRef, FileRef, Prepared};
 
@@ -507,19 +507,32 @@ impl Assistant {
 
     /// A saved chat, to show again. One that was cut off shows as stopped.
     pub fn session(&self, id: &str) -> Result<SessionView, String> {
-        let mut chat = match self.running(id) {
-            Some(live) => live.session.lock().unwrap().clone(),
-            None => {
-                let mut chat = self.sessions.load(id)?;
-                chat.seal();
-                chat
-            }
-        };
+        let chat = self.chat(id)?;
         Ok(SessionView {
             id: chat.id,
-            title: std::mem::take(&mut chat.title),
+            title: chat.title,
             entries: chat.entries,
         })
+    }
+
+    /// The last answer in chat `id` as it stands, and how many entries the
+    /// chat has.
+    pub fn latest(&self, id: &str) -> Result<(usize, Answer), String> {
+        if let Some(live) = self.running(id) {
+            let mut chat = live.session.lock().unwrap();
+            return Ok((chat.entries.len(), chat.answer().clone()));
+        }
+        let mut chat = self.chat(id)?;
+        Ok((chat.entries.len(), std::mem::take(chat.answer())))
+    }
+
+    fn chat(&self, id: &str) -> Result<Session, String> {
+        if let Some(live) = self.running(id) {
+            return Ok(live.session.lock().unwrap().clone());
+        }
+        let mut chat = self.sessions.load(id)?;
+        chat.seal();
+        Ok(chat)
     }
 
     pub async fn delete(&self, id: &str) -> Result<(), String> {
@@ -797,8 +810,18 @@ async fn ask(
     emit: &(impl Fn(AssistantEvent) + Sync),
     request: &ConversationRequest,
 ) -> Result<Reply, AiError> {
+    let mut begun = false;
     let reply = model
         .converse(request, |text| {
+            if !begun && !text.trim().is_empty() {
+                begun = true;
+                // What it said before it used its tools stays a paragraph of its own.
+                if live.answer(|a| a.end_paragraph()) {
+                    emit(AssistantEvent::Text {
+                        text: PARAGRAPH.into(),
+                    });
+                }
+            }
             live.streamed(text);
             emit(AssistantEvent::Text { text: text.into() });
         })
@@ -1769,6 +1792,34 @@ mod tests {
         assert!(matches!(&events[1], AssistantEvent::Emails { .. }));
         assert_eq!(host.saves.load(Ordering::Relaxed), 1);
         assert_eq!(host.changed.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn words_before_a_lookup_are_a_paragraph_of_their_own() {
+        let (host, _) = host();
+        let look = call("t1", "list_accounts", json!({}));
+        let model = Script::new(vec![
+            (
+                vec!["", "Let me ", "look."],
+                reply(StopReason::ToolUse, vec![look]),
+            ),
+            (
+                vec!["", "Two ", "accounts."],
+                reply(StopReason::EndTurn, vec![Part::text("Two accounts.")]),
+            ),
+        ]);
+        let live = live("How many accounts have I?");
+        let (_, events) = run(&model, &host, &live);
+        let expected = "Let me look.\n\nTwo accounts.";
+        assert_eq!(text_of(&live), expected);
+        let streamed: String = events
+            .iter()
+            .filter_map(|e| match e {
+                AssistantEvent::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(streamed, expected);
     }
 
     #[test]

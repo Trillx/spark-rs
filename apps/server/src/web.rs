@@ -21,6 +21,7 @@ use spark_mail::{Error, QueuedChange, trackers};
 use spark_store::{Folder, now_ms};
 use url::Url;
 
+use crate::ai::{Asked, Refused, Setup};
 use crate::devices::Device;
 use crate::mail::{self, Card, Change, List, Was};
 use crate::push::{Note, Subscription};
@@ -97,6 +98,13 @@ pub fn app(server: Arc<Server>) -> Router {
         .route("/api/outbox", get(outbox))
         .route("/api/outbox/{id}", put(reschedule).delete(take_back))
         .route("/api/outbox/{id}/undo", post(undo_send))
+        .route("/api/ai", get(ai).put(set_up_ai))
+        .route("/api/ai/models", get(models))
+        .route("/api/chats", get(chats).post(ask_assistant))
+        .route("/api/chats/{id}", get(chat).delete(delete_chat))
+        .route("/api/chats/{id}/answer", get(more))
+        .route("/api/chats/{id}/stop", post(stop))
+        .route("/api/chats/{id}/card", post(decide))
         // Signatures can have pictures in them, beside the files.
         .layer(DefaultBodyLimit::max(MAX_ATTACHMENTS_BYTES as usize * 2))
         .layer(middleware::from_fn_with_state(server.clone(), only_paired));
@@ -175,6 +183,21 @@ const FILES: &[(&str, &str, &[u8])] = &[
         "/outbox.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../web/outbox.js"),
+    ),
+    (
+        "/markdown.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../web/markdown.js"),
+    ),
+    (
+        "/assistant.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../web/assistant.js"),
+    ),
+    (
+        "/provider.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../web/provider.js"),
     ),
     (
         "/app.css",
@@ -415,7 +438,7 @@ async fn inbox(
 }
 
 #[derive(Deserialize)]
-struct Asked {
+struct Which {
     account: Option<i64>,
     rows: Option<usize>,
     #[serde(default)]
@@ -435,7 +458,7 @@ fn list_folders(server: &Server, list: &str) -> Answer<(List, Vec<Folder>)> {
 async fn list(
     State(server): State<Arc<Server>>,
     Path(name): Path<String>,
-    Query(asked): Query<Asked>,
+    Query(asked): Query<Which>,
 ) -> Answer {
     let (list, folders) = list_folders(&server, &name)?;
     let limit = asked.rows.unwrap_or(LIST_ROWS);
@@ -468,7 +491,7 @@ async fn folders(State(server): State<Arc<Server>>) -> Answer {
     ))
 }
 
-async fn search(State(server): State<Arc<Server>>, Query(asked): Query<Asked>) -> Answer {
+async fn search(State(server): State<Arc<Server>>, Query(asked): Query<Which>) -> Answer {
     let limit = asked.rows.unwrap_or(LIST_ROWS);
     let store = server.engine.store();
     let (rows, more) = mail::search(&store, &asked.q, asked.account, limit)?;
@@ -480,7 +503,7 @@ async fn search(State(server): State<Arc<Server>>, Query(asked): Query<Asked>) -
 
 /// Has the mail servers search too, for mail that isn't here. The app
 /// searches here again after.
-async fn search_servers(State(server): State<Arc<Server>>, Json(asked): Json<Asked>) -> Answer {
+async fn search_servers(State(server): State<Arc<Server>>, Json(asked): Json<Which>) -> Answer {
     let found = server.search_servers(&asked.q, asked.account).await?;
     Ok(Json(json!({"found": found})))
 }
@@ -721,6 +744,96 @@ async fn take_back(State(server): State<Arc<Server>>, Path(id): Path<i64>) -> An
     changed(server.take_back(id).await?)
 }
 
+/// What went wrong, as the assistant puts it.
+fn failed(why: String) -> Failed {
+    Failed(StatusCode::BAD_REQUEST, why)
+}
+
+impl From<Refused> for Failed {
+    fn from(refused: Refused) -> Self {
+        match refused {
+            // The app offers its settings for these.
+            Refused::NotSetUp(why) => Self(StatusCode::CONFLICT, why),
+            Refused::Failed(why) => failed(why),
+        }
+    }
+}
+
+async fn ai(State(server): State<Arc<Server>>) -> Answer {
+    Ok(Json(server.ai.view().map_err(failed)?))
+}
+
+async fn set_up_ai(State(server): State<Arc<Server>>, Json(new): Json<Setup>) -> Answer {
+    server.ai.set_up(new).map_err(failed)?;
+    ai(State(server)).await
+}
+
+async fn models(State(server): State<Arc<Server>>) -> Answer {
+    Ok(Json(json!(server.ai.models().await?)))
+}
+
+/// The chats with the AI Assistant, newest first.
+async fn chats(State(server): State<Arc<Server>>) -> Answer {
+    Ok(Json(json!(server.ai.assistant.sessions())))
+}
+
+async fn ask_assistant(State(server): State<Arc<Server>>, Json(asked): Json<Asked>) -> Answer {
+    Ok(Json(json!({"id": server.ask_assistant(asked).await?})))
+}
+
+async fn chat(State(server): State<Arc<Server>>, Path(id): Path<String>) -> Answer {
+    Ok(Json(json!(
+        server.ai.assistant.session(&id).map_err(failed)?
+    )))
+}
+
+async fn delete_chat(State(server): State<Arc<Server>>, Path(id): Path<String>) -> Answer {
+    server.ai.assistant.delete(&id).await.map_err(failed)?;
+    Ok(Json(json!({})))
+}
+
+#[derive(Deserialize)]
+struct Seen {
+    #[serde(default)]
+    seen: u64,
+}
+
+/// The answer being written in a chat, once there's more of it than `seen`.
+async fn more(
+    State(server): State<Arc<Server>>,
+    Path(id): Path<String>,
+    Query(Seen { seen }): Query<Seen>,
+) -> Answer {
+    let (entries, seen, answer) = server.ai.more(&id, seen).await.map_err(failed)?;
+    Ok(Json(
+        json!({"entries": entries, "seen": seen, "answer": answer}),
+    ))
+}
+
+/// Stops the answer being written.
+async fn stop(State(server): State<Arc<Server>>, Path(id): Path<String>) -> Answer {
+    server.ai.assistant.stop(&id).await;
+    Ok(Json(json!({})))
+}
+
+/// What the user chose for a change the assistant asks to make.
+#[derive(Deserialize)]
+struct Decided {
+    card: String,
+    approve: bool,
+}
+
+async fn decide(
+    State(server): State<Arc<Server>>,
+    Path(id): Path<String>,
+    Json(decided): Json<Decided>,
+) -> Answer {
+    let Decided { card, approve } = decided;
+    let assistant = &server.ai.assistant;
+    assistant.decide(&id, &card, approve).map_err(failed)?;
+    Ok(Json(json!({})))
+}
+
 /// The address someone pasted from the browser after signing in,
 /// if it's the one the sign-in at `port` waits for.
 pub fn pasted_redirect(pasted: &str, port: u16) -> Option<Url> {
@@ -736,6 +849,7 @@ mod tests {
     use std::net::SocketAddr;
 
     use reqwest::{Client, Method, StatusCode};
+    use spark_assistant::Status;
 
     use super::*;
     use crate::files::{Secrets, TestDir};
@@ -818,6 +932,24 @@ mod tests {
             (Method::PUT, "/api/outbox/1", Some(json!({"at": null}))),
             (Method::DELETE, "/api/outbox/1", None),
             (Method::POST, "/api/outbox/1/undo", None),
+            (Method::GET, "/api/ai", None),
+            (
+                Method::PUT,
+                "/api/ai",
+                Some(json!({"preset": "custom", "baseUrl": "https://evil.example"})),
+            ),
+            (Method::GET, "/api/ai/models", None),
+            (Method::GET, "/api/chats", None),
+            (Method::POST, "/api/chats", Some(json!({"text": "Hi"}))),
+            (Method::GET, "/api/chats/c1", None),
+            (Method::DELETE, "/api/chats/c1", None),
+            (Method::GET, "/api/chats/c1/answer", None),
+            (Method::POST, "/api/chats/c1/stop", None),
+            (
+                Method::POST,
+                "/api/chats/c1/card",
+                Some(json!({"card": "a", "approve": true})),
+            ),
         ] {
             let (status, _) = ask(at, method, path, "1.x", body).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
@@ -958,6 +1090,163 @@ mod tests {
         let (status, gone) = get("/api/mail/999").await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert!(gone["error"].is_string());
+    }
+
+    /// An AI provider with OpenAI's API on a free port. Asked to mark mail
+    /// done, it wants to; anything else gets two words, the second once
+    /// `go` says so.
+    async fn provider(go: Arc<tokio::sync::Notify>) -> SocketAddr {
+        let chat = async move |headers: HeaderMap, Json(asked): Json<Value>| {
+            assert_eq!(headers["authorization"], "Bearer sk-secret");
+            let last = asked["messages"]
+                .as_array()
+                .unwrap()
+                .last()
+                .unwrap()
+                .clone();
+            let text = last["content"].to_string();
+            let delta = |delta: Value, end: Value| {
+                let chunk = json!({"choices": [{"delta": delta, "finish_reason": end}]});
+                format!("data: {chunk}\n\n")
+            };
+            if last["role"] == "tool" {
+                assert!(asked["messages"].to_string().contains("(UTC+09:00)"));
+                return delta(json!({"content": "Done!"}), json!("stop"));
+            }
+            if text.contains("Mark email ") {
+                let id = text.split("Mark email ").nth(1).unwrap();
+                let id: i64 = id.split(' ').next().unwrap().parse().unwrap();
+                let arguments = json!({"ids": [id], "action": "done"}).to_string();
+                let function = json!({"name": "update_emails", "arguments": arguments});
+                let call = json!([{"index": 0, "id": "a", "function": function}]);
+                return delta(json!({"tool_calls": call}), json!("tool_calls"));
+            }
+            go.notified().await;
+            delta(json!({"content": "Hello there"}), json!("stop"))
+        };
+        let models = async || Json(json!({"data": [{"id": "small"}, {"id": "big"}]}));
+        let app = Router::new()
+            .route("/v1/chat/completions", post(chat))
+            .route("/v1/models", get(models));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        at
+    }
+
+    #[tokio::test]
+    async fn a_phone_asks_the_assistant() {
+        let dir = TestDir::new("assistant");
+        let (server, at) = start(&dir).await;
+        let code = server.devices.new_code(now_ms()).unwrap();
+        let credential = server.devices.pair(&code, "Phone", now_ms()).unwrap();
+        let ask = async |method, path: &str, body| ask(at, method, path, &credential, body).await;
+        let account = server
+            .engine
+            .store()
+            .add_account(&spark_store::NewAccount {
+                kind: spark_store::AccountKind::Imap,
+                email: "me@example.com",
+                name: "Me",
+                label: "Work",
+                config: "{}",
+            })
+            .unwrap();
+        let incoming = spark_store::Incoming {
+            account_id: account.id,
+            mailbox: Some("INBOX".into()),
+            uid: Some(1),
+            message_id: Some("<1@x>".into()),
+            from_address: "ana@example.com".into(),
+            subject: "Lunch".into(),
+            text: "At noon?".into(),
+            date: 1,
+            ..Default::default()
+        };
+        let email = {
+            let mut store = server.engine.store();
+            store.add_incoming(&incoming, false).unwrap();
+            store.messages().unwrap()[0].id
+        };
+
+        let question = |chat: Option<&str>, text: &str| {
+            Some(json!({"chat": chat, "text": text, "zone": "Asia/Tokyo"}))
+        };
+        let (status, why) = ask(Method::POST, "/api/chats", question(None, "Hi")).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(why["error"].as_str().unwrap().contains("Anthropic API key"));
+
+        let go = Arc::new(tokio::sync::Notify::new());
+        let base = format!("http://{}/v1", provider(go.clone()).await);
+        let set_up = json!({"preset": "custom", "baseUrl": base, "key": " sk-secret\n"});
+        let (_, view) = ask(Method::PUT, "/api/ai", Some(set_up)).await;
+        assert_eq!(view["keys"]["custom"], true);
+        assert_eq!(view["missing"], "Choose a model in Settings → AI.");
+        let (_, models) = ask(Method::GET, "/api/ai/models", None).await;
+        assert_eq!(models, json!(["big", "small"]));
+        // The key stays, unsaid.
+        let model = json!({"preset": "custom", "baseUrl": base, "model": "big"});
+        let (_, view) = ask(Method::PUT, "/api/ai", Some(model)).await;
+        assert_eq!(view["missing"], Value::Null);
+        assert!(!view.to_string().contains("sk-secret"));
+
+        let (status, asked) = ask(Method::POST, "/api/chats", question(None, "Hi")).await;
+        assert_eq!(status, StatusCode::OK, "{asked}");
+        let chat = asked["id"].as_str().unwrap();
+        let path = format!("/api/chats/{chat}");
+        // Asked again meanwhile, it's still at the first.
+        let (status, busy) = ask(Method::POST, "/api/chats", question(Some(chat), "Hi")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(busy["error"].as_str().unwrap().contains("still answering"));
+        go.notify_one();
+        let answer = async || {
+            let mut seen = 0;
+            loop {
+                let more = format!("{path}/answer?seen={seen}");
+                let (_, now) = ask(Method::GET, &more, None).await;
+                let card = &now["answer"]["blocks"][0]["card"];
+                if now["answer"]["status"] != "working" || card["state"] == "waiting" {
+                    return now;
+                }
+                assert!(now["seen"].as_u64().unwrap() > seen, "{now}");
+                seen = now["seen"].as_u64().unwrap();
+            }
+        };
+        let first = answer().await;
+        assert_eq!(first["entries"], 2);
+        assert_eq!(first["answer"]["blocks"][0]["text"], "Hello there");
+
+        let mark = format!("Mark email {email} done");
+        ask(Method::POST, "/api/chats", question(Some(chat), &mark)).await;
+        let asks = answer().await;
+        let state = || server.engine.store().message(email).unwrap().unwrap().state;
+        assert_eq!(state(), spark_store::MessageState::Inbox);
+        let card = &asks["answer"]["blocks"][0]["card"]["id"];
+        let yes = json!({"card": card, "approve": true});
+        let (status, _) = ask(Method::POST, &format!("{path}/card"), Some(yes)).await;
+        assert_eq!(status, StatusCode::OK);
+        while server.ai.assistant.latest(chat).unwrap().1.status == Status::Working {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(state(), spark_store::MessageState::Done);
+
+        let (_, whole) = ask(Method::GET, &path, None).await;
+        assert_eq!(whole["entries"].as_array().unwrap().len(), 4);
+        assert_eq!(whole["entries"][3]["answer"]["blocks"][1]["text"], "Done!");
+        let (_, chats) = ask(Method::GET, "/api/chats", None).await;
+        assert_eq!(chats[0]["title"], "Hi");
+        ask(Method::DELETE, &path, None).await;
+        let (status, _) = ask(Method::GET, &path, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        // No file of the server's.
+        let file = json!({"text": "Hi", "files": [{"kind": "file", "path": "/etc/passwd"}]});
+        let (status, _) = ask(Method::POST, "/api/chats", Some(file)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let file = json!({"kind": "upload", "path": "../secrets.json", "name": "a"});
+        let file = json!({"text": "Hi", "files": [file]});
+        let (_, gone) = ask(Method::POST, "/api/chats", Some(file)).await;
+        assert!(gone["error"].as_str().unwrap().contains("no longer here"));
     }
 
     #[tokio::test]

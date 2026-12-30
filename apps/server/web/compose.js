@@ -255,6 +255,20 @@ async function takeBack(id, sent, done) {
   reopen(sent);
 }
 
+/** Opens the composer with what the AI Assistant wrote, to be read over and sent. */
+export async function writeDraft({ account, to, cc, subject, body, replyTo }) {
+  const kept = unfinished();
+  if (kept) {
+    await saveDraft(kept);
+    forget();
+  }
+  const draft = await ask("POST", "/api/write", { start: replyTo ? { reply: replyTo } : "new", account });
+  Object.assign(draft, { to, cc, subject, body, bodyHtml: undefined });
+  const address = replyTo ? `reply-${replyTo}` : "compose";
+  // Left unsent, it goes to Drafts as something the user wrote does.
+  reopen({ address, key: crypto.randomUUID(), draft, was: "nothing" });
+}
+
 function reopen(sent) {
   keep(sent);
   location.hash = sent.address;

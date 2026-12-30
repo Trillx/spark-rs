@@ -4,6 +4,8 @@
 #[cfg(unix)]
 mod accounts;
 #[cfg(unix)]
+mod ai;
+#[cfg(unix)]
 mod cli;
 #[cfg(unix)]
 mod devices;
@@ -28,6 +30,11 @@ mod write;
 
 #[cfg(unix)]
 fn main() -> anyhow::Result<()> {
+    // One started by the AI Assistant to read a file.
+    let args: Vec<String> = std::env::args().collect();
+    if spark_assistant::reader::requested(&args) {
+        return Ok(spark_assistant::reader::serve()?);
+    }
     cli::main()
 }
 

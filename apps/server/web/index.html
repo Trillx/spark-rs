@@ -58,6 +58,8 @@
       <symbol id="i-later" viewBox="0 0 24 24"><path d="M12 6v6l2.229 1.114" /><path d="M18 15v6" /><path d="m21 18-3-3-3 3" /><path d="M21.92 13.265a10 10 0 10-8.073 8.565" /></symbol>
       <symbol id="i-camera" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2" ry="2" /><circle cx="9" cy="9" r="2" /><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" /></symbol>
       <symbol id="i-assistant" viewBox="0 0 24 24"><path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z" /><path d="M20 2v4" /><path d="M22 4h-4" /><circle cx="4" cy="20" r="2" /></symbol>
+      <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" /><path d="M3 3v5h5" /><path d="M12 7v5l4 2" /></symbol>
+      <symbol id="i-ask" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7" /><path d="M12 19V5" /></symbol>
       <symbol id="i-stop" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2" /></symbol>
       <symbol id="i-unsubscribe" viewBox="0 0 24 24"><path d="M22 12.532V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h8.792" /><path d="m22 7-8.991 5.727a2 2 0 0 1-2.009 0L2 7" /><path d="m16.5 16.5 5 5" /><path d="m21.5 16.5-5 5" /></symbol>
       <symbol id="i-priority" viewBox="0 0 24 24"><path d="M15.914 4a1.5 1.5 0 00-2.474-1.561l-9 9A1.5 1.5 0 005.5 14h4.002a.5.5 0 01.471.666L8.086 20a1.5 1.5 0 002.475 1.56l9-9A1.5 1.5 0 0018.5 10h-3.997a.5.5 0 01-.472-.667z" /></symbol>
@@ -78,6 +80,10 @@
         <span id="way">
           <button id="newer" aria-label="Newer conversation"><svg class="icon" aria-hidden="true"><use href="#i-up" /></svg></button>
           <button id="older" aria-label="Older conversation"><svg class="icon" aria-hidden="true"><use href="#i-down" /></svg></button>
+        </span>
+        <span id="chat-ways">
+          <button id="chat-new" aria-label="New chat"><svg class="icon" aria-hidden="true"><use href="#i-compose" /></svg></button>
+          <a id="chat-past" href="#chats" aria-label="Past chats"><svg class="icon" aria-hidden="true"><use href="#i-history" /></svg></a>
         </span>
         <a id="gear" href="#settings" aria-label="Settings"><svg class="icon" aria-hidden="true"><use href="#i-gear" /></svg></a>
       </div>
@@ -153,6 +159,12 @@
         <input id="pick-files" type="file" multiple hidden />
       </div>
 
+      <div id="assistant" hidden>
+        <div id="chat" role="log" aria-label="Chat"></div>
+      </div>
+
+      <div id="chats" hidden></div>
+
       <div id="settings" hidden>
         <section class="card">
           <h2>Notifications</h2>
@@ -175,6 +187,43 @@
             <option value="all">All unread mail</option>
             <option value="off">None</option>
           </select>
+        </section>
+
+        <section id="ai" class="card">
+          <h2>AI Assistant</h2>
+          <p id="ai-state" role="status"></p>
+          <form id="ai-form">
+            <label for="ai-preset">Provider</label>
+            <select id="ai-preset">
+              <option value="anthropic">Anthropic (Claude)</option>
+              <option value="openai">OpenAI</option>
+              <option value="custom">Another server</option>
+            </select>
+            <div id="ai-url-row">
+              <label for="ai-url">Its address</label>
+              <input id="ai-url" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="http://localhost:11434/v1" />
+            </div>
+            <label for="ai-key">API key</label>
+            <input id="ai-key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" />
+            <p class="quiet" id="ai-where"></p>
+            <button class="primary">Save</button>
+          </form>
+          <div id="ai-more">
+            <label for="ai-model">Model</label>
+            <select id="ai-model"></select>
+            <div id="ai-effort-row">
+              <label for="ai-effort">Thinking before it answers</label>
+              <select id="ai-effort">
+                <option value="low">A little, for quick answers</option>
+                <option value="medium">Some</option>
+                <option value="high">More, slower and dearer</option>
+                <option value="xhigh">A lot</option>
+                <option value="max">As much as it can</option>
+              </select>
+            </div>
+            <div class="buttons"><button id="ai-forget">Remove the key</button></div>
+          </div>
+          <p class="quiet">What you ask goes to this provider, with the emails and files it opens to answer you. The key stays on your server, encrypted.</p>
         </section>
 
         <section class="card">
@@ -232,7 +281,19 @@
       <a data-tab="inbox" href="#"><svg class="icon" aria-hidden="true"><use href="#i-inbox" /></svg>Inbox</a>
       <a data-tab="folders" href="#folders"><svg class="icon" aria-hidden="true"><use href="#i-folder" /></svg>Folders</a>
       <a data-tab="search" href="#search"><svg class="icon" aria-hidden="true"><use href="#i-search" /></svg>Search</a>
+      <a data-tab="assistant" href="#assistant"><svg class="icon" aria-hidden="true"><use href="#i-assistant" /></svg>Assistant</a>
     </nav>
+    <form id="asker">
+      <p id="asker-about" class="quiet" hidden><svg class="icon" aria-hidden="true"><use href="#i-unread" /></svg><span></span></p>
+      <div id="asker-files" hidden></div>
+      <div id="asker-row">
+        <button id="asker-attach" type="button" aria-label="Attach photos or files"><svg class="icon" aria-hidden="true"><use href="#i-clip" /></svg></button>
+        <textarea id="question" rows="1" placeholder="Ask anything" aria-label="Ask the assistant"></textarea>
+        <button id="ask" aria-label="Ask" disabled><svg class="icon" aria-hidden="true"><use href="#i-ask" /></svg></button>
+        <button id="stop" type="button" aria-label="Stop" hidden><svg class="icon" aria-hidden="true"><use href="#i-stop" /></svg></button>
+      </div>
+      <input id="asker-pick" type="file" multiple hidden />
+    </form>
     <nav id="tools" class="tools" aria-label="This conversation"></nav>
     <nav id="picks" class="tools" aria-label="The selected conversations"></nav>
     <div id="formats" role="toolbar" aria-label="Your message">

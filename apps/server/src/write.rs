@@ -43,7 +43,7 @@ impl Uploads {
     }
 
     /// The file a draft's `path` names, only ever one of these.
-    fn read(&self, path: &str) -> Option<Vec<u8>> {
+    pub fn read(&self, path: &str) -> Option<Vec<u8>> {
         let ours = path.len() == 32 && path.bytes().all(|b| b.is_ascii_hexdigit());
         ours.then(|| fs::read(self.0.join(path)).ok()).flatten()
     }

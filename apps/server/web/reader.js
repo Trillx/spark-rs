@@ -18,7 +18,7 @@ function keep(map, id, value) {
 }
 
 /** The body of email `id`, asked for once. */
-function bodyOf(id) {
+export function bodyOf(id) {
   const kept = bodies.get(id);
   if (kept) return kept;
   const asked = keep(bodies, id, ask("GET", `/api/mail/${id}/body`));
@@ -257,7 +257,7 @@ async function answer({ id, from, address }) {
 
 /** An attachment. Phones open and save it from their share sheet, which they
  * show only right after a tap: a slow download needs another. */
-function fileButton(id, { name, mime, size: bytes }, index) {
+export function fileButton(id, { name, mime, size: bytes }, index) {
   const note = el("span", "quiet", size(bytes));
   const button = el("button", "file", icon("clip"), el("span", "name", name || "Attachment"), note);
   let file;
@@ -317,6 +317,7 @@ function showTools() {
         location.hash = `reply-${last.id}`;
       } else await answer(last);
     }),
+    toolButton("assistant", () => void (location.hash = `assistant-${mail.emails.at(-1).id}`), "Ask AI"),
     toolButton("more", async () => {
       const action = await sheet(mail.subject || "No subject", [
         mail.pinned ? { label: "Unpin", value: "unpin", icon: "unpin" } : { label: "Pin", value: "pin", icon: "pin" },

@@ -11,6 +11,7 @@ use spark_store::{Account, Store, now_ms};
 use tokio::net::TcpListener;
 
 use crate::accounts;
+use crate::ai;
 use crate::devices::Devices;
 use crate::files::{self, Secrets};
 use crate::setup;
@@ -232,6 +233,8 @@ pub fn import(folders: &Folders, file: &Path, replace: bool) -> Result<()> {
         let _ = std::fs::remove_file(left);
     }
     std::fs::rename(&copy, &mailbox)?;
+    // The chats name emails of the mailbox that was here.
+    ai::forget_chats(&folders.data);
     Ok(())
 }
 

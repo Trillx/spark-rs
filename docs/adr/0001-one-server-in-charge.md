@@ -22,10 +22,14 @@ itself.
   another folder, and backups will be encrypted with a phrase of the user's.
 - **Not public.** It listens on localhost, and `tailscale serve` puts it on
   the user's own devices. Each is let in with a one-time code as well.
+- **AI runs on it.** The phones' AI Assistant asks the provider from the
+  server, with a key of the user's saved there like a sign-in: phones hold no
+  key, and an answer goes on while the one that asked is asleep.
 
 **On the way there.** Until the desktop app can be a client, it stays in
 charge, and the server's engine is a second copy's (`Engine::second_copy`): it
 brings mail in, and only what the user does on a phone goes out to the mail
-servers, where the desktop app picks it up: Done on an email, a draft, a reply.
+servers, where the desktop app picks it up: Done on an email, a draft, a reply,
+or a change the AI Assistant asked for and the user approved.
 It never sends, labels or moves mail by itself. The copy it starts from leaves
 behind what was queued to go out (`Store::copy`).

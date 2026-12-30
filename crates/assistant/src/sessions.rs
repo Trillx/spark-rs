@@ -116,6 +116,9 @@ pub struct Mark {
     text: usize,
 }
 
+/// What's between two paragraphs of Markdown.
+pub const PARAGRAPH: &str = "\n\n";
+
 impl Answer {
     pub fn push_text(&mut self, text: &str) {
         match self.blocks.last_mut() {
@@ -123,6 +126,18 @@ impl Answer {
             _ => self.blocks.push(Block::Text {
                 text: text.to_owned(),
             }),
+        }
+    }
+
+    /// Has more text start a paragraph, if it would go on in one. Returns
+    /// whether that took a [`PARAGRAPH`].
+    pub fn end_paragraph(&mut self) -> bool {
+        match self.blocks.last_mut() {
+            Some(Block::Text { text }) if !text.trim().is_empty() && !text.ends_with(PARAGRAPH) => {
+                text.push_str(PARAGRAPH);
+                true
+            }
+            _ => false,
         }
     }
 

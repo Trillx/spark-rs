@@ -10,7 +10,7 @@ const bearer = () => `Bearer ${localStorage.getItem(KEPT) ?? ""}`;
 const UNREACHABLE = "Can't reach your server. Check that Tailscale is on.";
 
 /** The server's response, or an error in words for the user. */
-async function request(method, path, body) {
+async function request(method, path, body, signal) {
   let response;
   try {
     response = await fetch(path, {
@@ -20,6 +20,7 @@ async function request(method, path, body) {
         ...(body !== undefined && { "Content-Type": "application/json" }),
       },
       body: JSON.stringify(body),
+      signal,
     });
   } catch {
     throw new Error(UNREACHABLE);
@@ -27,13 +28,14 @@ async function request(method, path, body) {
   if (!response.ok) {
     const answer = await response.json().catch(() => ({}));
     const error = new Error(answer.error ?? `The server answered ${response.status}.`);
+    error.status = response.status;
     error.unpaired = response.status === 401;
     throw error;
   }
   return response;
 }
 
-export const ask = async (method, path, body) => (await request(method, path, body)).json();
+export const ask = async (method, path, body, signal) => (await request(method, path, body, signal)).json();
 
 export const download = async (path) => (await request("GET", path)).blob();
 

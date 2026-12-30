@@ -1,4 +1,5 @@
 import { ACTIONS, SWIPES, onChange, toast } from "./actions.js";
+import { ASSISTANT, onChat, openAssistant, showChats } from "./assistant.js";
 import { $, acts, ask, el, keepCredential, pref, problem, setPref, still, when } from "./common.js";
 import { pullToRefresh } from "./gestures.js";
 import {
@@ -16,6 +17,7 @@ import {
 } from "./list.js";
 import { WRITES, leaveComposer, onClose, openComposer, unfinished } from "./compose.js";
 import { showOutbox } from "./outbox.js";
+import { showProvider } from "./provider.js";
 import { closeMail, onLeave, openMail } from "./reader.js";
 import { closeSheet } from "./sheet.js";
 
@@ -122,10 +124,26 @@ function showSettings() {
 
 // ---- getting around ----
 
-const VIEWS = ["inbox", "list", "scheduled", "folders", "search", "reader", "compose", "settings"];
-const TITLES = { inbox: "Inbox", scheduled: "Scheduled", folders: "Folders", settings: "Settings" };
+const VIEWS = ["inbox", "list", "scheduled", "folders", "search", "reader", "compose", "assistant", "chats", "settings"];
+const TITLES = {
+  inbox: "Inbox",
+  scheduled: "Scheduled",
+  folders: "Folders",
+  assistant: "Assistant",
+  chats: "Past chats",
+  settings: "Settings",
+};
+/** Settings, at what the assistant needs. */
+const AI_SETTINGS = "settings-ai";
 /** The views the bar at the bottom goes to, and the ones it shows in. */
-const TABS = { inbox: "inbox", folders: "folders", list: "folders", scheduled: "folders", search: "search" };
+const TABS = {
+  inbox: "inbox",
+  folders: "folders",
+  list: "folders",
+  scheduled: "folders",
+  search: "search",
+  assistant: "assistant",
+};
 
 /** The view that's open; none until this device is paired. */
 let view;
@@ -142,6 +160,8 @@ function viewOf(address) {
   if (MAIL.test(address)) return "reader";
   if (LIST.test(address)) return "list";
   if (WRITES.test(address)) return "compose";
+  if (ASSISTANT.test(address)) return "assistant";
+  if (address === AI_SETTINGS) return "settings";
   return VIEWS.includes(address) ? address : "inbox";
 }
 
@@ -201,6 +221,8 @@ function showView(address, way) {
   if (view === "compose") openComposer(address);
   else leaveComposer();
   document.body.dataset.view = view;
+  // Asked about an email, it isn't the tab but on top of that email.
+  document.body.classList.toggle("within", view === "assistant" && address !== "assistant");
   showTitle();
   for (const tab of $("tabs").children) {
     if (tab.dataset.tab === TABS[view]) tab.ariaCurrent = "page";
@@ -209,11 +231,17 @@ function showView(address, way) {
   const lists = view === "inbox" || view === "list" || view === "search";
   $("scope").classList.toggle("off", !lists);
   scrollTo(0, way === "forward" ? 0 : (scrolled.get(address) ?? 0));
+  if (view === "assistant") openAssistant(address).catch(problem);
+  if (view === "chats") showChats().catch(problem);
+  if (view === "settings") {
+    showProvider().catch(problem);
+    if (address === AI_SETTINGS) $("ai").scrollIntoView();
+  }
 }
 
 function showTitle() {
   const address = location.hash.slice(1);
-  const root = view in TABS && view !== "list" && view !== "scheduled";
+  const root = view in TABS && view !== "list" && view !== "scheduled" && !document.body.classList.contains("within");
   $("title").textContent = view === "reader" ? "" : titleOf(address);
   $("back").hidden = root;
   $("back").lastChild.textContent = titleOf(trail.at(-2) ?? "");
@@ -342,6 +370,7 @@ for (const tab of $("tabs").children) {
   });
 }
 onLeave((id) => (id === undefined ? goBack() : replace(`mail-${id}`)));
+onChat(() => goBack());
 onClose(() => {
   const left = new Promise((done) => {
     addEventListener("hashchange", () => setTimeout(done), { once: true });
@@ -375,7 +404,7 @@ addEventListener("hashchange", () => {
   if (!view) return;
   route();
   drawn = false;
-  if (!["reader", "compose"].includes(view)) refresh();
+  if (!["reader", "compose", "assistant", "chats"].includes(view)) refresh();
 });
 document.addEventListener("visibilitychange", () => document.hidden || refresh());
 setInterval(() => document.hidden || !view || refresh(), 30_000);

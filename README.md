@@ -505,6 +505,16 @@ Undo takes a message back for the first seconds. One you leave unfinished goes
 to Drafts, where your PC finds it too. Messages waiting for their time are in
 Folders, under Scheduled, and go out with your phone and PC off.
 
+**Assistant** is the AI Assistant your PC has, on your own AI key. Ask it to
+find things in your mail and calendar, sum up what's unread or read a photo or
+file you attach; its answers link to the emails they're based on. It writes
+drafts for you to open and send, and asks before it changes anything. Ask AI
+under an open email asks about that one. An answer goes on while the phone is
+locked, and past chats stay under the clock. To set it up, open the gear's
+settings, paste your key under AI Assistant and tap Save. The server keeps its
+own copy of the key, encrypted: your PC's isn't used, and neither shows the
+other's chats.
+
 What you do reaches your PC through your mail servers, a few seconds later, and
 can be undone until then.
 
@@ -539,18 +549,20 @@ Stop whenever you like: `spark-server setup` goes on where it was. To update the
 server, run the line above again.
 
 Its settings (the gear) pick what notifies (mail from people, Priority mail, all
-or nothing), what the number on the app's icon counts, what swipes do and how
-long you can undo sending, and list recent notifications, your accounts and the
-devices that are let in. On the server, `spark-server add` adds a mail account, `spark-server pair` lets
-in another device, and `spark-server devices` and `spark-server forget <number>`
-list them and lock one out. `journalctl --user -u spark-server` has its log.
+or nothing), what the number on the app's icon counts, the assistant's AI
+provider, what swipes do and how long you can undo sending, and list recent
+notifications, your accounts and the devices that are let in. On the server,
+`spark-server add` adds a mail account, `spark-server pair` lets in another
+device, and `spark-server devices` and `spark-server forget <number>` list them
+and lock one out. `journalctl --user -u spark-server` has its log.
 
 The browser maker's push service (Apple's or Google's, for example) carries each
 notification encrypted for your phone, so it sees when one goes, not what it says.
 
-Your mailbox's copy is in `~/.local/share/spark-server`, and so are the sign-ins,
-encrypted with the key in `~/.config/spark-server`. Whoever has both can read your
-mail, so keep them apart in backups.
+Your mailbox's copy is in `~/.local/share/spark-server`, and so are the
+assistant's chats, and the sign-ins and AI keys, encrypted with the key in
+`~/.config/spark-server`. Whoever has both can read your mail, so keep them
+apart in backups.
 
 To build the server yourself instead, you need Rust and a C compiler:
 `cargo install --locked --path apps/server`, then `spark-server setup`.

@@ -21,6 +21,7 @@ use spark_mail::{AccountConfig, CutShort, Engine, Round, Watch};
 use spark_store::{Account, Folder, Message, Store, now_ms};
 use tokio::sync::Notify;
 
+use crate::ai::Ai;
 use crate::devices::Devices;
 use crate::files::{JsonFile, Secrets};
 use crate::mail::{self, Badge};
@@ -106,6 +107,7 @@ pub struct Server {
     /// The messages sent lately from phones, by the names those gave them,
     /// with their outbox ids, newest first.
     pub sent_keys: Mutex<VecDeque<(String, i64)>>,
+    pub ai: Ai,
     secrets: Arc<Secrets>,
     settings: JsonFile,
     recent: JsonFile,
@@ -127,6 +129,7 @@ impl Server {
             pusher: Pusher::open(&secrets)?,
             uploads: Uploads::new(data.join("uploads")),
             sent_keys: Mutex::new(VecDeque::new()),
+            ai: Ai::open(data, secrets.clone()),
             secrets,
             settings: JsonFile::new(data.join("settings.json")),
             recent: JsonFile::new(data.join("recent.json")),
