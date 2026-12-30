@@ -8,6 +8,8 @@ mod ai;
 #[cfg(unix)]
 mod brief;
 #[cfg(unix)]
+mod calendar;
+#[cfg(unix)]
 mod cli;
 #[cfg(unix)]
 mod devices;
@@ -35,6 +37,8 @@ mod web;
 mod write;
 #[cfg(unix)]
 mod writing;
+#[cfg(unix)]
+mod zone;
 
 #[cfg(unix)]
 fn main() -> anyhow::Result<()> {

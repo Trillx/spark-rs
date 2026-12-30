@@ -1,5 +1,5 @@
 // Choices that come up from the bottom of the screen.
-import { el, holdKeys, icon } from "./common.js";
+import { dot, el, holdKeys, icon } from "./common.js";
 
 let open;
 
@@ -11,7 +11,8 @@ export const closeSheet = () => open?.close();
  * with an `href`, one is a link to another site),
  * or, with `field`, to fill in an input, which `done` confirms. Resolves to
  * the value, or to `undefined` if it's closed. Over the items, the user can
- * turn `check` ({ label, on }) on or off, which says so in it.
+ * turn `check` ({ label, on, color }), or each of several, on or off, which
+ * says so in it, and tells its `turned`.
  */
 export function sheet(title, items, { note, field, done, check } = {}) {
   closeSheet();
@@ -26,11 +27,14 @@ export function sheet(title, items, { note, field, done, check } = {}) {
     chosen = value;
     dialog.close();
   };
-  if (check) {
-    const button = el("button", "choice", el("span", "name", check.label), el("span", "switch"));
+  for (const one of [check ?? []].flat()) {
+    const button = el("button", "choice", one.color && dot(one.color), el("span", "name", one.label), el("span", "switch"));
     button.role = "switch";
-    button.ariaChecked = String(check.on);
-    button.addEventListener("click", () => (button.ariaChecked = String((check.on = !check.on))));
+    button.ariaChecked = String(one.on);
+    button.addEventListener("click", () => {
+      button.ariaChecked = String((one.on = !one.on));
+      one.turned?.();
+    });
     list.append(button);
   }
   for (const item of items.filter(Boolean)) {

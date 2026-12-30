@@ -1,4 +1,4 @@
-// What fingers do: swipe a row, hold it, and pull the page down.
+// What fingers do: swipe a row, hold it, turn a page, and pull one down.
 //
 // Rows let the browser scroll up and down (`touch-action: pan-y`), so only
 // sideways drags come here. Emails' frames keep their touches to themselves:
@@ -191,6 +191,66 @@ function follow(drag, by, offers) {
     drag.shown = shown;
   }
   under.classList.toggle("ready", !!drag.action);
+}
+
+/**
+ * Lets a finger turn `box` like a page: swiped left, `turn(1)` puts the next
+ * one in it, and swiped right, `turn(-1)` the one before.
+ */
+export function pageGestures(box, turn) {
+  let drag;
+
+  box.addEventListener(
+    "touchstart",
+    (e) => {
+      if (drag?.on) return;
+      const { clientX: x, clientY: y } = e.touches[0];
+      drag = e.touches.length > 1 || x < EDGE || x > innerWidth - EDGE ? undefined : { x, y };
+    },
+    { passive: true },
+  );
+  box.addEventListener(
+    "touchmove",
+    (e) => {
+      if (!drag) return;
+      const { clientX, clientY } = e.touches[0];
+      const [by, down] = [clientX - drag.x, clientY - drag.y];
+      if (!drag.on) {
+        if (Math.abs(down) > SLOP) drag = undefined;
+        if (!drag || Math.abs(by) < SLOP || Math.abs(by) < Math.abs(down)) return;
+        drag.on = true;
+        drag.start = by;
+        busy++;
+      }
+      drag.speed = (by - (drag.by ?? by)) / Math.max(1, e.timeStamp - (drag.at ?? 0));
+      Object.assign(drag, { by, at: e.timeStamp });
+      box.style.transform = `translateX(${by - drag.start}px)`;
+    },
+    { passive: true },
+  );
+
+  const end = async (cancelled) => {
+    const { on, by, start, speed } = drag ?? {};
+    if (!on) return (drag = undefined);
+    const side = Math.sign(by - start);
+    const turns = !cancelled && (Math.abs(by - start) > box.offsetWidth * 0.28 || speed * side > 0.4);
+    try {
+      if (turns) {
+        await moves(box, side * box.offsetWidth, 130);
+        turn(-side);
+        box.style.transform = `translateX(${-side * box.offsetWidth}px)`;
+        for (const running of box.getAnimations()) running.cancel();
+      }
+      await moves(box, 0, 170);
+    } finally {
+      box.style.transform = "";
+      for (const running of box.getAnimations()) running.cancel();
+      drag = undefined;
+      settle();
+    }
+  };
+  box.addEventListener("touchend", () => end(false));
+  box.addEventListener("touchcancel", () => end(true));
 }
 
 /** Runs `refresh` when the page is pulled down from its top, with `spinner` to show it. */

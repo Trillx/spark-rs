@@ -20,11 +20,14 @@ use spark_assistant::{
     Answer, App, Assistant, Attach, Block, Card, CardState, Question, Screen, Status, clock::Tz,
 };
 use spark_mail::Engine;
+use spark_mail::calendar::OwnZone;
+use spark_store::AccountKind;
 use tokio::sync::watch;
 
 use crate::files::Secrets;
 use crate::push::Note;
 use crate::sync::{Server, short_note};
+use crate::zone;
 
 /// How long a phone that's shown an answer goes without hearing anything, so
 /// it can tell a slow answer from a lost connection.
@@ -339,22 +342,30 @@ fn plain(text: &str) -> String {
 const ASKS_WITHIN: Duration = Duration::from_secs(3);
 
 /// What the assistant needs from the server.
-struct Phone(Arc<Server>);
+struct Phone {
+    server: Arc<Server>,
+    /// The phone's, for events.
+    zone: Option<Tz>,
+}
 
 impl App for Phone {
     fn engine(&self) -> &Engine {
-        &self.0.engine
+        &self.server.engine
     }
 
     async fn load_body(&self, email: i64) -> Result<(), String> {
-        let fetched = self.0.engine.fetch_body(email).await;
+        let fetched = self.server.engine.fetch_body(email).await;
         fetched.map(drop).map_err(|e| e.to_string())
     }
 
     /// The change goes to the mail servers. The phone that approved it asks
     /// for the lists itself.
     fn mail_changed(&self) {
-        self.0.push_all_soon();
+        self.server.push_all_soon();
+    }
+
+    fn zone(&self, kind: AccountKind) -> OwnZone {
+        zone::own(self.zone, kind)
     }
 }
 
@@ -405,6 +416,8 @@ impl Server {
                 None => Err(format!("{name} is no longer here. Attach it again.")),
             },
         });
+        // One this server doesn't know leaves it with its own.
+        let zone = asked.zone.parse::<Tz>().ok();
         let question = Question {
             session: asked.chat,
             text: asked.text,
@@ -412,16 +425,16 @@ impl Server {
             screen: Screen {
                 open_email: asked.email,
             },
-            // One this server doesn't know leaves it with its own.
-            zone: asked.zone.parse::<Tz>().ok(),
+            zone,
         };
         let (change, changes) = watch::channel(0);
         let emit = move |_| change.send_modify(|n| *n += 1);
         let ai = &self.ai;
-        let chat = ai
-            .assistant
-            .ask(Phone(self.clone()), client, key, question, emit)
-            .await?;
+        let phone = Phone {
+            server: self.clone(),
+            zone,
+        };
+        let chat = ai.assistant.ask(phone, client, key, question, emit).await?;
         let mut writing = ai.writing.lock().unwrap();
         writing.retain(|_, changes| changes.has_changed().is_ok());
         writing.insert(chat.clone(), changes.clone());

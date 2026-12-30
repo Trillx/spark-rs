@@ -2850,6 +2850,17 @@ impl Engine {
     /// `zone`; its server sends the invitations. The calendar's next refresh
     /// brings it in.
     pub async fn create_event(&self, draft: &EventDraft, zone: Zone<'_>) -> Result<()> {
+        self.create_event_once(draft, zone, None).await
+    }
+
+    /// `create_event`, for an app that may ask again when it didn't hear how
+    /// that went: with the same `key` (32 hex digits), the event is made once.
+    pub async fn create_event_once(
+        &self,
+        draft: &EventDraft,
+        zone: Zone<'_>,
+        key: Option<&str>,
+    ) -> Result<()> {
         let calendar = self
             .store()
             .calendars()?
@@ -2859,9 +2870,11 @@ impl Engine {
         let graph = self
             .calendar_server(calendar.account_id, &calendar.remote_id)
             .await?;
-        graph
-            .create_event(&calendar.remote_id, &calendar::new_event_body(draft, zone))
-            .await?;
+        let mut body = calendar::new_event_body(draft, zone);
+        if let Some(key) = key {
+            body["transactionId"] = serde_json::json!(key);
+        }
+        graph.create_event(&calendar.remote_id, &body).await?;
         Ok(())
     }
 
@@ -4150,7 +4163,7 @@ struct SeriesClock {
 
 impl SeriesClock {
     /// The user's `zone`, told on this clock.
-    fn zone<'a>(&'a self, zone: Zone<'_>) -> Zone<'a> {
+    fn zone<'a>(&'a self, zone: Zone<'a>) -> Zone<'a> {
         Zone {
             name: &self.name,
             wall: zone.wall,
@@ -8457,7 +8470,7 @@ mod tests {
         }
         let zone = Zone {
             name: "Pacific Standard Time",
-            wall: pacific,
+            wall: &pacific,
             shift: 0,
         };
         let master = serde_json::json!({
@@ -9020,7 +9033,7 @@ mod tests {
     /// Los Angeles' clock, after November 1, 2026.
     const WINTER: Zone<'static> = Zone {
         name: "America/Los_Angeles",
-        wall: |ms| calendar::utc_wall(ms - 8 * 3_600_000),
+        wall: &|ms| calendar::utc_wall(ms - 8 * 3_600_000),
         shift: 0,
     };
 
@@ -9199,6 +9212,13 @@ mod tests {
             "{}",
             post.path
         );
+        // Asked for again, its answer lost on the way, it's still one.
+        let key = "0123456789abcdef0123456789abcdef";
+        for _ in 0..2 {
+            let made = engine.create_event_once(&draft, WINTER, Some(key));
+            made.await.unwrap();
+        }
+        assert_eq!(fake.at(key)["summary"], "Call");
 
         // This one and those after it, then all that's left.
         let (id, _) = event_starting(&engine, "2026-11-24T17:30:00Z");

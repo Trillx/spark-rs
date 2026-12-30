@@ -39,7 +39,7 @@ use spark_ai::{
 };
 use spark_documents::{Reading, Request, Shown};
 use spark_mail::attachment::AttachmentData;
-use spark_mail::calendar::{EventDraft, Zone, utc_wall};
+use spark_mail::calendar::{EventDraft, OwnZone};
 use spark_mail::engine::Engine;
 use spark_store::{AccountKind, Store, now_ms};
 use tokio::sync::oneshot;
@@ -297,9 +297,9 @@ pub trait App: Send + Sync + 'static {
         NewEvent::default()
     }
     /// The user's time zone, as an event is written in it in the calendar
-    /// of an account of this kind, and a time on its clock (see `Zone`).
-    fn zone(&self, _kind: AccountKind) -> (String, fn(i64) -> String) {
-        ("UTC".into(), utc_wall)
+    /// of an account of this kind.
+    fn zone(&self, _kind: AccountKind) -> OwnZone {
+        OwnZone::utc()
     }
     /// Mail changed, so the lists reload.
     fn mail_changed(&self);
@@ -673,13 +673,9 @@ impl<A: App> Host for AppHost<'_, A> {
             let account = store.account(id).map_err(text)?;
             account.ok_or("That account is no longer here.")?
         };
-        let (name, wall) = self.app.zone(account.kind);
-        let zone = Zone {
-            name: &name,
-            wall,
-            shift: 0,
-        };
-        engine.create_event(draft, zone).await.map_err(text)?;
+        let zone = self.app.zone(account.kind);
+        let made = engine.create_event(draft, zone.zone()).await;
+        made.map_err(text)?;
         let _ = engine
             .refresh_calendar(account.id, draft.start - DAY, draft.end + DAY)
             .await;

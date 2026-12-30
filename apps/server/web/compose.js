@@ -2,10 +2,11 @@
 // It's kept on the phone as it's typed, as phones close apps they need the
 // memory of, and goes to Drafts when it's left unsent.
 import { bringUpToDate, perform, say, toast } from "./actions.js";
-import { entryFor, isAddress, parseEntry, splitAddresses } from "./addresses.js";
+import { parseEntry } from "./addresses.js";
 import { showBody } from "./body.js";
-import { $, acts, ask, avatar, byWhen, el, icon, pref, problem, setPref, size, upload } from "./common.js";
+import { $, acts, ask, byWhen, el, icon, pref, problem, setPref, size, upload } from "./common.js";
 import { askLater, askReminder, remindSent } from "./later.js";
+import { People, hideSuggestions } from "./people.js";
 import { askedAt, onPolish, polish, resetPolish, typed, unpolished } from "./polish.js";
 import { conversationOf, refreshMail } from "./reader.js";
 import { sheet } from "./sheet.js";
@@ -337,148 +338,12 @@ acts($("no-remind"), "click", () => setRemind());
 
 // ---- who it's to ----
 
-/** A field of people: those chosen, each on a chip, and one being typed. */
-class People {
-  constructor(name, label) {
-    this.name = name;
-    this.entries = [];
-    this.input = Object.assign(el("input"), {
-      type: "text",
-      inputMode: "email",
-      enterKeyHint: "next",
-      autocomplete: "off",
-      autocapitalize: "off",
-      spellcheck: false,
-      ariaLabel: label,
-    });
-    this.input.setAttribute("autocorrect", "off");
-    this.chips = el("div", "chips", this.input);
-    this.row = $(name);
-    this.row.append(el("span", "quiet", label), this.chips);
-    this.row.addEventListener("click", (e) => e.target === this.row || e.target === this.chips ? this.input.focus() : 0);
-    this.input.addEventListener("input", () => this.typed());
-    this.input.addEventListener("keydown", (e) => this.key(e));
-    this.input.addEventListener("focus", () => suggest(this));
-    // Not at once: it may be a tap on a suggestion.
-    this.input.addEventListener("blur", () => {
-      this.leaving = setTimeout(() => {
-        this.commit();
-        hideSuggestions(this);
-      }, 200);
-    });
-  }
-
-  get text() {
-    return [...this.entries, this.input.value.trim()].filter(Boolean).join(", ");
-  }
-
-  set(text) {
-    this.entries = splitAddresses(text ?? "");
-    this.input.value = "";
-    this.draw();
-    if (this.entries.length) this.row.hidden = false;
-  }
-
-  draw() {
-    const chip = (entry, i) => {
-      const { name, address } = parseEntry(entry);
-      const made = el("button", isAddress(address) ? "person" : "person bad", name || address);
-      made.type = "button";
-      made.addEventListener("click", () => this.ask(i).catch(problem));
-      return made;
-    };
-    this.chips.replaceChildren(...this.entries.map(chip), this.input);
-  }
-
-  /** What to do with the one that was tapped. */
-  async ask(i) {
-    const entry = this.entries[i];
-    const { name, address } = parseEntry(entry);
-    const others = Object.values(people).filter((field) => field !== this);
-    const chosen = await sheet(
-      name || address,
-      [
-        ...others.map((field) => ({ label: `Move to ${LABELS[field.name]}`, value: field, icon: "people" })),
-        { label: "Edit", value: "edit", icon: "compose" },
-        { label: "Remove", value: "remove", icon: "close", danger: true },
-      ],
-      { note: name && address },
-    );
-    if (!chosen) return;
-    this.entries.splice(i, 1);
-    this.draw();
-    if (chosen === "edit") {
-      this.commit();
-      this.input.value = address;
-      this.input.focus();
-    } else if (chosen !== "remove") {
-      chosen.row.hidden = false;
-      chosen.add(entry);
-    }
-    changed();
-  }
-
-  add(...entries) {
-    const has = new Set(this.entries.map((e) => parseEntry(e).address.toLowerCase()));
-    this.entries.push(...entries.filter((e) => !has.has(parseEntry(e).address.toLowerCase())));
-    this.draw();
-    changed();
-  }
-
-  /** What's typed is an entry of its own from here on. */
-  commit() {
-    const typed = splitAddresses(this.input.value);
-    this.input.value = "";
-    if (typed.length) this.add(...typed);
-  }
-
-  typed() {
-    const { value } = this.input;
-    // A space ends an address as a comma does; in a name it doesn't.
-    if (/[,;\n]/.test(value) || (/\s$/.test(value) && isAddress(value.trim()))) {
-      this.commit();
-      this.input.focus();
-    }
-    changed();
-    suggest(this);
-  }
-
-  key(e) {
-    if (e.key === "Backspace" && !this.input.value && this.entries.length) {
-      this.entries.pop();
-      this.draw();
-      this.input.focus();
-      changed();
-    }
-    if (e.key !== "Enter") return;
-    e.preventDefault();
-    this.enter();
-  }
-
-  async enter() {
-    const typed = this.input.value.trim();
-    if (!typed) return void $("subject").focus();
-    if (!isAddress(typed)) {
-      // The people for all that's typed, not for a letter less.
-      await coming;
-      if (this.input.value.trim() !== typed) return;
-    }
-    const first = suggestedFor === this && suggested[0];
-    if (first && !isAddress(typed)) this.choose(first);
-    else this.commit();
-    suggest(this);
-  }
-
-  choose(person) {
-    clearTimeout(this.leaving);
-    this.input.value = "";
-    this.add(entryFor(person));
-    this.input.focus();
-  }
-}
-
 const LABELS = { to: "To", cc: "Cc", bcc: "Bcc" };
-const people = Object.fromEntries(Object.entries(LABELS).map(([name, label]) => [name, new People(name, label)]));
+const people = {};
+for (const [name, label] of Object.entries(LABELS)) {
+  const others = () => Object.values(people).filter((field) => field !== people[name]);
+  people[name] = new People($(name), label, { changed, others, next: () => $("subject").focus() });
+}
 
 const copies = el("button", "copies", "Cc/Bcc");
 copies.type = "button";
@@ -488,52 +353,6 @@ copies.addEventListener("click", () => {
   people.cc.input.focus();
 });
 people.to.row.append(copies);
-
-/** The people offered for the field being typed in. */
-let suggested = [];
-let suggestedFor;
-let asking = 0;
-/** The latest ones asked for. */
-let coming;
-
-const suggest = (field) => (coming = offer(field));
-
-async function offer(field) {
-  const turn = ++asking;
-  const q = field.input.value.trim();
-  if (!q && field.entries.length) return hideSuggestions();
-  const found = await ask("GET", `/api/people?q=${encodeURIComponent(q)}`).catch(() => []);
-  if (turn !== asking || document.activeElement !== field.input) return;
-  const has = new Set(
-    Object.values(people).flatMap((f) => f.entries.map((e) => parseEntry(e).address.toLowerCase())),
-  );
-  suggested = found.filter(({ address }) => !has.has(address.toLowerCase())).slice(0, 6);
-  suggestedFor = field;
-  const rows = suggested.map((person) => {
-    const { name, address } = person;
-    const names = el("span", "name", el("strong", "", name || address), name && el("span", "quiet", address));
-    const made = el("button", "choice", avatar(name || address, address.toLowerCase()), names);
-    made.type = "button";
-    // The field keeps the keyboard.
-    made.addEventListener("pointerdown", (e) => e.preventDefault());
-    made.addEventListener("mousedown", (e) => e.preventDefault());
-    made.addEventListener("click", () => {
-      field.choose(person);
-      suggest(field);
-    });
-    return made;
-  });
-  $("suggestions").replaceChildren(...rows);
-  $("suggestions").hidden = !rows.length;
-  field.row.after($("suggestions"));
-}
-
-function hideSuggestions(field) {
-  if (field && field !== suggestedFor) return;
-  asking++;
-  suggested = [];
-  $("suggestions").hidden = true;
-}
 
 // ---- who it's from ----
 

@@ -1,7 +1,9 @@
 import { ACTIONS, SWIPES, onChange, toast } from "./actions.js";
 import { ASSISTANT, onChat, openAssistant, pickChat, showChats } from "./assistant.js";
 import "./brief.js";
+import { CALENDAR, calendarTitle, onMonth, openCalendar, showCalendar } from "./calendar.js";
 import { $, acts, ask, el, keepCredential, pref, problem, server, setPref, still, when } from "./common.js";
+import { EVENT, closeEvent, onEventLeft, openEvent } from "./event.js";
 import { pullToRefresh } from "./gestures.js";
 import {
   badge,
@@ -18,6 +20,7 @@ import {
 } from "./list.js";
 import { WRITES, leaveComposer, onClose, openComposer, unfinished } from "./compose.js";
 import { showOutbox } from "./outbox.js";
+import { PLANS, leavePlan, onPlanned, openPlan, unplanned } from "./plan.js";
 import { showReminders } from "./reminders.js";
 import { showProvider } from "./provider.js";
 import { closeMail, onLeave, openMail } from "./reader.js";
@@ -129,12 +132,13 @@ function showSettings() {
 
 // ---- getting around ----
 
-const VIEWS = ["inbox", "list", "scheduled", "reminders", "folders", "search", "reader", "compose", "assistant", "chats", "settings"];
+const VIEWS = ["inbox", "list", "scheduled", "reminders", "folders", "search", "reader", "compose", "calendar", "event", "plan", "assistant", "chats", "settings"];
 const TITLES = {
   inbox: "Inbox",
   scheduled: "Scheduled",
   reminders: "Reminders",
   folders: "Folders",
+  event: "Event",
   assistant: "Assistant",
   chats: "Past chats",
   settings: "Settings",
@@ -148,6 +152,7 @@ const TABS = {
   list: "folders",
   scheduled: "folders",
   reminders: "folders",
+  calendar: "calendar",
   search: "search",
   assistant: "assistant",
 };
@@ -167,6 +172,9 @@ function viewOf(address) {
   if (MAIL.test(address)) return "reader";
   if (LIST.test(address)) return "list";
   if (WRITES.test(address)) return "compose";
+  if (CALENDAR.test(address)) return "calendar";
+  if (EVENT.test(address)) return "event";
+  if (PLANS.test(address)) return "plan";
   if (ASSISTANT.test(address)) return "assistant";
   if (address === AI_SETTINGS) return "settings";
   return VIEWS.includes(address) ? address : "inbox";
@@ -175,6 +183,7 @@ function viewOf(address) {
 const titleOf = (address) => {
   const name = viewOf(address);
   if (name === "reader") return "Back";
+  if (name === "calendar") return calendarTitle();
   return name === "list" ? listTitle() : (TITLES[name] ?? "Search");
 };
 
@@ -213,6 +222,7 @@ function route() {
   if (view === "inbox") openInbox();
   if (view === "list") openList(LIST.exec(address)[1]);
   if (view === "search") openSearch();
+  if (view === "calendar") openCalendar(address);
   // A transition opens it a moment later, when it may have changed again.
   const open = () => address === trail.at(-1) && showView(address, way);
   if (first || way === "none" || drawn || still() || !document.startViewTransition) return open();
@@ -232,6 +242,10 @@ function showView(address, way) {
   else closeMail();
   if (view === "compose") openComposer(address);
   else leaveComposer();
+  if (view === "event") openEvent(Number(EVENT.exec(address)[1])).catch(problem);
+  else closeEvent();
+  if (view === "plan") openPlan(address).catch(problem);
+  else leavePlan();
   document.body.dataset.view = view;
   // Asked about an email, it isn't the tab but on top of that email.
   document.body.classList.toggle("within", view === "assistant" && address !== "assistant");
@@ -242,6 +256,7 @@ function showView(address, way) {
   }
   const lists = view === "inbox" || view === "list" || view === "search";
   $("scope").classList.toggle("off", !lists);
+  if (view === "calendar") showCalendar().catch(problem);
   scrollTo(0, way === "forward" ? 0 : (scrolled.get(address) ?? 0));
   if (view === "assistant") openAssistant(address, way).catch(problem);
   if (view === "chats") showChats().catch(problem);
@@ -253,8 +268,9 @@ function showView(address, way) {
 
 function showTitle() {
   const address = location.hash.slice(1);
-  // Under Folders are lists of their own.
-  const root = view in TABS && (view === "folders" || TABS[view] !== "folders") && !document.body.classList.contains("within");
+  // Under Folders are lists of their own, and an email can open the calendar at its day.
+  const under = document.body.classList.contains("within") || (view === "calendar" && address !== "calendar");
+  const root = view in TABS && (view === "folders" || TABS[view] !== "folders") && !under;
   $("title").textContent = view === "reader" ? "" : titleOf(address);
   $("back").hidden = root;
   $("back").lastChild.textContent = titleOf(trail.at(-2) ?? "");
@@ -302,6 +318,8 @@ async function load({ sync = false } = {}) {
   }
   version ??= state.version;
   server.ai = state.ai;
+  server.calendar = state.calendar;
+  document.querySelector('[data-tab="calendar"]').hidden = !state.calendar;
   // The server was updated, so this page is an old one.
   if (state.version !== version && view === "inbox" && !picking()) return location.reload();
   $("install").hidden = $("pair").hidden = true;
@@ -309,12 +327,13 @@ async function load({ sync = false } = {}) {
     route();
     if (view === "list") await refreshLists();
     // The phone closed the app while something was being written.
-    const kept = unfinished();
+    const kept = unfinished() ?? unplanned();
     if (kept && view === "inbox") location.hash = kept.address;
   }
   if (view === "folders") await showFolders();
   if (view === "scheduled") await showOutbox();
   if (view === "reminders") await showReminders();
+  if (view === "calendar") await showCalendar({ sync });
   if (view === "list") showTitle();
   showAccounts();
   if (typeof badge() === "number") navigator.setAppBadge?.(badge()).catch(() => {});
@@ -398,18 +417,23 @@ for (const tab of $("tabs").children) {
 }
 onLeave((id) => (id === undefined ? goBack() : replace(`mail-${id}`)));
 onChat(() => goBack());
-onClose(() => {
+/** Goes back, and resolves once that's done. */
+const goneBack = () => {
   const left = new Promise((done) => {
     addEventListener("hashchange", () => setTimeout(done), { once: true });
     setTimeout(done, 500);
   });
   goBack();
   return left;
-});
+};
+onClose(goneBack);
+onPlanned(goneBack);
+onEventLeft(goneBack);
+onMonth(showTitle);
 onChange(() => refresh(), redraw);
 pullToRefresh(
   $("pull"),
-  () => ["inbox", "list", "scheduled", "reminders", "folders"].includes(view) && !picking() && !document.querySelector("dialog"),
+  () => ["inbox", "list", "scheduled", "reminders", "folders", "calendar"].includes(view) && !picking() && !document.querySelector("dialog"),
   () => refresh({ sync: true }),
 );
 
@@ -431,7 +455,7 @@ addEventListener("hashchange", () => {
   if (!view) return;
   route();
   drawn = false;
-  if (!["reader", "compose", "assistant", "chats"].includes(view)) refresh();
+  if (!["reader", "compose", "calendar", "event", "plan", "assistant", "chats"].includes(view)) refresh();
 });
 document.addEventListener("visibilitychange", () => document.hidden || refresh());
 setInterval(() => document.hidden || !view || refresh(), 30_000);

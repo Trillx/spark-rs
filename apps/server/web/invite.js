@@ -1,6 +1,8 @@
 // An invitation: the event an email carries, on a card in place of its body,
-// with the user's answer. As the desktop app's InviteCard.tsx has it.
-import { ask, el, icon, problem } from "./common.js";
+// with the user's answer. As the desktop app's InviteCard.tsx has it. Events
+// in the calendar show some of the same.
+import { ask, el, icon, problem, server } from "./common.js";
+import { dateText, eventDays } from "./dates.js";
 
 const DAY_MS = 86_400_000;
 /** People shown before "N more". */
@@ -35,7 +37,7 @@ function times(invite) {
 }
 
 /** "Google Meet", "Zoom" and so on, or else where the link goes. */
-function service(link) {
+export function service(link) {
   const { hostname } = new URL(link);
   const on = (domain) => hostname === domain || hostname.endsWith(`.${domain}`);
   if (on("meet.google.com")) return "Google Meet";
@@ -59,10 +61,23 @@ function news({ kind, canceled, organizer, attendees }) {
   }
 }
 
-const line = (name, ...what) => el("div", "detail", icon(name), el("div", "", ...what));
+/** A link to an event's call, or nothing if it has none. */
+export function joinLink(link, label) {
+  if (!/^https?:/i.test(link ?? "")) return undefined;
+  const made = el("a", "", label ?? `Join with ${service(link)}`);
+  return Object.assign(made, { href: link, target: "_blank", rel: "noopener noreferrer" });
+}
 
-function peopleLine({ organizer, attendees }) {
-  const all = [organizer && { ...organizer, note: "Organizer" }, ...attendees].filter(Boolean);
+/** The people of an event, its organizer first. */
+export const peopleOf = ({ organizer, attendees }) =>
+  [organizer && { ...organizer, note: "Organizer" }, ...attendees.filter((p) => p.address !== organizer?.address)].filter(
+    Boolean,
+  );
+
+export const line = (name, ...what) => el("div", "detail", icon(name), el("div", "", ...what));
+
+export function peopleLine(event) {
+  const all = peopleOf(event);
   if (!all.length) return undefined;
   const person = ({ name, address, answer, note }) => {
     const said = note ?? SAID[answer];
@@ -74,6 +89,44 @@ function peopleLine({ organizer, attendees }) {
     more.addEventListener("click", () => more.replaceWith(...all.slice(PEOPLE).map(person)));
     box.lastChild.append(more);
   }
+  return box;
+}
+
+/**
+ * The answers to an event, or the one that was given (`answer`). `send` tells
+ * the organizer the one that's chosen, which goes back if that fails.
+ */
+export function answerButtons(answer, send) {
+  const box = el("div", "rsvp");
+  const choose = async (chosen) => {
+    const before = answer;
+    answer = chosen;
+    show();
+    try {
+      problem();
+      await send(chosen);
+    } catch (error) {
+      answer = before;
+      show();
+      problem(new Error(`Your answer wasn't sent. ${error.message}`));
+    }
+  };
+  const show = (changing) => {
+    const given = !changing && ANSWERS[answer];
+    if (given) {
+      const change = el("button", "plain", "Change");
+      change.addEventListener("click", () => show(true));
+      return box.replaceChildren(el("strong", answer, icon(given.icon), given.given), change);
+    }
+    box.replaceChildren(
+      ...Object.entries(ANSWERS).map(([name, { label, icon: sign }]) => {
+        const button = el("button", name, icon(sign), label);
+        button.addEventListener("click", () => choose(name));
+        return button;
+      }),
+    );
+  };
+  show();
   return box;
 }
 
@@ -89,45 +142,16 @@ export function inviteCard(id, invite) {
     el("span", "", part({ weekday: "short" })),
   );
   tile.ariaHidden = "true";
-  const answers = el("div", "rsvp");
-
-  const choose = async (answer) => {
-    const before = invite.answer;
+  const send = async (answer) => {
+    await ask("POST", `/api/mail/${id}/answer`, { answer });
     invite.answer = answer;
-    show();
-    try {
-      problem();
-      await ask("POST", `/api/mail/${id}/answer`, { answer });
-    } catch (error) {
-      invite.answer = before;
-      show();
-      problem(new Error(`Your answer wasn't sent. ${error.message}`));
-    }
   };
-  /** Shows the three answers, or the one that was given. */
-  const show = (changing) => {
-    const given = !changing && ANSWERS[invite.answer];
-    if (given) {
-      const change = el("button", "plain", "Change");
-      change.addEventListener("click", () => show(true));
-      return answers.replaceChildren(el("strong", invite.answer, icon(given.icon), given.given), change);
-    }
-    answers.replaceChildren(
-      ...Object.entries(ANSWERS).map(([answer, { label, icon: name }]) => {
-        const button = el("button", answer, icon(name), label);
-        button.addEventListener("click", () => choose(answer));
-        return button;
-      }),
-    );
-  };
-  if (invite.canAnswer) show();
 
   const [told, tone] = news(invite) ?? [];
-  let call;
-  if (/^https?:/i.test(invite.callLink ?? "")) {
-    call = el("a", "", `Join with ${service(invite.callLink)}`);
-    Object.assign(call, { href: invite.callLink, target: "_blank", rel: "noopener noreferrer" });
-  }
+  const call = joinLink(invite.callLink);
+  // What else is on then.
+  const day = server.calendar && !invite.floating && el("a", "", "See that day in your calendar");
+  if (day) day.href = `#calendar-${dateText(eventDays(invite).first)}`;
   const about = invite.description?.trim() && el("div", "described", invite.description.trim());
   about?.addEventListener("click", () => about.classList.add("whole"));
   return el(
@@ -145,10 +169,11 @@ export function inviteCard(id, invite) {
         el("span", "quiet", times(invite) + (invite.repeats ? " · Repeats" : "")),
       ),
     ),
-    invite.canAnswer && answers,
+    invite.canAnswer && answerButtons(invite.answer, send),
     call && line("video", call),
     invite.location && line("place", invite.location),
     peopleLine(invite),
     about && line("text", about),
+    day && line("invitations", day),
   );
 }

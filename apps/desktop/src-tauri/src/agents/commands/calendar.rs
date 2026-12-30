@@ -5,7 +5,7 @@
 
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, NaiveTime, TimeZone, Weekday};
 use serde_json::{Value, json};
-use spark_mail::calendar::{Event, EventDraft, Scope, ShowAs, Zone};
+use spark_mail::calendar::{Event, EventDraft, Scope, ShowAs};
 use spark_mail::invite::{Answer, Person};
 use spark_store::{AccountKind, Calendar, StoredEvent, now_ms};
 
@@ -505,18 +505,13 @@ async fn create(env: &Env<'_>, a: &Args<'_>) -> Done {
     if draft.all_day && a.str("show_as").is_none() {
         draft.show_as = ShowAs::Free;
     }
-    let (name, wall) = zone(account.kind);
+    let zone = zone(account.kind);
     let (server, mailer) = keeper(account.kind);
-    let zone = Zone {
-        name: &name,
-        wall,
-        shift: 0,
-    };
     env.prefs.with_agent_access(|grants| {
         refuse(env.agent, grants, &account, Access::Send, "make events")
     })?;
     env.engine
-        .create_event(&draft, zone)
+        .create_event(&draft, zone.zone())
         .await
         .map_err(|e| Fail::Error(format!("{server} didn't take the event: {e}")))?;
     let _ = env
@@ -609,18 +604,13 @@ async fn update(env: &Env<'_>, a: &Args<'_>) -> Done {
     if draft == before {
         return Err("Nothing to change: pass title, start, end, location, description, alerts, video_conference, add or remove.".into());
     }
-    let (name, wall) = zone(account.kind);
+    let zone = zone(account.kind);
     let (server, mailer) = keeper(account.kind);
-    let zone = Zone {
-        name: &name,
-        wall,
-        shift: 0,
-    };
     env.prefs.with_agent_access(|grants| {
         refuse(env.agent, grants, &account, Access::Send, "change events")
     })?;
     env.engine
-        .update_event(stored.id, &draft, Some(&before), Scope::One, zone)
+        .update_event(stored.id, &draft, Some(&before), Scope::One, zone.zone())
         .await
         .map_err(|e| Fail::Error(format!("{server} didn't take the change: {e}")))?;
     let _ = env
@@ -660,18 +650,13 @@ async fn update(env: &Env<'_>, a: &Args<'_>) -> Done {
 async fn delete(env: &Env<'_>, a: &Args<'_>) -> Done {
     let (stored, event, _) = own_event(env, a)?;
     let account = env.account(stored.account_id)?;
-    let (name, wall) = zone(account.kind);
+    let zone = zone(account.kind);
     let (server, mailer) = keeper(account.kind);
-    let zone = Zone {
-        name: &name,
-        wall,
-        shift: 0,
-    };
     env.prefs.with_agent_access(|grants| {
         refuse(env.agent, grants, &account, Access::Send, "delete events")
     })?;
     env.engine
-        .delete_event(stored.id, Scope::One, zone)
+        .delete_event(stored.id, Scope::One, zone.zone())
         .await
         .map_err(|e| Fail::Error(format!("{server} didn't delete it: {e}")))?;
     let _ = env

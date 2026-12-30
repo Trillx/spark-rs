@@ -8,6 +8,7 @@ use spark_assistant::{
     Answer, App, Assistant, AssistantEvent, Attach, NewEvent, Question, Screen, SessionInfo,
     SessionView,
 };
+use spark_mail::calendar::OwnZone;
 use spark_mail::engine::Engine;
 use spark_store::AccountKind;
 use tauri::ipc::Channel;
@@ -46,7 +47,7 @@ impl App for Desktop {
         }
     }
 
-    fn zone(&self, kind: AccountKind) -> (String, fn(i64) -> String) {
+    fn zone(&self, kind: AccountKind) -> OwnZone {
         crate::calendar::zone(kind)
     }
 

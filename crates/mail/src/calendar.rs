@@ -207,21 +207,47 @@ pub enum Scope {
 /// The user's time zone, as an event is written in it: its name as the
 /// calendar's server takes it (Windows' for Microsoft, the tz database's for
 /// Google), and the wall-clock time there of a Unix ms time.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct Zone<'a> {
     pub name: &'a str,
-    pub wall: fn(i64) -> String,
+    pub wall: &'a Wall,
     /// Minutes this zone's clock is ahead of `wall`'s: a series' own zone
     /// (`name`), told from the user's clock by how far apart the two are at
     /// one of its occurrences. 0 for the user's own.
     pub shift: i64,
 }
 
+/// Tells Unix ms on a clock, without the zone: "2026-10-27T09:30:00".
+pub type Wall = dyn Fn(i64) -> String + Send + Sync;
+
+/// The time zone a `Zone` is told from.
+pub struct OwnZone {
+    pub name: String,
+    pub wall: Box<Wall>,
+}
+
+impl OwnZone {
+    pub fn utc() -> Self {
+        Self {
+            name: "UTC".into(),
+            wall: Box::new(utc_wall),
+        }
+    }
+
+    pub fn zone(&self) -> Zone<'_> {
+        Zone {
+            name: &self.name,
+            wall: &*self.wall,
+            shift: 0,
+        }
+    }
+}
+
 impl Zone<'_> {
     /// UTC, where the user's own zone isn't known.
     pub const UTC: Zone<'static> = Zone {
         name: "UTC",
-        wall: utc_wall,
+        wall: &utc_wall,
         shift: 0,
     };
 
@@ -1684,7 +1710,7 @@ mod tests {
 
     const PACIFIC: Zone<'static> = Zone {
         name: "Pacific Standard Time",
-        wall: pacific,
+        wall: &pacific,
         shift: 0,
     };
 
@@ -2215,7 +2241,7 @@ mod tests {
         // hours behind UTC, moved a day later there for every occurrence.
         let tokyo = Zone {
             name: "Tokyo Standard Time",
-            wall: pacific,
+            wall: &pacific,
             shift: 16 * 60,
         };
         let occurrence = parse_iso_date("2026-10-27T15:30:00Z").unwrap();
@@ -2470,7 +2496,7 @@ mod tests {
     fn all_future_keeps_an_overnight_series_hours_across_dst() {
         const EASTERN: Zone<'static> = Zone {
             name: "Eastern Standard Time",
-            wall: eastern,
+            wall: &eastern,
             shift: 0,
         };
         // Sundays 0:00 to 4:00 in New York, first on November 1, 2026, the
@@ -2704,7 +2730,7 @@ mod tests {
     fn every_occurrence_keeps_its_clock_time_across_a_dst_change() {
         const EASTERN: Zone<'static> = Zone {
             name: "Eastern Standard Time",
-            wall: eastern,
+            wall: &eastern,
             shift: 0,
         };
         // Weekly 9:00 to 10:00 from October 5; the November 2 one, after the
@@ -2744,7 +2770,7 @@ mod tests {
     fn a_monthly_series_moved_keeps_its_hours_and_its_first_meeting() {
         const EASTERN: Zone<'static> = Zone {
             name: "Eastern Standard Time",
-            wall: eastern,
+            wall: &eastern,
             shift: 0,
         };
         // On the 2nd, 00:00 to 04:00 from October 2; November's moved to

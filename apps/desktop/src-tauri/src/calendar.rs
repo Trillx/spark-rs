@@ -8,7 +8,7 @@
 
 use serde::Serialize;
 use spark_mail::CalendarStatus;
-use spark_mail::calendar::{Event, EventDraft, Scope, Zone};
+use spark_mail::calendar::{Event, EventDraft, OwnZone, Scope};
 use spark_mail::recurrence::Repeat;
 use spark_mail::invite::Answer;
 use spark_store::AccountKind;
@@ -188,12 +188,8 @@ pub async fn save_event(
             .map(|c| c.account_id)
             .ok_or("That calendar is no longer here.")?,
     };
-    let (name, wall) = zone(account_kind(&mailbox, account)?);
-    let zone = Zone {
-        name: &name,
-        wall,
-        shift: 0,
-    };
+    let zone = zone(account_kind(&mailbox, account)?);
+    let zone = zone.zone();
     match id {
         Some(id) => engine
             .update_event(id, &draft, before.as_ref(), scope.unwrap_or_default(), zone)
@@ -221,12 +217,8 @@ pub async fn delete_event(
     }
     let account = event_account(&mailbox, id)?;
     let engine = &mailbox.live.engine;
-    let (name, wall) = zone(account_kind(&mailbox, account)?);
-    let zone = Zone {
-        name: &name,
-        wall,
-        shift: 0,
-    };
+    let zone = zone(account_kind(&mailbox, account)?);
+    let zone = zone.zone();
     engine
         .delete_event(id, scope.unwrap_or_default(), zone)
         .await
@@ -261,19 +253,21 @@ fn account_kind(mailbox: &Mailbox, id: i64) -> Result<AccountKind, String> {
     Ok(account.ok_or("That account is no longer here.")?.kind)
 }
 
-/// The user's time zone and a time on its clock, for a `Zone` in the
-/// calendar of an account of this kind: Microsoft takes Windows' name for
-/// it, Google the tz database's ("America/Chicago"). UTC where the name
-/// isn't known.
-pub(crate) fn zone(kind: AccountKind) -> (String, fn(i64) -> String) {
+/// The user's time zone, for the calendar of an account of this kind:
+/// Microsoft takes Windows' name for it, Google the tz database's
+/// ("America/Chicago"). UTC where the name isn't known.
+pub(crate) fn zone(kind: AccountKind) -> OwnZone {
     let name = if kind == AccountKind::Gmail {
         iana_time_zone::get_timezone().ok()
     } else {
         windows_zone()
     };
     match name {
-        Some(name) => (name, local_wall),
-        None => ("UTC".into(), spark_mail::calendar::utc_wall),
+        Some(name) => OwnZone {
+            name,
+            wall: Box::new(local_wall),
+        },
+        None => OwnZone::utc(),
     }
 }
 
@@ -422,11 +416,11 @@ mod tests {
 
     #[test]
     fn each_calendar_gets_the_time_zone_name_it_takes() {
-        let (google, wall) = zone(AccountKind::Gmail);
-        assert!(google == "UTC" || google.contains('/'), "{google}");
+        let OwnZone { name, wall } = zone(AccountKind::Gmail);
+        assert!(name == "UTC" || name.contains('/'), "{name}");
         assert!(wall(0).starts_with("19"), "{}", wall(0));
         if cfg!(not(windows)) {
-            assert_eq!(zone(AccountKind::Microsoft).0, "UTC");
+            assert_eq!(zone(AccountKind::Microsoft).name, "UTC");
         }
     }
 }

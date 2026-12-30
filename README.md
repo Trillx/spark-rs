@@ -535,6 +535,17 @@ its time comes, the email is in a Reminders card on top of the Inbox until you
 mark it Done, and your phone tells you. Folders has a list of all reminders, to
 change or remove them.
 
+**Calendar** has your Microsoft 365 calendars, and those of Gmail accounts signed
+in with Google. It opens at today: what's planned, what you haven't answered yet,
+and Join for the call that's about to start. Swipe the day for the next one, or
+the week over it for the next week, or tap a day; the dots under the days show
+which are full. Tap an event for who's coming, its notes and the map, and to
+accept or decline it. The plus adds one, with people to invite, a Teams or Meet
+call, an alert and a repeat, and your own can be changed or deleted: only that
+day, those after it too, or all. The three dots hide a calendar or go to a date.
+An invitation in your mail has a link to its day, to see what else is on. The
+phone doesn't alert you before an event yet.
+
 AI writes with you, too. Under an email from someone, **Write a reply…** turns a
 few of your words into an answer, and Interested, Not interested and Thanks need
 none. While you write, the round button over the keyboard has Shorter,

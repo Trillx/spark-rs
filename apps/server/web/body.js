@@ -59,7 +59,7 @@ const LINK =
   /\bhttps?:\/\/(?:[^\s<>"()]|\([^\s<>"()]*\))*(?:\([^\s<>"()]*\)|[^\s<>"().,;:!?'*\]}])|(?<![\w.%+-])[\w.%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}\b/gi;
 
 /** `text`'s pieces, its addresses as links. */
-function linked(text) {
+export function linked(text) {
   const parts = [];
   let last = 0;
   for (const { 0: found, index } of text.matchAll(LINK)) {

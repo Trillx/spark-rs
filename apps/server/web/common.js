@@ -142,8 +142,8 @@ export function icon(name, label) {
   return svg;
 }
 
-/** What the server can do: whether it has an AI provider set up. */
-export const server = { ai: false };
+/** What the server can do: whether it has an AI provider set up, and a calendar. */
+export const server = { ai: false, calendar: false };
 
 /** Settings of this device alone, by name. */
 const PREFS = {
@@ -159,6 +159,9 @@ const PREFS = {
   afterReply: "nothing",
   /** The account last written from. */
   from: "",
+  /** The calendar last added to, and those that are hidden. */
+  calendar: "",
+  hiddenCalendars: "[]",
 };
 
 export const pref = (name) => localStorage.getItem(name) ?? PREFS[name];
@@ -208,6 +211,13 @@ export function writes(address, name, ...children) {
   const made = el("a", name, ...children);
   made.href = `#${address}`;
   made.dataset.types = "";
+  return made;
+}
+
+/** A dot in a calendar's color. */
+export function dot(color) {
+  const made = el("span", "dot");
+  made.style.background = color;
   return made;
 }
 

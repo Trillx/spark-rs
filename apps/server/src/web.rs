@@ -26,6 +26,7 @@ use url::Url;
 
 use crate::ai::{Asked, Refused, Setup};
 use crate::brief;
+use crate::calendar::{self, Span};
 use crate::devices::Device;
 use crate::mail::{self, Card, Change, List, Was};
 use crate::push::{Note, Subscription};
@@ -98,6 +99,13 @@ pub fn app(server: Arc<Server>) -> Router {
             "/api/reminders/{id}",
             put(move_reminder).delete(remove_reminder),
         )
+        .route("/api/calendar", get(calendar).post(refresh_calendar))
+        .route("/api/events", post(make_event))
+        .route(
+            "/api/events/{id}",
+            get(event).put(change_event).delete(delete_event),
+        )
+        .route("/api/events/{id}/answer", post(answer_event))
         .route("/api/mail/{id}", get(conversation))
         .route("/api/mail/{id}/body", get(body))
         .route("/api/mail/{id}/images", get(images))
@@ -220,6 +228,31 @@ const FILES: &[(&str, &str, &[u8])] = &[
         "/reminders.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../web/reminders.js"),
+    ),
+    (
+        "/calendar.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../web/calendar.js"),
+    ),
+    (
+        "/event.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../web/event.js"),
+    ),
+    (
+        "/dates.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../web/dates.js"),
+    ),
+    (
+        "/plan.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../web/plan.js"),
+    ),
+    (
+        "/people.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../web/people.js"),
     ),
     (
         "/markdown.js",
@@ -395,6 +428,7 @@ async fn state(State(server): State<Arc<Server>>, Extension(device): Extension<D
         "pushEndpoint": device.push.map(|p| p.endpoint),
         "settings": server.settings()?,
         "ai": server.ai.ready(),
+        "calendar": calendar::any(&server)?,
         "gatekeeper": server.engine.store().gatekeeper_mode()?,
         "accounts": accounts,
         "devices": devices,
@@ -730,6 +764,84 @@ async fn remove_reminder(State(server): State<Arc<Server>>, Path(id): Path<i64>)
         removed: removed.into_iter().collect(),
     };
     Ok(Json(json!([change])))
+}
+
+/// What went wrong with a calendar.
+fn calendar_failed(e: Error) -> Failed {
+    match e {
+        Error::Network { .. } => Failed(StatusCode::BAD_GATEWAY, format!("{e}.")),
+        Error::Gone => Failed(
+            StatusCode::NOT_FOUND,
+            "That event is no longer in your calendar.".into(),
+        ),
+        e => e.into(),
+    }
+}
+
+async fn calendar(State(server): State<Arc<Server>>, Query(span): Query<Span>) -> Answer {
+    Ok(Json(json!(calendar::shown(&server, span)?)))
+}
+
+/// `calendar`, once the accounts' calendars were read.
+async fn refresh_calendar(State(server): State<Arc<Server>>, Json(span): Json<Span>) -> Answer {
+    calendar::refresh(&server, span).await?;
+    Ok(Json(json!(calendar::shown(&server, span)?)))
+}
+
+async fn event(State(server): State<Arc<Server>>, Path(id): Path<i64>) -> Answer {
+    let event = calendar::event(&server.engine.store(), id)?;
+    let event = event.ok_or_else(|| calendar_failed(Error::Gone))?;
+    Ok(Json(json!(event)))
+}
+
+async fn make_event(State(server): State<Arc<Server>>, Json(edit): Json<calendar::Edit>) -> Answer {
+    let made = calendar::through(&server, |server| async move {
+        calendar::save(&server, None, edit).await
+    });
+    made.await.map_err(calendar_failed)?;
+    Ok(Json(json!({})))
+}
+
+async fn change_event(
+    State(server): State<Arc<Server>>,
+    Path(id): Path<i64>,
+    Json(edit): Json<calendar::Edit>,
+) -> Answer {
+    let changed = calendar::through(&server, |server| async move {
+        calendar::save(&server, Some(id), edit).await
+    });
+    changed.await.map_err(calendar_failed)?;
+    Ok(Json(json!({})))
+}
+
+async fn delete_event(
+    State(server): State<Arc<Server>>,
+    Path(id): Path<i64>,
+    Json(how): Json<calendar::How>,
+) -> Answer {
+    let deleted = calendar::through(&server, |server| async move {
+        calendar::delete(&server, id, how).await
+    });
+    deleted.await.map_err(calendar_failed)?;
+    Ok(Json(json!({})))
+}
+
+#[derive(Deserialize)]
+struct EventAnswer {
+    remote: String,
+    answer: invite::Answer,
+}
+
+async fn answer_event(
+    State(server): State<Arc<Server>>,
+    Path(id): Path<i64>,
+    Json(asked): Json<EventAnswer>,
+) -> Answer {
+    let answered = calendar::through(&server, move |server| async move {
+        calendar::answer(&server, id, &asked.remote, asked.answer).await
+    });
+    answered.await.map_err(calendar_failed)?;
+    Ok(Json(json!({})))
 }
 
 async fn body(State(server): State<Arc<Server>>, Path(id): Path<i64>) -> Answer {
@@ -1192,6 +1304,21 @@ mod tests {
             (Method::POST, "/api/reminders/undo", Some(json!([]))),
             (Method::PUT, "/api/reminders/1", Some(json!({"at": 1}))),
             (Method::DELETE, "/api/reminders/1", None),
+            (Method::GET, "/api/calendar?start=0&end=1", None),
+            (
+                Method::POST,
+                "/api/calendar",
+                Some(json!({"start": 0, "end": 1})),
+            ),
+            (Method::POST, "/api/events", Some(json!({}))),
+            (Method::GET, "/api/events/1", None),
+            (Method::PUT, "/api/events/1", Some(json!({}))),
+            (Method::DELETE, "/api/events/1", Some(json!({}))),
+            (
+                Method::POST,
+                "/api/events/1/answer",
+                Some(json!({"answer": "accepted", "remote": "e"})),
+            ),
             (Method::GET, "/api/mail/1", None),
             (Method::GET, "/api/mail/1/body", None),
             (Method::GET, "/api/mail/1/images", None),
@@ -1441,6 +1568,92 @@ mod tests {
         let none = json!({"ids": [id], "at": null});
         ask(Method::POST, "/api/reminders", Some(none)).await;
         assert_eq!(list().await, json!([]));
+    }
+
+    #[tokio::test]
+    async fn a_phone_shows_the_calendar() {
+        let dir = TestDir::new("calendar");
+        let (server, at) = start(&dir).await;
+        let code = server.devices.new_code(now_ms()).unwrap();
+        let credential = server.devices.pair(&code, "Phone", now_ms()).unwrap();
+        let ask = async |method, path: &str, body| ask(at, method, path, &credential, body).await;
+        let account = add_account(&server);
+        let week = async || {
+            ask(Method::GET, "/api/calendar?start=0&end=1000", None)
+                .await
+                .1
+        };
+        // A password opens no calendar.
+        let imap = json!({
+            "type": "imap", "username": "me@example.com",
+            "imap": {"host": "localhost", "port": 1, "security": "plain"},
+            "smtp": {"host": "localhost", "port": 1, "security": "plain"},
+        });
+        server
+            .engine
+            .store()
+            .set_account_config(account.id, &imap.to_string())
+            .unwrap();
+        let nothing = json!({"calendars": [], "accounts": [], "events": []});
+        assert_eq!(week().await, nothing);
+
+        let mine = spark_store::RemoteCalendar {
+            remote_id: "c".into(),
+            name: "Calendar".into(),
+            color: None,
+            is_default: true,
+            own: true,
+        };
+        let event = |start| spark_store::RemoteEvent {
+            remote_id: format!("e{start}"),
+            start,
+            end: start + 10,
+            data: json!({"title": "Standup", "start": start, "end": start + 10}).to_string(),
+        };
+        let calendar = {
+            let mut store = server.engine.store();
+            store.replace_calendars(account.id, &[mine]).unwrap();
+            let id = store.calendars().unwrap()[0].id;
+            let events = [event(5), event(2000)];
+            store.replace_events(id, 0, 3000, &events).unwrap();
+            id
+        };
+        let shown = week().await;
+        let calendars = &shown["calendars"];
+        assert_eq!(calendars[0]["color"], account.color);
+        assert_eq!(calendars[0]["own"], true);
+        let events = shown["events"].as_array().unwrap();
+        assert_eq!((events.len(), &events[0]["title"]), (1, &json!("Standup")));
+        let path = format!("/api/events/{}", events[0]["id"]);
+        let (_, one) = ask(Method::GET, &path, None).await;
+        assert_eq!(
+            (&one["calendar"], &one["start"]),
+            (&json!(calendar), &json!(5))
+        );
+        let (gone, _) = ask(Method::GET, "/api/events/99", None).await;
+        assert_eq!(gone, StatusCode::NOT_FOUND);
+
+        // What the editor sends, for a calendar that isn't there.
+        let draft = json!({
+            "calendar": 99, "title": "Lunch", "start": 1, "end": 2, "allDay": false,
+            "location": "", "notes": "", "attendees": [{"name": "", "address": "ana@example.com"}],
+            "reminder": 10, "showAs": "busy", "teams": false, "private": false,
+            "repeat": {"every": "week", "interval": 1, "weekdays": [2], "ends": {"kind": "never"}},
+        });
+        let made = json!({
+            "draft": draft, "zone": "America/Chicago", "span": {"start": 0, "end": 1000},
+        });
+        let (refused, why) = ask(Method::POST, "/api/events", Some(made)).await;
+        assert_eq!(refused, StatusCode::BAD_REQUEST);
+        assert_eq!(why["error"], "That calendar is no longer here.");
+        // Nor for an event that has another's id by now.
+        let how = |remote: &str| json!({"scope": "future", "remote": remote, "span": {"start": 0, "end": 1000}});
+        let (refused, _) = ask(Method::DELETE, &path, Some(how("e6"))).await;
+        assert_eq!(refused, StatusCode::NOT_FOUND);
+        // A password changes none.
+        let (refused, _) = ask(Method::DELETE, &path, Some(how("e5"))).await;
+        assert_eq!(refused, StatusCode::BAD_REQUEST);
+        assert_eq!(week().await["events"].as_array().unwrap().len(), 1);
     }
 
     #[tokio::test]
