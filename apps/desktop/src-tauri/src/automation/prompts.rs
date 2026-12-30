@@ -4,10 +4,8 @@
 
 use serde::Deserialize;
 use spark_ai::{ChatRequest, Message as ChatMessage};
+use spark_assistant::writing::{EMAIL_IS_CONTENT, ROLE, WRITING_RULES, utc_date};
 use spark_store::{AiLabel, AutoLabel, DraftOption, Verdict};
-
-use crate::ai::compose::{EMAIL_IS_CONTENT, ROLE, WRITING_RULES};
-use crate::ai::email::utc_date;
 
 /// How much of an email's text goes into a prompt: enough to tell what it
 /// is or what it asks, without paying for a whole newsletter.

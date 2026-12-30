@@ -47,12 +47,18 @@ export const known = new Map();
 
 /** The account whose mail the lists show; all of them without one. */
 let account = Number(localStorage.getItem("account")) || undefined;
+export const scope = () => account;
+
+/** Lists over the Inbox, which `take` what comes with it. */
+export const beside = [];
+/** The list a row was tapped in last. */
+let tapped;
 
 const query = (values) =>
   new URLSearchParams(Object.entries(values).filter(([, value]) => value !== undefined)).toString();
 
 /** A list on the page, whose rows stay as they are until something in them changes. */
-class List {
+export class List {
   /** `path` is where its mail comes from; `parts` puts it on the page. */
   constructor(box, path, parts) {
     Object.assign(this, { box, path, parts, slots: new Map(), rows: 40, turn: 0 });
@@ -60,15 +66,21 @@ class List {
       offers: (slot, side) => this.offers(slot, side),
       act: (slot, action, side) => this.act(slot, action.name, side),
       touched: (slot) => picked || this.name === "drafts" || prefetch(Number(slot.dataset.id)),
-      held: (slot) => (picked ? pick(slot) : startPicking(slot)),
+      held: this.picks && ((slot) => (picked ? pick(slot) : startPicking(slot))),
     });
     box.addEventListener("click", (e) => {
       const slot = e.target.closest(".slot");
-      if (!slot || !(picked || e.target.closest(".avatar"))) return;
+      if (slot) tapped = this;
+      if (!slot || !this.picks || !(picked || e.target.closest(".avatar"))) return;
       e.preventDefault();
       if (picked) pick(slot);
       else startPicking(slot);
     });
+  }
+
+  /** Whether several of its rows can be chosen. */
+  get picks() {
+    return true;
   }
 
   /** Brings it up to date. */
@@ -78,6 +90,10 @@ class List {
     const data = await ask("GET", path);
     // Another was asked for since, or something else.
     if (turn !== this.turn || path !== this.path()) return;
+    if (this === inbox) {
+      for (const list of beside) list.take(data);
+      delete data.brief;
+    }
     this.data = data;
     this.render();
   }
@@ -117,7 +133,7 @@ class List {
     const looks = JSON.stringify([row, this.accounts.get(row.account), this.accounts.size]);
     let slot = before.get(row.id);
     if (slot?.looks !== looks || slot.hidden) {
-      const made = el("div", "slot", mailRow(row, this.accounts, this.name === "drafts", (name) => this.act(made, name)));
+      const made = el("div", "slot", this.row(row, (name) => this.act(made, name)));
       slot = made;
       slot.dataset.id = row.id;
       slot.looks = looks;
@@ -128,6 +144,11 @@ class List {
     slot.classList.toggle("picked", !!picked?.has(row.id));
     this.slots.set(row.id, slot);
     return slot;
+  }
+
+  /** `row` as it shows; `act` does something to it. */
+  row(row, act) {
+    return mailRow(row, this.accounts, this.name === "drafts", act);
   }
 
   /** The list's name in the app's addresses. */
@@ -173,7 +194,7 @@ class List {
       if (leaves) {
         leaving.add(row.id);
         await leave(slot, side);
-        this.render();
+        redraw();
       }
       perform([row.id], change);
       return leaves;
@@ -184,14 +205,18 @@ class List {
   }
 }
 
+/** Which account a row is in, if there are several. */
+export function accountMark(row, accounts) {
+  const own = accounts.size > 1 && accounts.get(row.account);
+  if (!own) return undefined;
+  const mark = el("span", "account");
+  mark.style.background = own.color;
+  mark.title = own.label;
+  return mark;
+}
+
 /** `act` does one of `SCREENS` to it. */
 function mailRow(row, accounts, draft, act) {
-  const own = accounts.size > 1 && accounts.get(row.account);
-  const mark = own && el("span", "account");
-  if (mark) {
-    mark.style.background = own.color;
-    mark.title = own.label;
-  }
   const who = row.to === undefined ? row.from || "No sender" : `To: ${row.to || "nobody yet"}`;
   const code = row.code && Date.now() - row.at < CODE_MS && el("button", "code", icon("copy"), row.code);
   if (code) {
@@ -229,7 +254,7 @@ function mailRow(row, accounts, draft, act) {
         row.pinned && icon("pin", "Pinned"),
         row.muted && icon("mute", "Muted"),
         row.files && icon("clip", "Has attachments"),
-        mark,
+        accountMark(row, accounts),
         el("time", "", when(row.at)),
       ),
       // Names are easily made up.
@@ -263,7 +288,7 @@ const wanted = {};
 
 /** The cards that show only their heading, by name. */
 const FOLDED = "folded";
-const folded = new Set(JSON.parse(localStorage.getItem(FOLDED) ?? "[]"));
+export const folded = new Set(JSON.parse(localStorage.getItem(FOLDED) ?? "[]"));
 
 const inbox = new List(
   $("cards"),
@@ -311,22 +336,22 @@ function inboxCard({ card, total, rows }, slot) {
   return made;
 }
 
-/** Has a card show only its heading, or all of it again. */
-async function foldCard(card, made) {
+/** Has a card of `list` show only its heading, or all of it again. */
+export async function foldCard(card, made, list = inbox) {
   const shuts = !folded.has(card);
   const { activeElement } = document;
   const heading = made.firstElementChild.offsetHeight;
   if (shuts) {
     folded.add(card);
     // What's over the page is out of the way first.
-    const over = $("cards").querySelector(`.${card} h2`).getBoundingClientRect().top - made.getBoundingClientRect().top;
+    const over = list.box.querySelector(`.${card} h2`).getBoundingClientRect().top - made.getBoundingClientRect().top;
     if (over > 1) made.scrollIntoView({ block: "start" });
     made.querySelector(".fold").ariaExpanded = "false";
     await slide(made, made.offsetHeight, heading);
   } else folded.delete(card);
   localStorage.setItem(FOLDED, JSON.stringify([...folded]));
-  inbox.render();
-  const now = $("cards").querySelector(`.${card}`);
+  list.render();
+  const now = list.box.querySelector(`.${card}`);
   if (made.contains(activeElement)) now?.querySelector(".fold").focus({ preventScroll: true });
   if (!shuts && now) await slide(now, heading, now.offsetHeight);
 }
@@ -581,8 +606,8 @@ export function openInbox() {
   current = inbox;
 }
 
-/** The conversations in the list, in their order. */
-export const inOrder = () => (current.order ?? []).filter((id) => !leaving.has(id));
+/** The conversations in the list one was opened from, in their order. */
+export const inOrder = () => ((tapped ?? current).order ?? []).filter((id) => !leaving.has(id));
 
 /** Brings the lists up to date, after the server looked for new mail if `sync`. */
 export async function refreshLists({ sync = false } = {}) {
@@ -602,7 +627,7 @@ export async function refreshLists({ sync = false } = {}) {
 
 /** Shows the lists without what's `leaving`, before the server knows. */
 export function redraw() {
-  inbox.render();
+  for (const list of [inbox, ...beside]) list.render();
   if (current !== inbox) current.render();
 }
 

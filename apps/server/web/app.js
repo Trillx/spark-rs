@@ -1,6 +1,7 @@
 import { ACTIONS, SWIPES, onChange, toast } from "./actions.js";
 import { ASSISTANT, onChat, openAssistant, pickChat, showChats } from "./assistant.js";
-import { $, acts, ask, el, keepCredential, pref, problem, setPref, still, when } from "./common.js";
+import "./brief.js";
+import { $, acts, ask, el, keepCredential, pref, problem, server, setPref, still, when } from "./common.js";
 import { pullToRefresh } from "./gestures.js";
 import {
   badge,
@@ -296,6 +297,7 @@ async function load({ sync = false } = {}) {
     return;
   }
   version ??= state.version;
+  server.ai = state.ai;
   // The server was updated, so this page is an old one.
   if (state.version !== version && view === "inbox" && !picking()) return location.reload();
   $("install").hidden = $("pair").hidden = true;

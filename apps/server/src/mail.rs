@@ -527,6 +527,40 @@ fn shown_with(store: &Store, words: &Words, id: i64) -> Result<Option<(Message, 
     Ok(Some((opened, all)))
 }
 
+/// Of emails `ids`, those still in the Inbox: their conversations' rows, and
+/// whether the user has answered since.
+pub fn in_inbox(store: &Store, ids: &[i64]) -> Result<HashMap<i64, (Row, bool)>> {
+    let words = Words::new(store)?;
+    let mut here = HashMap::new();
+    for &id in ids {
+        let Some((m, all)) = shown_with(store, &words, id)? else {
+            continue;
+        };
+        if m.state != MessageState::Inbox {
+            continue;
+        }
+        let answers = |e: &Message| {
+            e.date > m.date && !gone(e) && words.own.contains(&e.from_address.to_lowercase())
+        };
+        let answered = all.iter().any(answers);
+        let row = words.row(&m, &all.iter().collect::<Vec<_>>());
+        here.insert(id, (row, answered));
+    }
+    Ok(here)
+}
+
+/// The unread emails in the Inbox of `id`'s conversation, oldest first.
+pub fn unread_with(store: &Store, id: i64) -> Result<Vec<Message>> {
+    let words = Words::new(store)?;
+    let screens = store.gatekeeper_mode()? == GatekeeperMode::BeforeInbox;
+    let mut all = store.conversation(id)?;
+    all.retain(|m| {
+        let waits = m.screening && screens;
+        m.unread && m.state == MessageState::Inbox && !waits && !words.is_draft(m)
+    });
+    Ok(all)
+}
+
 /// The conversation of email `id`; `None` if that's gone.
 pub fn conversation(store: &Store, id: i64) -> Result<Option<Conversation>> {
     let words = Words::new(store)?;

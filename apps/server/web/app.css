@@ -362,19 +362,19 @@ time {
 
 /* The lists: a card for each kind of mail in the Inbox, or for a time in the
    others, with a row for each conversation. */
-#cards .card,
+:is(#cards, #brief) .card,
 .rows {
   padding: 0;
   overflow: hidden;
 }
 
 /* Its heading stays while its rows go by, which a hidden overflow would keep it from. */
-#cards .card {
+:is(#cards, #brief) .card {
   overflow: clip;
   scroll-margin-top: var(--header, 52px);
 }
 
-#cards h2 {
+:is(#cards, #brief) h2 {
   position: sticky;
   z-index: 1;
   top: var(--header, 52px);
@@ -471,6 +471,173 @@ time {
   border: 0;
   background: none;
   color: var(--quiet);
+}
+
+/* "Catch me up", over the Inbox's cards. */
+#brief .fold > .icon:first-child {
+  background: var(--ai);
+}
+
+/* Not opened yet, it has nothing to fold. */
+#brief .fold:not([aria-expanded]) > .icon:last-child {
+  color: var(--primary);
+}
+
+.picking #brief {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.gist {
+  margin: 0;
+  padding: 12px 14px 10px;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.brief .thinks {
+  margin: 0;
+  padding: 14px;
+}
+
+.brief h3 {
+  margin: 0;
+  padding: 8px 14px 2px;
+  color: var(--quiet);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.mail.point {
+  align-items: center;
+  padding-right: 0;
+  font-size: 15px;
+  line-height: 1.35;
+}
+
+.point .who strong {
+  font-size: 14px;
+}
+
+.mail.point.unread::before {
+  top: calc(50% - 4px);
+}
+
+/* Marks what's beside it done. */
+.tick {
+  display: grid;
+  flex: none;
+  align-self: stretch;
+  place-items: center;
+  width: 52px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--quiet);
+}
+
+.tick .icon {
+  box-sizing: content-box;
+  width: 16px;
+  height: 16px;
+  padding: 5px;
+  border: 1.5px solid var(--line);
+  border-radius: 50%;
+}
+
+.tick:active .icon {
+  border-color: #1f9d46;
+  background: #1f9d46;
+  color: #ffffff;
+}
+
+/* What needn't be looked at, in one line until it's tapped. */
+.rest {
+  border-top: 1px solid var(--line);
+}
+
+.rest summary {
+  align-items: center;
+  padding: 10px 0 10px 22px;
+  font-size: 15px;
+  line-height: 1.35;
+}
+
+.rest .avatar {
+  background: light-dark(#e8eaee, #3a3e44);
+  color: var(--quiet);
+}
+
+.as-of {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 44px;
+  padding: 0 14px;
+  border-top: 1px solid var(--line);
+}
+
+.as-of .quiet {
+  font-size: 13px;
+}
+
+.as-of .plain {
+  flex: none;
+  min-height: 44px;
+  font-size: 15px;
+}
+
+.brief > .bad {
+  margin: 0;
+  padding: 12px 14px;
+}
+
+/* Rows that aren't there yet. */
+.coming > div {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px 12px 22px;
+}
+
+.coming span:first-child {
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+}
+
+.coming span:last-child {
+  flex: 1;
+}
+
+.coming i {
+  display: block;
+  width: 35%;
+  height: 10px;
+  margin: 6px 0;
+  border-radius: 5px;
+}
+
+.coming i:last-child {
+  width: 80%;
+}
+
+.coming > div:last-child {
+  opacity: 0.5;
+}
+
+.coming :is(i, span:first-child) {
+  background: light-dark(#e8eaee, #3a3e44);
+  animation: pales 1.3s ease-in-out infinite alternate;
+}
+
+@keyframes pales {
+  to {
+    opacity: 0.45;
+  }
 }
 
 .period {
@@ -909,7 +1076,8 @@ button.mail {
 }
 
 .asks form {
-  padding: 0 16px;
+  /* Room for the field's outline. */
+  padding: 4px 16px 0;
 }
 
 .choices {
@@ -936,6 +1104,7 @@ button.mail {
 
 #over button,
 #formats button,
+#polish .shut,
 .field button,
 #attached button {
   display: grid;
@@ -1199,21 +1368,84 @@ button.mail {
   border-radius: 10px;
 }
 
-#formats {
+/* Nothing can be typed while AI writes. */
+#editor[aria-busy="true"] {
+  caret-color: transparent;
+}
+
+#editor.blank[aria-busy="true"]::before {
+  content: "";
+}
+
+#bars {
   position: fixed;
   z-index: 2;
   right: 0;
   bottom: var(--keyboard, 0px);
   left: 0;
   display: none;
-  justify-content: space-between;
-  padding: 2px var(--right) calc(2px + var(--bottom)) var(--left);
+  padding: 2px 0 calc(2px + var(--bottom));
   border-top: 1px solid var(--line);
   background: var(--card);
 }
 
-[data-view="compose"] #formats {
+[data-view="compose"] #bars {
+  display: block;
+}
+
+#formats {
   display: flex;
+  justify-content: space-between;
+  padding: 0 var(--right) 0 var(--left);
+}
+
+/* There's one more than fits at full width. */
+#formats button {
+  flex: 0 1 44px;
+  min-width: 0;
+}
+
+#formats [data-does="polish"] .icon {
+  box-sizing: content-box;
+  padding: 6px;
+  border-radius: 50%;
+  background: var(--ai);
+  color: #ffffff;
+}
+
+/* What AI can do, from edge to edge. */
+#polish,
+.offers {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+#polish {
+  height: 44px;
+  padding: 0 var(--right) 0 calc(var(--left) - 8px);
+  animation: fade 0.18s ease-out;
+}
+
+:is(#polish, .offers)::-webkit-scrollbar {
+  display: none;
+}
+
+#polish .hint {
+  min-height: 36px;
+}
+
+#polish .thinks {
+  flex: 1;
+  margin: 0;
+  padding-left: 8px;
+}
+
+.offers {
+  margin: 0 calc(-1 * var(--right)) 12px calc(-1 * var(--left));
+  padding: 0 var(--right) 0 var(--left);
 }
 
 #formats [aria-pressed="true"] {
@@ -2162,10 +2394,10 @@ li.bad span {
 
 /* What comes all at once. */
 .rises {
-  animation: rise 0.35s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation: lift 0.35s cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
 
-@keyframes rise {
+@keyframes lift {
   from {
     opacity: 0;
     translate: 0 10px;
@@ -2297,7 +2529,7 @@ li.bad span {
 }
 
 .end > :is(.sources, .steps) {
-  animation: rise 0.25s ease-out;
+  animation: lift 0.25s ease-out;
   /* Clear of the box for the question, and the tabs. */
   scroll-margin: 70px 0 calc(var(--asker, 60px) + 76px + var(--bottom));
 }
@@ -2316,9 +2548,15 @@ li.bad span {
   display: none;
 }
 
-.next .hint {
+:is(.offers, #polish) .hint .icon {
+  width: 18px;
+  height: 18px;
+}
+
+:is(.next, .offers, #polish) .hint {
   display: flex;
   flex: none;
+  gap: 6px;
   align-items: center;
   padding: 0 16px;
   color: inherit;
@@ -2479,6 +2717,7 @@ li.bad span {
 
 @media (prefers-reduced-motion: reduce) {
   .thinks :is(.orb, .doing),
+  .coming *,
   .fresh,
   .rises,
   .end > :is(.sources, .steps) {

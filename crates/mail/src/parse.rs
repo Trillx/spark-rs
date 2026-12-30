@@ -214,18 +214,21 @@ pub fn automated_sender(address: &str) -> bool {
         || local.starts_with("notifications")
 }
 
+/// The lines of `text`, trimmed, without the replies quoted in it.
+pub fn unquoted(text: &str) -> impl Iterator<Item = &str> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('>'))
+        // "On Tue, Oct 21, 2026, Ana wrote:" starts the quote.
+        .take_while(|line| {
+            !line.ends_with("wrote:") || !(line.starts_with("On ") || line.contains(" wrote:"))
+        })
+}
+
 /// The first readable text, without quoted replies, on one line.
 pub fn snippet(text: &str) -> String {
     let mut out = String::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.starts_with('>') {
-            continue;
-        }
-        // "On Tue, Oct 21, 2026, Ana wrote:" starts the quote.
-        if line.ends_with("wrote:") && (line.starts_with("On ") || line.contains(" wrote:")) {
-            break;
-        }
+    for line in unquoted(text) {
         for word in line.split_whitespace() {
             if !out.is_empty() {
                 out.push(' ');

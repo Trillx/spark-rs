@@ -44,8 +44,11 @@ export const ask = async (method, path, body, signal) => (await request(method, 
 /** The server says something at least this often on a connection that's alive. */
 const SILENCE_MS = 25_000;
 
-/** What the server says on `path` as it says it, a line of JSON at a time, until `ends` (an AbortController) is aborted. */
-export async function* lines(path, ends) {
+/**
+ * What the server says on `path` as it says it, a line of JSON at a time,
+ * until `ends` (an AbortController) is aborted. With a `body`, that's sent there.
+ */
+export async function* lines(path, ends, body) {
   let late;
   const heard = () => {
     clearTimeout(late);
@@ -53,7 +56,8 @@ export async function* lines(path, ends) {
   };
   heard();
   try {
-    const reader = (await request("GET", path, undefined, ends.signal)).body.pipeThrough(new TextDecoderStream()).getReader();
+    const response = await request(body ? "POST" : "GET", path, body, ends.signal);
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
     let text = "";
     while (true) {
       const { value, done } = await reader.read();
@@ -137,6 +141,9 @@ export function icon(name, label) {
   }
   return svg;
 }
+
+/** What the server can do: whether it has an AI provider set up. */
+export const server = { ai: false };
 
 /** Settings of this device alone, by name. */
 const PREFS = {

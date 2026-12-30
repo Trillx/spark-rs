@@ -75,7 +75,7 @@ async function back(slot) {
  * `offers(slot, side)` has the two actions for a swipe to a side (1 is
  * right), as { icon, label, color }; `act(slot, action, side)` does one, and
  * resolves to whether the row left. `touched` hears of a finger on a row,
- * and `held` of one that stayed.
+ * and `held`, if there is one, of one that stayed.
  */
 export function rowGestures(box, { offers, act, touched, held }) {
   let drag;
@@ -95,12 +95,13 @@ export function rowGestures(box, { offers, act, touched, held }) {
       if (!slot || e.touches.length > 1 || slot.classList.contains("swiped")) return;
       const { clientX: x, clientY: y } = e.touches[0];
       drag = { slot, x, y, fixed: x < EDGE || x > innerWidth - EDGE };
-      drag.hold = setTimeout(() => {
+      const hold = () => {
         drop();
         heldAt = Date.now();
         navigator.vibrate?.(12);
         held(slot);
-      }, HOLD_MS);
+      };
+      if (held) drag.hold = setTimeout(hold, HOLD_MS);
       touched?.(slot);
     },
     { passive: true },

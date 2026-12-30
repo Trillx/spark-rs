@@ -22,6 +22,7 @@ use spark_store::{Account, Folder, Message, Store, now_ms};
 use tokio::sync::Notify;
 
 use crate::ai::Ai;
+use crate::brief::Briefs;
 use crate::devices::Devices;
 use crate::files::{JsonFile, Secrets};
 use crate::mail::{self, Badge};
@@ -108,6 +109,7 @@ pub struct Server {
     /// with their outbox ids, newest first.
     pub sent_keys: Mutex<VecDeque<(String, i64)>>,
     pub ai: Ai,
+    pub briefs: Briefs,
     secrets: Arc<Secrets>,
     settings: JsonFile,
     recent: JsonFile,
@@ -130,6 +132,7 @@ impl Server {
             uploads: Uploads::new(data.join("uploads")),
             sent_keys: Mutex::new(VecDeque::new()),
             ai: Ai::open(data, secrets.clone()),
+            briefs: Briefs::default(),
             secrets,
             settings: JsonFile::new(data.join("settings.json")),
             recent: JsonFile::new(data.join("recent.json")),

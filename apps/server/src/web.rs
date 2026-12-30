@@ -14,7 +14,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Extension, Json, Router};
-use futures_util::StreamExt;
+use futures_util::{Stream, StreamExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use spark_mail::draft::{Draft, MAX_ATTACHMENTS_BYTES};
@@ -25,11 +25,13 @@ use spark_store::{Decision, Folder, GatekeeperMode, NewTemplate, now_ms};
 use url::Url;
 
 use crate::ai::{Asked, Refused, Setup};
+use crate::brief;
 use crate::devices::Device;
 use crate::mail::{self, Card, Change, List, Was};
 use crate::push::{Note, Subscription};
 use crate::sync::{Server, Settings};
 use crate::write::Start;
+use crate::writing;
 
 /// An error, in words for the user.
 struct Failed(StatusCode, String);
@@ -81,6 +83,8 @@ pub fn app(server: Arc<Server>) -> Router {
         .route("/api/settings", put(settings))
         .route("/api/devices/{id}", delete(forget))
         .route("/api/inbox", get(inbox))
+        .route("/api/brief", post(catch_up).delete(put_brief_away))
+        .route("/api/brief/live", get(live_brief))
         .route("/api/list/{list}", get(list))
         .route("/api/folders", get(folders))
         .route("/api/search", get(search).post(search_servers))
@@ -109,6 +113,7 @@ pub fn app(server: Arc<Server>) -> Router {
         .route("/api/outbox/{id}/undo", post(undo_send))
         .route("/api/ai", get(ai).put(set_up_ai))
         .route("/api/ai/models", get(models))
+        .route("/api/ai/write", post(write_with_ai))
         .route("/api/chats", get(chats).post(ask_assistant))
         .route("/api/chats/{id}", get(chat).delete(delete_chat))
         .route("/api/chats/{id}/live", get(live))
@@ -175,6 +180,11 @@ const FILES: &[(&str, &str, &[u8])] = &[
         include_bytes!("../web/list.js"),
     ),
     (
+        "/brief.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../web/brief.js"),
+    ),
+    (
         "/reader.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../web/reader.js"),
@@ -188,6 +198,11 @@ const FILES: &[(&str, &str, &[u8])] = &[
         "/compose.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../web/compose.js"),
+    ),
+    (
+        "/polish.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../web/polish.js"),
     ),
     (
         "/outbox.js",
@@ -367,6 +382,7 @@ async fn state(State(server): State<Arc<Server>>, Extension(device): Extension<D
         "pushKey": server.pusher.public_key(),
         "pushEndpoint": device.push.map(|p| p.endpoint),
         "settings": server.settings()?,
+        "ai": server.ai.ready(),
         "gatekeeper": server.engine.store().gatekeeper_mode()?,
         "accounts": accounts,
         "devices": devices,
@@ -457,7 +473,18 @@ async fn inbox(
         let few = if card == Card::Seen { SEEN_ROWS } else { ROWS };
         wanted.and_then(|n| n.parse().ok()).unwrap_or(few)
     };
-    let cards = mail::inbox(&server.engine.store(), of.account, shown)?;
+    // A brief is about all that's unread.
+    let known = |card| match card {
+        Card::Seen => shown(card),
+        _ => usize::MAX,
+    };
+    let store = server.engine.store();
+    let mut cards = mail::inbox(&store, of.account, known)?;
+    let brief = server.brief(&store, of.account, &cards)?;
+    drop(store);
+    for view in &mut cards {
+        view.rows.truncate(shown(view.card));
+    }
     let stored = server.engine.store().accounts()?;
     let older = stored
         .iter()
@@ -470,7 +497,30 @@ async fn inbox(
         .transpose()?;
     Ok(Json(json!({
         "accounts": accounts(&server)?, "cards": cards, "older": older, "badge": badge,
+        "brief": brief,
     })))
+}
+
+async fn catch_up(State(server): State<Arc<Server>>, Json(asked): Json<brief::Asked>) -> Answer {
+    server.catch_up(asked)?;
+    Ok(Json(json!({})))
+}
+
+/// The brief being written, as it's written (`Server::brief_live`).
+async fn live_brief(State(server): State<Arc<Server>>, Query(of): Query<Of>) -> Response {
+    as_its_said(server.brief_live(of.account))
+}
+
+async fn put_brief_away(State(server): State<Arc<Server>>, Query(of): Query<Of>) -> Answer {
+    server.put_brief_away(of.account)?;
+    Ok(Json(json!({})))
+}
+
+/// Answers with lines of JSON, each sent as it comes.
+fn as_its_said(lines: impl Stream<Item = String> + std::marker::Send + 'static) -> Response {
+    let body = Body::from_stream(lines.map(Ok::<_, Infallible>));
+    let kind = [(header::CONTENT_TYPE, "application/x-ndjson")];
+    (kind, body).into_response()
 }
 
 #[derive(Deserialize)]
@@ -907,6 +957,14 @@ async fn models(State(server): State<Arc<Server>>) -> Answer {
     Ok(Json(json!(server.ai.models().await?)))
 }
 
+/// Text for the composer, as it's written.
+async fn write_with_ai(
+    State(server): State<Arc<Server>>,
+    Json(asked): Json<writing::Asked>,
+) -> Answer<Response> {
+    Ok(as_its_said(server.write_with_ai(asked).await?))
+}
+
 /// The chats with the AI Assistant, newest first.
 async fn chats(State(server): State<Arc<Server>>) -> Answer {
     Ok(Json(json!(server.ai.assistant.sessions())))
@@ -937,10 +995,7 @@ async fn live(
     State(server): State<Arc<Server>>,
     Path(id): Path<String>,
 ) -> Result<Response, Failed> {
-    let lines = server.answer_live(id).map_err(failed)?;
-    let body = Body::from_stream(lines.map(Ok::<_, Infallible>));
-    let kind = [(header::CONTENT_TYPE, "application/x-ndjson")];
-    Ok((kind, body).into_response())
+    Ok(as_its_said(server.answer_live(id).map_err(failed)?))
 }
 
 /// Stops the answer being written.
@@ -1061,6 +1116,9 @@ mod tests {
             (Method::PUT, "/api/settings", Some(json!({"notify": "off"}))),
             (Method::DELETE, "/api/devices/1", None),
             (Method::GET, "/api/inbox", None),
+            (Method::POST, "/api/brief", Some(json!({}))),
+            (Method::DELETE, "/api/brief", None),
+            (Method::GET, "/api/brief/live", None),
             (Method::GET, "/api/list/done", None),
             (Method::GET, "/api/folders", None),
             (Method::GET, "/api/search?q=a", None),
@@ -1110,6 +1168,7 @@ mod tests {
                 Some(json!({"preset": "custom", "baseUrl": "https://evil.example"})),
             ),
             (Method::GET, "/api/ai/models", None),
+            (Method::POST, "/api/ai/write", Some(json!({}))),
             (Method::GET, "/api/chats", None),
             (Method::POST, "/api/chats", Some(json!({"text": "Hi"}))),
             (Method::GET, "/api/chats/c1", None),
@@ -1399,7 +1458,8 @@ mod tests {
 
     /// An AI provider with OpenAI's API on a free port. Asked to mark mail
     /// done, it wants to; anything else gets two words, the second once
-    /// `go` says so.
+    /// `go` says so. Asked for a brief, it says the first email needs the
+    /// user, the second is good to know, and the rest can wait.
     async fn provider(go: Arc<tokio::sync::Notify>) -> SocketAddr {
         let chat = async move |headers: HeaderMap, Json(asked): Json<Value>| {
             assert_eq!(headers["authorization"], "Bearer sk-secret");
@@ -1427,6 +1487,23 @@ mod tests {
                 return delta(json!({"tool_calls": call}), json!("tool_calls"));
             }
             go.notified().await;
+            let ids: Vec<i64> = last["content"]
+                .as_str()
+                .unwrap_or_default()
+                .split("<email id=\"")
+                .skip(1)
+                .map(|email| email.split_once('"').unwrap().0.parse().unwrap())
+                .collect();
+            if let [first, second, rest @ ..] = &ids[..] {
+                let lines = [
+                    json!({"gist": "One needs you."}),
+                    json!({"needs": first, "text": "Asks about lunch"}),
+                    json!({"know": second, "text": "Is back"}),
+                    json!({"rest": rest, "text": "A sale"}),
+                ];
+                let lines = lines.map(|line| format!("{line}\n")).concat();
+                return delta(json!({"content": lines}), json!("stop"));
+            }
             delta(json!({"content": "Hello there"}), json!("stop"))
         };
         let models = async || Json(json!({"data": [{"id": "small"}, {"id": "big"}]}));
@@ -1560,6 +1637,120 @@ mod tests {
         let file = json!({"text": "Hi", "files": [file]});
         let (_, gone) = ask(Method::POST, "/api/chats", Some(file)).await;
         assert!(gone["error"].as_str().unwrap().contains("no longer here"));
+    }
+
+    #[tokio::test]
+    async fn a_phone_is_caught_up_and_helped_to_write() {
+        let dir = TestDir::new("brief");
+        let (server, at) = start(&dir).await;
+        let code = server.devices.new_code(now_ms()).unwrap();
+        let credential = server.devices.pair(&code, "Phone", now_ms()).unwrap();
+        let ask = async |method, path: &str, body| ask(at, method, path, &credential, body).await;
+        let account = add_account(&server);
+        let arrives = |uid: u32, from: &str, answers: Option<u32>| {
+            let incoming = spark_store::Incoming {
+                account_id: account.id,
+                mailbox: Some("INBOX".into()),
+                uid: Some(uid),
+                message_id: Some(format!("<{uid}@x>")),
+                in_reply_to: answers.map(|to| format!("<{to}@x>")),
+                from_address: from.into(),
+                subject: format!("Email {}", answers.unwrap_or(uid)),
+                text: "At noon?".into(),
+                unread: from != "me@example.com",
+                date: uid.into(),
+                ..Default::default()
+            };
+            let mut store = server.engine.store();
+            store.add_incoming(&incoming, false).unwrap();
+        };
+        // The newest comes first.
+        arrives(3, "ana@example.com", None);
+        arrives(2, "bo@example.com", None);
+        arrives(1, "shop@example.com", None);
+        let brief = async || ask(Method::GET, "/api/inbox", None).await.1["brief"].clone();
+        assert_eq!(brief().await, Value::Null, "there's no AI to ask");
+        let wanted = || Some(json!({"zone": "Asia/Tokyo"}));
+        let (status, _) = ask(Method::POST, "/api/brief", wanted()).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+
+        let go = Arc::new(tokio::sync::Notify::new());
+        let base = format!("http://{}/v1", provider(go.clone()).await);
+        let set_up =
+            json!({"preset": "custom", "baseUrl": base, "model": "big", "key": "sk-secret"});
+        ask(Method::PUT, "/api/ai", Some(set_up)).await;
+        assert_eq!(brief().await, json!({"fresh": 3, "kept": null}));
+
+        ask(Method::POST, "/api/brief", wanted()).await;
+        let now = brief().await;
+        assert_eq!(
+            (&now["fresh"], &now["kept"]["about"]),
+            (&json!(0), &json!(3))
+        );
+        assert_eq!(now["kept"]["state"], "writing");
+        let lines = async |path: &str, body: Option<Value>| {
+            let url = format!("http://{at}{path}");
+            let request = match body {
+                Some(body) => Client::new()
+                    .post(url)
+                    .header("Origin", format!("https://{at}"))
+                    .header("Content-Type", "application/json")
+                    .body(body.to_string()),
+                None => Client::new().get(url),
+            };
+            let answer = request.bearer_auth(&credential).send().await.unwrap();
+            let text = answer.text().await.unwrap();
+            let lines = text.lines().filter(|line| !line.is_empty());
+            let lines = lines.map(|line| serde_json::from_str(line).unwrap());
+            lines.collect::<Vec<Value>>()
+        };
+        let (said, ()) = tokio::join!(lines("/api/brief/live", None), async {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            go.notify_one();
+        });
+        assert_eq!(said[0]["state"], "writing");
+        let done = said.last().unwrap();
+        assert_eq!(
+            (&done["state"], &done["missed"]),
+            (&json!("done"), &json!(0))
+        );
+        assert_eq!(done["gist"], "One needs you.");
+        assert_eq!(done["items"][0]["address"], "ana@example.com");
+        assert_eq!(done["items"][0]["needs"], true);
+        assert_eq!(done["items"][1]["text"], "Is back");
+        assert_eq!(done["rest"]["rows"][0]["subject"], "Email 1");
+
+        // What the user sees to leaves it, however they do.
+        let bo = done["items"][1]["id"].clone();
+        let change = json!({"ids": [bo], "change": "done"});
+        let (_, was) = ask(Method::POST, "/api/mail", Some(change)).await;
+        arrives(4, "me@example.com", Some(3));
+        let kept = brief().await["kept"].clone();
+        assert_eq!((&kept["items"], &kept["handled"]), (&json!([]), &json!(2)));
+        ask(Method::POST, "/api/undo", Some(was["was"].clone())).await;
+        assert_eq!(brief().await["kept"]["items"][0]["id"], bo);
+
+        arrives(5, "ana@example.com", Some(3));
+        assert_eq!(brief().await["fresh"], 1);
+        ask(Method::DELETE, "/api/brief", None).await;
+        assert_eq!(brief().await, json!({"fresh": 0, "kept": null}));
+        assert!(lines("/api/brief/live", None).await.is_empty());
+
+        go.notify_one();
+        let shorter = json!({
+            "action": {"type": "rewrite", "text": "Hello over there", "how": "shorten"},
+            "account": account.id,
+        });
+        let written = lines("/api/ai/write", Some(shorter)).await;
+        assert_eq!(written[0]["data"]["text"], "Hello there");
+        assert_eq!(written[1]["event"], "done");
+        let (status, _) = ask(
+            Method::POST,
+            "/api/ai/write",
+            Some(json!({"action": {"type": "write", "instructions": " "}, "account": 1})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]

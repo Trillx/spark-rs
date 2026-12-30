@@ -59,7 +59,7 @@ export function sheet(title, items, { note, field, done } = {}) {
   document.body.append(dialog);
   dialog.showModal();
   // Not the first choice, which would look chosen.
-  if (!field) heading.focus();
+  (list.querySelector("input") ?? heading).focus();
   open = dialog;
   return new Promise((resolve) => {
     dialog.addEventListener("close", () => {

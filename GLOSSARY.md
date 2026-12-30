@@ -79,6 +79,10 @@ _Avoid_: Client, session
 The web app the server gives its devices: the lists, search, the reader, the composer, the AI Assistant and settings.
 _Avoid_: PWA, mobile app, webapp
 
+**Brief**:
+What Catch me up tells in the phone app: the unread emails that need the user, those good to know, and the rest in a line, written by AI.
+_Avoid_: Digest, summary (that's of one conversation)
+
 **Pairing code**:
 The code the server prints that lets one device in, once, for ten minutes.
 _Avoid_: Password, PIN, token

@@ -28,7 +28,7 @@ use crate::sync::{Server, short_note};
 
 /// How long a phone that's shown an answer goes without hearing anything, so
 /// it can tell a slow answer from a lost connection.
-const BEAT: Duration = Duration::from_secs(10);
+pub const BEAT: Duration = Duration::from_secs(10);
 /// How long what's written is gathered before it goes to a phone.
 const GATHER: Duration = Duration::from_millis(40);
 
@@ -178,14 +178,34 @@ impl Ai {
         settings.save(&self.data)
     }
 
-    /// The provider, with its key so that can be kept out of what the user reads.
-    fn client(&self, need_model: bool) -> Result<(AiClient, Option<String>), Refused> {
+    /// The provider and its key, if nothing is missing.
+    fn provider(&self, need_model: bool) -> Result<(ProviderConfig, Option<String>), Refused> {
         let settings = self.settings()?;
         let key = self.key(settings.preset)?;
-        if let Some(missing) = settings.missing(key.is_some(), need_model) {
-            return Err(Refused::NotSetUp(missing));
+        match settings.missing(key.is_some(), need_model) {
+            Some(missing) => Err(Refused::NotSetUp(missing)),
+            None => Ok((settings.config, key)),
         }
-        let client = AiClient::new(settings.config, key.clone()).map_err(|e| describe(&e))?;
+    }
+
+    /// Whether it can be asked something.
+    pub fn ready(&self) -> bool {
+        self.provider(true).is_ok()
+    }
+
+    /// The provider, with its key so that can be kept out of what the user reads.
+    pub fn client(&self, need_model: bool) -> Result<(AiClient, Option<String>), Refused> {
+        let (config, key) = self.provider(need_model)?;
+        let client = AiClient::new(config, key.clone()).map_err(|e| describe(&e))?;
+        Ok((client, key))
+    }
+
+    /// `client` for what the user waits for and takes little thinking.
+    pub fn quick_client(&self) -> Result<(AiClient, Option<String>), Refused> {
+        let (mut config, key) = self.provider(true)?;
+        // Not every model takes an effort.
+        config.effort = config.effort.map(|_| Effort::Low);
+        let client = AiClient::new(config, key.clone()).map_err(|e| describe(&e))?;
         Ok((client, key))
     }
 

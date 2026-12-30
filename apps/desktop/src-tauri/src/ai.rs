@@ -4,11 +4,7 @@
 //! learns whether one is stored.
 
 pub(crate) mod assistant;
-pub(crate) mod compose;
-pub(crate) mod email;
 pub(crate) mod keys;
-mod stream;
-mod summary;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -21,13 +17,13 @@ use tauri::async_runtime::JoinHandle;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 
-use crate::mailbox::Mailbox;
-use compose::{ComposeAction, Reference};
+use crate::mailbox::{Mailbox, Message};
 pub use keys::Keys;
-use spark_assistant::settings::{AiSettings, Preset};
 pub(crate) use spark_assistant::errors::{describe, redact};
-use stream::AiEvent;
-use summary::SummaryStyle;
+use spark_assistant::settings::{AiSettings, Preset};
+use spark_assistant::writing::{
+    AiEvent, ComposeAction, Email, Reference, SummaryStyle, compose_request, summary_request,
+};
 
 pub struct AiState {
     config_dir: PathBuf,
@@ -239,6 +235,18 @@ impl AiState {
     }
 }
 
+impl From<&Message> for Email {
+    fn from(m: &Message) -> Self {
+        Self {
+            from: m.from.clone(),
+            address: m.address.clone(),
+            at: m.timestamp,
+            subject: m.subject.clone(),
+            body: m.body.clone().unwrap_or_default(),
+        }
+    }
+}
+
 /// `None` until AI settings are saved for the first time.
 #[tauri::command]
 pub async fn get_ai_settings(state: State<'_, AiState>) -> Result<Option<AiSettingsView>, String> {
@@ -282,7 +290,7 @@ pub async fn summarize_message(
     on_event: Channel<AiEvent>,
 ) -> Result<(), String> {
     let mail = mailbox.with_body(&app, id).await?;
-    let request = summary::summary_request(&mail, style.unwrap_or_default());
+    let request = summary_request(&(&mail).into(), style.unwrap_or_default());
     let key = RunKey::Summary(id, window.unwrap_or(0));
     state.start(app, key, request, on_event);
     Ok(())
@@ -314,11 +322,14 @@ pub async fn compose_with_ai(
     on_event: Channel<AiEvent>,
 ) -> Result<(), String> {
     let email = match reference {
-        Some(r) => Some((mailbox.with_body(&app, r.id).await?, r.relation)),
+        Some(r) => {
+            let mail = mailbox.with_body(&app, r.id).await?;
+            Some((Email::from(&mail), r.relation))
+        }
         None => None,
     };
     let name = mailbox.user_name(account);
-    let request = compose::compose_request(
+    let request = compose_request(
         &action,
         email.as_ref().map(|(mail, relation)| (mail, *relation)),
         name.as_deref(),

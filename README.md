@@ -515,6 +515,12 @@ to Blocked in your mailbox, so it leaves your PC's Inbox too. An invitation show
 its event, to accept or decline right there, and newsletters have Unsubscribe on
 top.
 
+**Catch me up**, on top of the Inbox once an AI key is set up, reads what's
+unread and tells you in a few lines: first what needs you, then what's good to
+know, with the rest in one line. Each opens its email, and a swipe or its tick
+marks it Done, as in the lists. It stays as you left it while you work through it,
+and offers to add what came since.
+
 The pencil starts a new message, and Reply is under every email. Write with
 formatting, your signature, a template and files or photos attached, and send
 now or later; Undo takes a message back for the first seconds. One you leave
@@ -522,9 +528,15 @@ unfinished goes to Drafts, where your PC finds it too. Messages waiting for
 their time are in Folders, under Scheduled, and go out with your phone and PC
 off.
 
+AI writes with you, too. Under an email from someone, **Write a reply…** turns a
+few of your words into an answer, and Interested, Not interested and Thanks need
+none. While you write, the round button over the keyboard has Shorter,
+Friendlier, More formal, Fix spelling, Longer, Rephrase, and Say how… for
+anything else. They change the text you selected, or else all of it. Undo goes
+back a step at a time, and nothing is sent until you send it.
+
 **Assistant** is the AI Assistant your PC has, on your own AI key. Ask it to
-find things in your mail and calendar, sum up what's unread or read a photo or
-file you attach; its answers link to the emails they're based on. It writes
+find things in your mail and calendar, or to read a photo or file you attach; its answers link to the emails they're based on. It writes
 drafts for you to open and send, and asks before it changes anything. Ask AI
 under an open email asks about that one. You read an answer while it's being
 written. Under it are the emails it used, what it did to find out, Copy, and
@@ -532,7 +544,8 @@ what you might ask next. An answer goes on while the phone is locked, and a
 notification says when it's there. A new chat lists the last few to go on with,
 and the rest are under the clock. To set it up, open the gear's settings, paste
 your key under AI Assistant and tap Save. The server keeps its own copy of the
-key, encrypted: your PC's isn't used, and neither shows the other's chats.
+key, encrypted: your PC's isn't used, and neither shows the other's chats. Catch
+me up and writing with AI use that key as well.
 
 What you do reaches your PC through your mail servers, a few seconds later, and
 can be undone until then.

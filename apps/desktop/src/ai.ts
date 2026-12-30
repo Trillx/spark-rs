@@ -2,7 +2,7 @@ import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { announceSettingsChanged } from "./api";
 import type { AccountId, Message } from "./types";
 
-// Mirrors src-tauri/src/ai/*.rs and crates/ai. The API key goes in once and
+// Mirrors src-tauri/src/ai.rs, crates/assistant and crates/ai. The API key goes in once and
 // never comes back: the Rust side only reports whether one is stored.
 
 export type Preset = "anthropic" | "openai" | "custom";

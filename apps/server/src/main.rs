@@ -6,6 +6,8 @@ mod accounts;
 #[cfg(unix)]
 mod ai;
 #[cfg(unix)]
+mod brief;
+#[cfg(unix)]
 mod cli;
 #[cfg(unix)]
 mod devices;
@@ -29,6 +31,8 @@ mod terminal;
 mod web;
 #[cfg(unix)]
 mod write;
+#[cfg(unix)]
+mod writing;
 
 #[cfg(unix)]
 fn main() -> anyhow::Result<()> {

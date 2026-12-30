@@ -1,9 +1,10 @@
 // The reader: one conversation, and what's done with it.
 import { ACTIONS, bringUpToDate, decide, leaving, perform } from "./actions.js";
 import { showBody } from "./body.js";
-import { $, acts, ask, avatar, download, el, holdKeys, icon, pref, problem, size, when, writes } from "./common.js";
+import { $, acts, ask, avatar, download, el, holdKeys, icon, pref, problem, server, size, when, writes } from "./common.js";
 import { inviteCard } from "./invite.js";
 import { copyCode, inOrder, known, leaves, redraw, toolButton } from "./list.js";
+import { quickReplies, replyWithAi } from "./polish.js";
 import { askBlock, judge, judgeAway, unsubscribe } from "./senders.js";
 import { sheet } from "./sheet.js";
 
@@ -239,9 +240,21 @@ function showEnds() {
   ].map(([kind, label]) => writes(`${kind}-${last.id}`, "answer", icon(kind), label));
   ways[1].hidden = !answers.get(last.id);
   manyOn(last.id).then((many) => (ways[1].hidden = !many));
-  $("emails").querySelector(".ends").replaceChildren(...going, ...drafts, el("div", "answers", ...ways));
+  const quick = el("div", "offers", ...quickReplies((action) => replyWithAi(last.id, action)));
+  quick.hidden = true;
+  if (!going.length && !drafts.length) isForReply(last).then((is) => (quick.hidden = !is));
+  $("emails").querySelector(".ends").replaceChildren(...going, ...drafts, quick, el("div", "answers", ...ways));
   clearTimeout(looks);
   if (going.length) looks = setTimeout(() => refreshMail().catch(() => {}), GOING_MS);
+}
+
+const NO_REPLY = /^(?:no|do-?not)[-_.]?reply|^(?:notifications?|mailer-daemon)@/i;
+
+/** Whether `email` is one people answer, with AI at hand to do it. */
+async function isForReply({ id, address, own, waiting, blocked, unsubscribe: list }) {
+  if (!server.ai || own || waiting || blocked || list || NO_REPLY.test(address)) return false;
+  // An invitation has answers of its own.
+  return bodyOf(id).then(({ invite }) => !invite, () => false);
 }
 
 /** Whether emails went to several, for Reply all, once that's known. */

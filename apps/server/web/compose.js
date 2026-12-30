@@ -6,6 +6,7 @@ import { entryFor, isAddress, parseEntry, splitAddresses } from "./addresses.js"
 import { showBody } from "./body.js";
 import { $, acts, ask, avatar, el, icon, pref, problem, setPref, size, upload, whenDue } from "./common.js";
 import { askLater } from "./later.js";
+import { askedAt, onPolish, polish, resetPolish, typed, unpolished } from "./polish.js";
 import { conversationOf, refreshMail } from "./reader.js";
 import { sheet } from "./sheet.js";
 import { askTemplate, blanksIn, fillBlank, sureOfBlanks } from "./templates.js";
@@ -66,6 +67,7 @@ document.addEventListener("visibilitychange", () => document.hidden && keepNow()
 /** Opens the composer for `address`, or the message left there. */
 export async function openComposer(address) {
   if (message?.address === address) return;
+  const wanted = askedAt(address);
   await leaveComposer();
   const [, , to, kind = "compose", id] = WRITES.exec(address);
   const opened = (message = { address, key: crypto.randomUUID() });
@@ -83,6 +85,7 @@ export async function openComposer(address) {
     else message.draft = await start(kind, id && Number(id), to && decodeURIComponent(to));
     if (message !== opened) return;
     show();
+    relate(opened).catch(() => {});
     // As the editor has it, which writes HTML its own way.
     read();
     message.was ??= looks(message.draft);
@@ -92,7 +95,10 @@ export async function openComposer(address) {
       problem(new Error(message.problem));
       delete message.problem;
     }
-    if (kind === "draft") $("hold").blur();
+    if (wanted) {
+      if (editor.classList.contains("blank")) polish(wanted).catch(problem);
+      else say("You had started this reply already");
+    } else if (kind === "draft") $("hold").blur();
     else if (kind.startsWith("reply") || to) $("editor").focus({ preventScroll: true });
     else people.to.input.focus({ preventScroll: true });
   } catch (error) {
@@ -123,6 +129,26 @@ async function start(kind, id, to) {
   return draft;
 }
 
+/** Notes which email a message answers or passes on, for AI to go by. */
+async function relate(opened) {
+  const forwarded = /^forward-(\d+)$/.exec(opened.address);
+  const { replyTo } = opened.draft;
+  if (forwarded) opened.about = { id: Number(forwarded[1]), relation: "forward" };
+  if (forwarded || !replyTo) return;
+  opened.about = { id: replyTo, relation: "reply" };
+  const { emails } = await conversationOf(replyTo);
+  // More to say, after what the user said last.
+  if (emails.find((e) => e.id === replyTo)?.own) opened.about.relation = "followUp";
+}
+onPolish(
+  () => ({ account: message.draft.account, about: message.about, signed: !!message.draft.signature }),
+  () => {
+    blanksIn(editor);
+    showEmpty();
+    changed();
+  },
+);
+
 /** What a draft says, to tell if it changed. */
 const looks = ({ to, cc, bcc, subject, bodyHtml, attachments, signature, account }) =>
   JSON.stringify([to, cc, bcc, subject, bodyHtml, attachments, signature, account]);
@@ -148,6 +174,7 @@ export async function leaveComposer() {
 /** Takes the message out of the composer, as it is now. */
 function finish() {
   keepNow();
+  resetPolish();
   hideSuggestions();
   const left = { ...message, files, uploads: [...uploads] };
   message = undefined;
@@ -179,6 +206,7 @@ acts($("close"), "click", async () => {
     message.dropped = true;
   }
   if ((empty || message.dropped) && draft.draftId) await ask("DELETE", `/api/drafts/${draft.draftId}`);
+  resetPolish();
   message = undefined;
   forget();
   await leave();
@@ -544,6 +572,7 @@ const showEmpty = () =>
 
 editor.addEventListener("input", () => {
   showEmpty();
+  typed();
   changed();
   showCaret();
 });
@@ -573,7 +602,7 @@ function showCaret() {
     const { focusNode } = selection;
     bottom = (focusNode.nodeType === 1 ? focusNode : focusNode.parentElement).getBoundingClientRect().bottom;
   }
-  const under = bottom + 16 - $("formats").getBoundingClientRect().top;
+  const under = bottom + 16 - $("bars").getBoundingClientRect().top;
   if (under > 0) scrollBy(0, under);
 }
 
@@ -759,6 +788,7 @@ $("pick-files").addEventListener("change", () => {
 // ---- all of it ----
 
 function clear() {
+  resetPolish();
   for (const file of files) if (file.picture) URL.revokeObjectURL(file.picture);
   files = [];
   uploads = new Set();
@@ -809,7 +839,8 @@ function read() {
   const { draft } = message;
   for (const [name, field] of Object.entries(people)) draft[name] = field.text;
   draft.subject = $("subject").value;
-  draft.bodyHtml = editor.classList.contains("blank") ? undefined : editor.innerHTML;
+  const { html } = unpolished() || { html: editor.classList.contains("blank") ? "" : editor.innerHTML };
+  draft.bodyHtml = html || undefined;
   draft.body = "";
   draft.attachments = files.filter(isThere).map(plain);
 }

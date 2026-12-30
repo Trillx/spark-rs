@@ -8,11 +8,15 @@
 //! writes are drafts the user opens in the composer. Chats are saved
 //! (`sessions.rs`) so they can be picked up again.
 //!
+//! Beside the chats, AI writes in the composer and sums emails up
+//! (`writing.rs`), and says what's new in the Inbox (`brief.rs`).
+//!
 //! What it needs from the app it's in is `App`. The provider's settings
 //! (`settings.rs`) and what agents share with it (`mail_tools.rs`) are here
 //! too.
 
 mod attached;
+pub mod brief;
 pub mod clock;
 pub mod errors;
 pub mod mail_tools;
@@ -20,6 +24,7 @@ pub mod reader;
 mod sessions;
 pub mod settings;
 mod tools;
+pub mod writing;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
