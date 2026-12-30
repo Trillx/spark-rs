@@ -1,6 +1,6 @@
 // Shows notifications while the app is closed, and opens the app from its own
 // copy when the server can't be reached.
-const SHELL = "shell-4";
+const SHELL = "shell-5";
 const FILES = [
   "/",
   "/app.js",
@@ -17,6 +17,9 @@ const FILES = [
   "/markdown.js",
   "/assistant.js",
   "/provider.js",
+  "/invite.js",
+  "/senders.js",
+  "/templates.js",
   "/body.js",
   "/app.css",
   "/app.webmanifest",
@@ -60,7 +63,7 @@ addEventListener("push", (event) => {
 // Opens what a notification is about.
 addEventListener("notificationclick", (event) => {
   const { tag } = event.notification;
-  const open = /^(?:(?:mail|draft)-\d+|scheduled)$/.test(tag) ? `#${tag}` : "#";
+  const open = /^(?:(?:mail|draft)-\d+|scheduled|chat-\w+)$/.test(tag) ? `#${tag}` : "#";
   event.notification.close();
   event.waitUntil(
     clients.matchAll({ type: "window" }).then(([app]) => {

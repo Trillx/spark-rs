@@ -5,6 +5,7 @@ import { ACTIONS, asTree, decide, leaving, perform, say, swipeAction } from "./a
 import { during, leave, rowGestures, touching } from "./gestures.js";
 import { sheet } from "./sheet.js";
 import { prefetch } from "./reader.js";
+import { judge, judgeAway } from "./senders.js";
 
 const CARDS = {
   priority: "Priority",
@@ -27,7 +28,15 @@ export const LISTS = {
   sent: { label: "Sent", icon: "sent" },
   done: { label: "Done", icon: "done" },
   spam: { label: "Spam", icon: "spam" },
+  blocked: { label: "Blocked", icon: "block" },
   trash: { label: "Trash", icon: "delete" },
+};
+
+/** What a swipe does to a row in New senders: right, right further, and left. */
+const SCREENS = {
+  accept: { name: "accept", label: "Accept", icon: "newSenders" },
+  acceptDone: { name: "acceptDone", label: "Accept and Done", icon: "done" },
+  block: { name: "block", label: "Block", icon: "block" },
 };
 
 /** How long a sign-in code is worth a button. */
@@ -108,7 +117,8 @@ class List {
     const looks = JSON.stringify([row, this.accounts.get(row.account), this.accounts.size]);
     let slot = before.get(row.id);
     if (slot?.looks !== looks || slot.hidden) {
-      slot = el("div", "slot", mailRow(row, this.accounts, this.name === "drafts"));
+      const made = el("div", "slot", mailRow(row, this.accounts, this.name === "drafts", (name) => this.act(made, name)));
+      slot = made;
       slot.dataset.id = row.id;
       slot.looks = looks;
       slot.day = when(row.at);
@@ -127,6 +137,7 @@ class List {
 
   offers(slot, side) {
     const row = known.get(Number(slot.dataset.id));
+    if (row.waiting && !picked) return side > 0 ? [SCREENS.accept, SCREENS.acceptDone] : [SCREENS.block];
     const names = side > 0 ? ["right", "farRight"] : ["left", "farLeft"];
     return picked ? [] : names.map((name) => swipeAction(name, row, this.name));
   }
@@ -148,6 +159,13 @@ class List {
       location.hash = `reply-${row.id}`;
       return false;
     }
+    if (action in SCREENS) {
+      leaving.add(row.id);
+      await leave(slot, side);
+      const done = action === "acceptDone" && row.id;
+      judgeAway([row.id], action === "block" ? "blocked" : "accepted", { sender: row.address, done }).catch(problem);
+      return true;
+    }
     try {
       const change = await decide(action, [row.account]);
       if (change === undefined) return false;
@@ -166,7 +184,8 @@ class List {
   }
 }
 
-function mailRow(row, accounts, draft) {
+/** `act` does one of `SCREENS` to it. */
+function mailRow(row, accounts, draft, act) {
   const own = accounts.size > 1 && accounts.get(row.account);
   const mark = own && el("span", "account");
   if (mark) {
@@ -183,6 +202,17 @@ function mailRow(row, accounts, draft) {
       copyCode(row.code);
     });
   }
+  const screens = (row.waiting ? [SCREENS.accept, SCREENS.block] : []).map(({ name, label, icon: mark }) => {
+    const button = el("button", name, icon(mark), label);
+    button.ariaLabel = `${label} ${who}`;
+    button.addEventListener("click", (e) => {
+      if (picked) return;
+      e.preventDefault();
+      e.stopPropagation();
+      act(name);
+    });
+    return button;
+  });
   const made = el(
     "a",
     row.unread ? "mail unread" : "mail",
@@ -202,11 +232,14 @@ function mailRow(row, accounts, draft) {
         mark,
         el("time", "", when(row.at)),
       ),
+      // Names are easily made up.
+      row.waiting && el("span", "snippet", row.address),
       el("span", "subject", row.subject || "No subject"),
       row.until === undefined
-        ? el("span", "snippet", row.snippet)
+        ? !row.waiting && el("span", "snippet", row.snippet)
         : el("span", "snippet due", icon("snooze"), row.until ? whenDue(row.until) : "Someday"),
       code,
+      row.waiting && el("span", "screens", ...screens),
     ),
   );
   made.href = `#${draft ? "draft" : "mail"}-${row.id}`;
@@ -243,16 +276,18 @@ function inboxCard({ card, total, rows }, slot) {
   const staying = inbox.staying(rows);
   if (!staying.length) return "";
   const left = total - (rows.length - staying.length);
-  const all = el("button", "all", icon("done"));
-  all.ariaLabel = `Mark all ${left} in ${CARDS[card]} done`;
-  all.addEventListener("click", () => doneAll(card, left, made));
+  const screens = card === "newSenders";
+  const all = el("button", "all", icon(screens ? "more" : "done"));
+  all.ariaLabel = screens ? "Accept or block all" : `Mark all ${left} in ${CARDS[card]} done`;
+  if (screens) acts(all, "click", judgeAll);
+  else all.addEventListener("click", () => doneAll(card, left, made));
   const title = el(
     "h2",
     "",
     icon(card === "pinned" ? "pin" : card),
     CARDS[card],
     el("span", "total", left),
-    !["priority", "pinned", "newSenders"].includes(card) && all,
+    !["priority", "pinned"].includes(card) && all,
   );
   const made = el("section", `card ${card}`, title, ...staying.map(slot));
   if (rows.length < total) {
@@ -264,6 +299,21 @@ function inboxCard({ card, total, rows }, slot) {
     made.append(more);
   }
   return made;
+}
+
+/** Accepts or blocks everyone in New senders. */
+async function judgeAll() {
+  const decision = await sheet(
+    "Everyone in New senders",
+    [
+      { label: "Accept all", value: "accepted", icon: "newSenders" },
+      { label: "Block all", value: "blocked", icon: "block", danger: true },
+    ],
+    { note: "Mail from people you block goes to Blocked." },
+  );
+  if (!decision) return;
+  await judge(decision, { account });
+  await refreshLists();
 }
 
 async function doneAll(card, many, section) {

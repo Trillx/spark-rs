@@ -2,7 +2,9 @@
 import { ACTIONS, bringUpToDate, decide, leaving, perform } from "./actions.js";
 import { showBody } from "./body.js";
 import { $, acts, ask, avatar, download, el, holdKeys, icon, pref, problem, size, when, writes } from "./common.js";
+import { inviteCard } from "./invite.js";
 import { copyCode, inOrder, known, leaves, redraw, toolButton } from "./list.js";
+import { askBlock, judge, judgeAway, unsubscribe } from "./senders.js";
 import { sheet } from "./sheet.js";
 
 /** How many conversations and bodies are kept to show again at once. */
@@ -116,6 +118,8 @@ function show(id, conversation) {
     folded[0].before(all);
   }
   $("emails").append(el("div", "ends"));
+  $("emails").firstElementChild.after(el("div", "judged"));
+  showSenders();
   showEnds();
   showTools();
 }
@@ -135,8 +139,79 @@ function update(fresh) {
     if (!section.isConnected) after.before(section);
     after = section;
   }
+  showSenders();
   showEnds();
   showTools();
+}
+
+/** Asks about the senders who wait to be accepted, over their emails, and says who's blocked. */
+function showSenders() {
+  const senders = new Map();
+  for (const email of mail.emails) if (email.waiting || email.blocked) senders.set(email.address.toLowerCase(), email);
+  $("emails").querySelector(".judged").replaceChildren(...[...senders.values()].map(senderCard));
+}
+
+function senderCard({ from, address, domain, waiting }) {
+  const button = (name, label, mark, act) => {
+    const made = el("button", name, icon(mark), label);
+    acts(made, "click", act);
+    return made;
+  };
+  const accept = async (who, done) => {
+    if (done) return away("accepted", { ...who, done });
+    await judge("accepted", who);
+    await Promise.all([refreshMail(), bringUpToDate()]);
+  };
+  const more = el("button", "", icon("more"));
+  more.ariaLabel = `More about ${from || address}`;
+  acts(more, "click", async () => {
+    const act = await sheet(
+      from || address,
+      [
+        { label: "Accept and Done", value: () => accept({ sender: address }, opened), icon: "done" },
+        domain && { label: `Accept everyone at ${domain}`, value: () => accept({ domain }), icon: "people" },
+        domain && { label: `Block everyone at ${domain}`, value: () => away("blocked", { domain }), icon: "block", danger: true },
+      ],
+      { note: address },
+    );
+    await act?.();
+  });
+  const buttons = waiting
+    ? [
+        button("accept", "Accept", "newSenders", () => accept({ sender: address })),
+        button("block", "Block", "block", () => away("blocked", { sender: address })),
+        more,
+      ]
+    : [button("accept", "Unblock", "newSenders", () => accept({ sender: address }))];
+  return el(
+    "section",
+    "card sender",
+    avatar(from, address.toLowerCase()),
+    el(
+      "div",
+      "",
+      el("strong", "", from || address),
+      el("span", "quiet", address),
+      el("span", "quiet", waiting ? "New sender. Do you want their mail?" : "You blocked this sender."),
+    ),
+    el("div", "screens", ...buttons),
+  );
+}
+
+/** Blocks senders, or accepts them with the conversation done: it leaves its list, and the reader. */
+async function away(decision, who) {
+  const id = opened;
+  const [, after] = around();
+  conversations.clear();
+  order = order.filter((other) => other !== id);
+  judgeAway([id], decision, who).catch(problem);
+  go(pref("after") === "next" ? after : undefined);
+}
+
+/** Asks whether to block who wrote `email`, and does. */
+async function block(email) {
+  const who = await askBlock(email);
+  if (who) await away("blocked", who);
 }
 
 /** How long until an answer that's on its way out is looked at again. */
@@ -230,13 +305,24 @@ async function fill(inside, email) {
     if (body.cc.length) addresses.push(`Cc ${body.cc.join(", ")}`);
     const code = email.code && el("button", "code", icon("copy"), `Copy ${email.code}`);
     code?.addEventListener("click", () => copyCode(email.code));
+    const list = email.unsubscribe && !email.own && el("button", "plain unsubscribe", icon("unsubscribe"), "Unsubscribe");
+    if (list) acts(list, "click", () => unsubscribe(email));
     const more = el("button", "about", icon("more"));
     more.ariaLabel = `Answer ${email.from || "this email"}`;
     acts(more, "click", () => answer(email));
     inside.replaceChildren(
-      ...[el("div", "over", el("p", "quiet addresses", addresses.join("\n")), more), code].filter(Boolean),
+      ...[el("div", "over", el("p", "quiet addresses", addresses.join("\n")), more), code, list].filter(Boolean),
     );
-    showBody(inside, email.id, body);
+    if (body.invite) {
+      // The event says what the email would.
+      const whole = el("button", "plain", "Show the email");
+      const under = el("div");
+      whole.addEventListener("click", () => {
+        whole.remove();
+        showBody(under, email.id, body);
+      });
+      inside.append(inviteCard(email.id, body.invite), whole, under);
+    } else showBody(inside, email.id, body);
     inside.append(...body.files.map((file, i) => fileButton(email.id, file, i)));
   } catch (error) {
     inside.replaceChildren(...failed(error, () => fill(inside, email)));
@@ -244,15 +330,18 @@ async function fill(inside, email) {
 }
 
 /** Asks how to answer `email`. */
-async function answer({ id, from, address }) {
+async function answer(email) {
+  const { id, from, address, own, waiting, blocked } = email;
   const many = await manyOn(id);
   const to = await sheet(from || address, [
     { label: "Reply", value: `reply-${id}`, icon: "reply", types: true },
     many && { label: "Reply all", value: `replyAll-${id}`, icon: "replyAll", types: true },
     { label: "Forward", value: `forward-${id}`, icon: "forward", types: true },
     { label: "New message to them", value: `compose-${encodeURIComponent(address)}`, icon: "compose", types: true },
+    !own && !waiting && !blocked && { label: "Block sender…", value: "block", icon: "block" },
   ]);
-  if (to) location.hash = to;
+  if (to === "block") await block(email);
+  else if (to) location.hash = to;
 }
 
 /** An attachment. Phones open and save it from their share sheet, which they
@@ -319,6 +408,7 @@ function showTools() {
     }),
     toolButton("assistant", () => void (location.hash = `assistant-${mail.emails.at(-1).id}`), "Ask AI"),
     toolButton("more", async () => {
+      const from = mail.emails.findLast((e) => !e.own);
       const action = await sheet(mail.subject || "No subject", [
         mail.pinned ? { label: "Unpin", value: "unpin", icon: "unpin" } : { label: "Pin", value: "pin", icon: "pin" },
         { label: "Mark unread", value: "unread", icon: "unread" },
@@ -328,8 +418,12 @@ function showTools() {
           ? { label: "Unmute", value: "unmute", icon: "unmute" }
           : { label: "Mute", value: "mute", icon: "mute", detail: "No more notifications" },
         !["inbox", "done", "deleted"].includes(state) && { label: "Move to Inbox", value: "inbox", icon: "inbox" },
+        from?.unsubscribe && { label: "Unsubscribe…", value: "unsubscribe", icon: "unsubscribe" },
+        from && !from.waiting && !from.blocked && { label: "Block sender…", value: "block", icon: "block" },
       ]);
-      if (action) await actOn(action);
+      if (action === "unsubscribe") await unsubscribe(from);
+      else if (action === "block") await block(from);
+      else if (action) await actOn(action);
     }),
   );
 }

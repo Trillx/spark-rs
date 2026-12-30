@@ -499,18 +499,25 @@ it with its attachments. Fingers do the rest:
 - **Pull down** to look for new mail now.
 - The check on a card marks everything in it done.
 
+People who write for the first time wait in New senders: swipe right to accept
+one, or left to block them, or use the buttons. Mail from someone you block goes
+to Blocked in your mailbox, so it leaves your PC's Inbox too. An invitation shows
+its event, to accept or decline right there, and newsletters have Unsubscribe on
+top.
+
 The pencil starts a new message, and Reply is under every email. Write with
-formatting, your signature and files or photos attached, and send now or later;
-Undo takes a message back for the first seconds. One you leave unfinished goes
-to Drafts, where your PC finds it too. Messages waiting for their time are in
-Folders, under Scheduled, and go out with your phone and PC off.
+formatting, your signature, a template and files or photos attached, and send
+now or later; Undo takes a message back for the first seconds. One you leave
+unfinished goes to Drafts, where your PC finds it too. Messages waiting for
+their time are in Folders, under Scheduled, and go out with your phone and PC
+off.
 
 **Assistant** is the AI Assistant your PC has, on your own AI key. Ask it to
 find things in your mail and calendar, sum up what's unread or read a photo or
 file you attach; its answers link to the emails they're based on. It writes
 drafts for you to open and send, and asks before it changes anything. Ask AI
 under an open email asks about that one. An answer goes on while the phone is
-locked, and past chats stay under the clock. To set it up, open the gear's
+locked, and a notification says when it's there. Past chats stay under the clock. To set it up, open the gear's
 settings, paste your key under AI Assistant and tap Save. The server keeps its
 own copy of the key, encrypted: your PC's isn't used, and neither shows the
 other's chats.
@@ -522,9 +529,9 @@ The desktop app syncing with the server comes later. Until then the desktop app
 stays in charge of your mailbox: the server sends only what you write on the
 phone, and changes only what you do there. Your rules don't run on it yet, so
 mail a rule files away notifies too. What only spark-rs knows (snooze, Set
-Aside, muted conversations, reminders, Priority and new-sender decisions) is as
-it was when you brought the mailbox over, and what you snooze, set aside or mute
-on the phone stays in the Inbox on your PC.
+Aside, muted conversations, reminders, Priority, templates and whom you accepted
+or blocked) is as it was when you brought the mailbox over, and what you snooze,
+set aside or mute on the phone stays in the Inbox on your PC.
 
 On that computer, run:
 
@@ -550,8 +557,9 @@ server, run the line above again.
 
 Its settings (the gear) pick what notifies (mail from people, Priority mail, all
 or nothing), what the number on the app's icon counts, the assistant's AI
-provider, what swipes do and how long you can undo sending, and list recent
-notifications, your accounts and the devices that are let in. On the server,
+provider, where mail from new senders waits, what swipes do and how long you can
+undo sending, and list recent notifications, your accounts and the devices that
+are let in. On the server,
 `spark-server add` adds a mail account, `spark-server pair` lets in another
 device, and `spark-server devices` and `spark-server forget <number>` list them
 and lock one out. `journalctl --user -u spark-server` has its log.

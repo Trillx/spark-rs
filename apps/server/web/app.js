@@ -1,5 +1,5 @@
 import { ACTIONS, SWIPES, onChange, toast } from "./actions.js";
-import { ASSISTANT, onChat, openAssistant, showChats } from "./assistant.js";
+import { ASSISTANT, onChat, openAssistant, pickChat, showChats } from "./assistant.js";
 import { $, acts, ask, el, keepCredential, pref, problem, setPref, still, when } from "./common.js";
 import { pullToRefresh } from "./gestures.js";
 import {
@@ -30,6 +30,8 @@ const installed = navigator.standalone || matchMedia("(display-mode: standalone)
 /** An email's address in the app, which its notification has for a tag. */
 const MAIL = /^mail-(\d+)$/;
 const LIST = /^list-(.+)$/;
+/** A chat's, for the notification of its answer. */
+const CHAT = /^chat-(\w+)$/;
 /** The notifications that open something. */
 const OPENS = /^(?:(?:mail|draft)-\d+|scheduled)$/;
 /** The ones about an email that didn't go out. */
@@ -84,6 +86,7 @@ function showPush(on) {
 
 function showSettings() {
   $("notify").value = state.settings.notify;
+  $("gatekeeper").value = state.gatekeeper;
   $("badge").value = state.settings.badge;
   $("recent").replaceChildren(
     ...state.recent.map(({ title, body, at, tag }) => {
@@ -185,7 +188,12 @@ let sliding;
 
 /** Opens the view the address says, sliding it in from where it is. */
 function route() {
-  const address = location.hash.slice(1);
+  let address = location.hash.slice(1);
+  if (CHAT.test(address)) {
+    pickChat(CHAT.exec(address)[1]);
+    address = "assistant";
+    history.replaceState(history.state, "", "#assistant");
+  }
   let way = "forward";
   if (view) scrolled.set(trail.at(-1), scrollY);
   if (replacing || !trail.length) {
@@ -308,8 +316,11 @@ async function load({ sync = false } = {}) {
   showPush(on);
 }
 
-/** `load`, with what went wrong shown. */
-const refresh = () => load().then(() => problem(), problem);
+/** `load`, with what went wrong shown. What went wrong elsewhere meanwhile stays. */
+function refresh(options) {
+  const before = $("problem").textContent;
+  return load(options).then(() => $("problem").textContent === before && problem(), problem);
+}
 
 $("name").value = ios ? (/iPhone/.test(navigator.userAgent) ? "iPhone" : "iPad") : "";
 acts($("pair"), "submit", async () => {
@@ -338,6 +349,10 @@ acts($("test"), "click", async () => {
 const settings = () => ask("PUT", "/api/settings", { notify: $("notify").value, badge: $("badge").value });
 acts($("notify"), "change", settings);
 acts($("badge"), "change", settings);
+acts($("gatekeeper"), "change", async () => {
+  await ask("PUT", "/api/gatekeeper", { mode: $("gatekeeper").value });
+  await refreshLists();
+});
 
 for (const name of ["right", "farRight", "left", "farLeft"]) {
   const choices = SWIPES.map((action) => new Option(ACTIONS[action]?.label ?? "Nothing", action));
@@ -383,7 +398,7 @@ onChange(() => refresh(), redraw);
 pullToRefresh(
   $("pull"),
   () => ["inbox", "list", "scheduled", "folders"].includes(view) && !picking() && !document.querySelector("dialog"),
-  () => load({ sync: true }).then(() => problem(), problem),
+  () => refresh({ sync: true }),
 );
 
 if (canPush) {

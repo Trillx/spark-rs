@@ -35,6 +35,10 @@ async function request(method, path, body, signal) {
   return response;
 }
 
+/** Tells the server something as the page goes to sleep, which can't wait for an answer. */
+export const tell = (path) =>
+  fetch(path, { method: "POST", headers: { Authorization: bearer() }, keepalive: true }).catch(() => {});
+
 export const ask = async (method, path, body, signal) => (await request(method, path, body, signal)).json();
 
 export const download = async (path) => (await request("GET", path)).blob();

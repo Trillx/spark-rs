@@ -252,6 +252,14 @@ impl Invite {
         serde_json::from_str(json).ok()
     }
 
+    /// The card of an email with `stored` for its invite, for the account
+    /// `me`. `rsvp` is the answer kept with it. `None` for a listing's mere
+    /// hint of an invite, without its calendar text.
+    pub fn stored_card(stored: Option<&str>, me: &str, rsvp: Option<&str>) -> Option<Card> {
+        let invite = Self::from_json(stored?).filter(|i| !i.ics.is_empty())?;
+        Some(invite.card(me, rsvp.and_then(Answer::parse)))
+    }
+
     /// The card for the account `me` (its address), with `sent`, the
     /// answer already sent from here.
     pub fn card(&self, me: &str, sent: Option<Answer>) -> Card {

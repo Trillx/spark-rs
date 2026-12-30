@@ -1200,6 +1200,8 @@ fn version_23_databases_gain_the_reply_queue() {
                  ALTER TABLE reminders DROP COLUMN due_at;
                  DROP TABLE sent_copies;
                  ALTER TABLE messages DROP COLUMN auto_reply;
+                 ALTER TABLE gatekeeper_senders DROP COLUMN decided_at;
+                 ALTER TABLE gatekeeper_domains DROP COLUMN decided_at;
                  PRAGMA user_version = 23;",
             )
             .unwrap();
@@ -1354,6 +1356,8 @@ fn version_24_databases_gain_server_versions() {
              ALTER TABLE reminders DROP COLUMN due_at;
              DROP TABLE sent_copies;
              ALTER TABLE messages DROP COLUMN auto_reply;
+             ALTER TABLE gatekeeper_senders DROP COLUMN decided_at;
+             ALTER TABLE gatekeeper_domains DROP COLUMN decided_at;
              PRAGMA user_version = 24;",
         )
         .unwrap();

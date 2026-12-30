@@ -8,6 +8,7 @@ import { $, acts, ask, avatar, el, icon, pref, problem, setPref, size, upload, w
 import { askLater } from "./later.js";
 import { conversationOf, refreshMail } from "./reader.js";
 import { sheet } from "./sheet.js";
+import { askTemplate, blanksIn, fillBlank, sureOfBlanks } from "./templates.js";
 
 const TITLES = { compose: "New message", reply: "Reply", replyAll: "Reply all", forward: "Forward", draft: "Draft" };
 /** What opens the composer, by its address in the app. */
@@ -193,6 +194,7 @@ const MENTIONS =
 async function sure() {
   const { subject, attachments } = message.draft;
   const anyway = [{ label: "Send anyway", value: true, icon: "sent" }];
+  if (!(await sureOfBlanks(editor))) return false;
   if (!subject.trim() && !(await sheet("Send it without a subject?", anyway))) {
     $("subject").focus();
     return false;
@@ -593,20 +595,54 @@ for (const button of $("formats").children) {
 }
 acts($("formats").querySelector('[data-does="attach"]'), "click", () => $("pick-files").click());
 acts($("formats").querySelector('[data-does="signature"]'), "click", askSignature);
-acts($("formats").querySelector('[data-does="link"]'), "click", async () => {
+/** Where the caret is in the message, to go back to: a sheet takes it away. */
+function caret() {
   const selection = getSelection();
   const range = selection.rangeCount && editor.contains(selection.focusNode) && selection.getRangeAt(0).cloneRange();
+  return () => {
+    editor.focus();
+    if (!range) return;
+    selection.removeAllRanges();
+    selection.addRange(range);
+  };
+}
+
+acts($("formats").querySelector('[data-does="template"]'), "click", async () => {
+  if (!senders) await showSenders();
+  const back = caret();
+  read();
+  const { draft } = message;
+  const opened = message;
+  const [first] = people.to.entries;
+  const template = await askTemplate({
+    recipient: first && parseEntry(first),
+    mine: senders.accounts.find((a) => a.id === draft.account)?.name ?? "",
+    written: draft.bodyHtml && { subject: draft.subject, html: draft.bodyHtml },
+  });
+  if (!template || message !== opened) return;
+  back();
+  document.execCommand("insertHTML", false, template.html);
+  if (!$("subject").value.trim()) $("subject").value = template.subject;
+  blanksIn(editor);
+  showEmpty();
+  changed();
+});
+editor.addEventListener("click", async (e) => {
+  if (!(await fillBlank(e).catch(problem))) return;
+  showEmpty();
+  changed();
+});
+
+acts($("formats").querySelector('[data-does="link"]'), "click", async () => {
+  const selection = getSelection();
+  const back = caret();
   const typed = await sheet("Add a link", [], {
     field: { type: "text", inputMode: "url", autocapitalize: "off", label: "Address", placeholder: "example.com" },
     done: "Add",
   });
   if (!typed?.trim()) return;
   const url = /^(?:https?:\/\/|mailto:|tel:)/i.test(typed.trim()) ? typed.trim() : `https://${typed.trim()}`;
-  editor.focus();
-  if (range) {
-    selection.removeAllRanges();
-    selection.addRange(range);
-  }
+  back();
   if (selection.isCollapsed) {
     const link = Object.assign(el("a", "", typed.trim()), { href: url });
     document.execCommand("insertHTML", false, `${link.outerHTML}&nbsp;`);
@@ -747,6 +783,7 @@ function show() {
   $("subject").value = draft.subject;
   if (draft.bodyHtml) editor.innerHTML = draft.bodyHtml;
   else editor.replaceChildren(...(draft.body ? draft.body.split("\n").map((line) => el("div", "", line || el("br"))) : []));
+  blanksIn(editor);
   files = draft.attachments.map((file) => ({ ...file }));
   showFiles();
   showSignature();

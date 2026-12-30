@@ -4,6 +4,8 @@
 //! user's colleagues, people they've written to, and a few big companies.
 //! The mode decides whether new senders are screened at all.
 
+use std::collections::HashSet;
+
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -112,6 +114,14 @@ CREATE TABLE settings (
 INSERT INTO gatekeeper_senders (address, status)
     SELECT address, MAX(status) FROM senders GROUP BY address;
 DROP TABLE senders;
+";
+
+/// Version 35: when each decision was made in this copy of the mailbox
+/// (Unix ms): 0 for one that came with the copy (`Store::copy`), or was made
+/// before this was kept.
+pub(crate) const SCHEMA_DECIDED_AT: &str = "
+ALTER TABLE gatekeeper_senders ADD COLUMN decided_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE gatekeeper_domains ADD COLUMN decided_at INTEGER NOT NULL DEFAULT 0;
 ";
 
 /// After `SCHEMA_GATEKEEPER`: stored mail follows the decisions, now that
@@ -312,10 +322,11 @@ impl Store {
             match change.decision {
                 Some(decision) => tx.execute(
                     &format!(
-                        "INSERT INTO {table} ({column}, status) VALUES (?1, ?2)
-                         ON CONFLICT ({column}) DO UPDATE SET status = excluded.status"
+                        "INSERT INTO {table} ({column}, status, decided_at) VALUES (?1, ?2, ?3)
+                         ON CONFLICT ({column}) DO UPDATE SET
+                            status = excluded.status, decided_at = excluded.decided_at"
                     ),
-                    params![key, decision.as_str()],
+                    params![key, decision.as_str(), now],
                 )?,
                 None => tx.execute(&format!("DELETE FROM {table} WHERE {column} = ?1"), [&key])?,
             };
@@ -337,6 +348,22 @@ impl Store {
         tx.commit()?;
         undo.reverse();
         Ok(undo)
+    }
+
+    /// The mail of `account_id` waiting to move to Blocked on the mail server
+    /// for a decision made in this copy of the mailbox, not one that came
+    /// with it.
+    pub fn blocked_here(&self, account_id: i64) -> Result<HashSet<i64>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT m.id FROM messages m
+             LEFT JOIN gatekeeper_senders s ON s.address = m.from_address
+             LEFT JOIN gatekeeper_domains d
+                ON d.domain = substr(m.from_address, instr(m.from_address, '@') + 1)
+             WHERE m.account_id = ?1 AND m.changed_at != 0 AND m.state = 'blocked'
+               AND CASE WHEN s.address IS NULL THEN d.status = 'blocked' AND d.decided_at != 0
+                        ELSE s.status = 'blocked' AND s.decided_at != 0 END",
+        )?;
+        stmt.query_map([account_id], |r| r.get(0))?.collect()
     }
 
     /// Accepts someone without asking, e.g. someone the user wrote to,

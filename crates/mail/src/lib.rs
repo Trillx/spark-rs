@@ -23,6 +23,7 @@ pub mod sending;
 pub mod sign_in_code;
 pub mod signature;
 pub mod smtp;
+pub mod template;
 pub mod tls;
 pub mod trackers;
 pub mod unsubscribe;

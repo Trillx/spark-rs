@@ -1,7 +1,7 @@
 //! Templates for Settings and the composer, kept in the store like
 //! signatures, so the demo mailbox has them too.
 
-use spark_mail::signature;
+use spark_mail::template::clean;
 use spark_store::{NewTemplate, Template, now_ms};
 use tauri::State;
 
@@ -23,12 +23,12 @@ pub fn save_template(
     subject: String,
     html: String,
 ) -> Result<Template, String> {
-    let (name, html, body) = clean(&name, &html)?;
+    let kept = clean(&name, &html).map_err(text)?;
     let new = NewTemplate {
-        name: &name,
+        name: &kept.name,
         subject: subject.trim(),
-        html: &html,
-        text: &body,
+        html: &kept.html,
+        text: &kept.text,
     };
     let store = mailbox.live.engine.store();
     match id {
@@ -75,46 +75,4 @@ pub fn template_used(mailbox: State<'_, Mailbox>, id: i64) -> Result<(), String>
         .store()
         .template_used(id, now_ms())
         .map_err(text)
-}
-
-/// The name, the cleaned HTML and its text; an error says what's missing.
-fn clean(name: &str, html: &str) -> Result<(String, String, String), String> {
-    let name = name.trim();
-    if name.is_empty() {
-        return Err("Give the template a name.".into());
-    }
-    let html = signature::sanitize_template(html);
-    let body = signature::body_text(&html);
-    if body.is_empty() && !html.contains("<img") {
-        return Err("Write the template first.".into());
-    }
-    Ok((name.to_owned(), html, body))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn templates_need_a_name_and_something_in_them() {
-        assert_eq!(
-            clean(" ", "<div>Hi</div>").unwrap_err(),
-            "Give the template a name."
-        );
-        assert_eq!(
-            clean("Thanks", "<div><br></div><script>x</script>").unwrap_err(),
-            "Write the template first."
-        );
-        let (name, html, body) = clean(
-            " Thanks ",
-            r#"<div onclick="x()">Hi <span data-placeholder="recipientFirstName" data-label="Recipient's first name">Recipient's first name</span></div>"#,
-        )
-        .unwrap();
-        assert_eq!(name, "Thanks");
-        assert_eq!(
-            html,
-            r#"<div>Hi <span data-placeholder="recipientFirstName" data-label="Recipient's first name">Recipient's first name</span></div>"#
-        );
-        assert_eq!(body, "Hi Recipient's first name");
-    }
 }

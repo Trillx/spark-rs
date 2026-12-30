@@ -830,7 +830,8 @@ impl Store {
     }
 
     /// Drops everything waiting to go to the mail servers: queued mail,
-    /// changes to emails, drafts and labels. The emails stay as they are here.
+    /// changes to emails, drafts and labels. The emails stay as they are here,
+    /// and who was blocked was decided elsewhere (`Store::blocked_here`).
     fn forget_outgoing(&self) -> Result<()> {
         self.conn.execute_batch(
             "BEGIN;
@@ -840,6 +841,8 @@ impl Store {
              DELETE FROM draft_removals;
              DELETE FROM label_pushes;
              UPDATE messages SET changed_at = 0 WHERE changed_at != 0;
+             UPDATE gatekeeper_senders SET decided_at = 0;
+             UPDATE gatekeeper_domains SET decided_at = 0;
              COMMIT;",
         )
     }
@@ -1088,6 +1091,12 @@ impl Store {
             let tx = conn.unchecked_transaction()?;
             tx.execute_batch(rules::SCHEMA_RULES)?;
             tx.pragma_update(None, "user_version", 34)?;
+            tx.commit()?;
+        }
+        if version < 35 {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(gatekeeper::SCHEMA_DECIDED_AT)?;
+            tx.pragma_update(None, "user_version", 35)?;
             tx.commit()?;
         }
         conn.execute_batch(contacts::WATCH_CONTACTS)?;

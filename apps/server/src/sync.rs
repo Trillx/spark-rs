@@ -272,6 +272,14 @@ impl Server {
         });
     }
 
+    /// `push_soon` for every account.
+    pub fn push_all_soon(&self) {
+        let accounts = self.engine.store().accounts().unwrap_or_default();
+        for account in accounts {
+            self.push_soon(account.id);
+        }
+    }
+
     async fn keep_synced(self: &Arc<Self>, account: &Account) {
         while !signed_in(&self.secrets, account) {
             tokio::time::sleep(LOOK_EVERY).await;
@@ -577,7 +585,7 @@ fn note(alert: Alert) -> Note {
 }
 
 /// A note no longer than push services take.
-fn short_note(title: &str, text: &str, tag: String) -> Note {
+pub fn short_note(title: &str, text: &str, tag: String) -> Note {
     let mut body: String = text.chars().take(BODY_CHARS).collect();
     if body.len() < text.len() {
         body.push('…');

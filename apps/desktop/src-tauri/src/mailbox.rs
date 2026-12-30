@@ -1093,24 +1093,12 @@ pub async fn unsubscribe(mailbox: State<'_, Mailbox>, id: i64) -> Result<Unsubsc
     if !mailbox.live() {
         return Ok(Unsubscribed::Done);
     }
+    let message = mailbox.live.engine.store().message(id).map_err(text)?;
+    let account = message
+        .ok_or_else(|| "That email is no longer here.".to_owned())?
+        .account_id;
     let result = mailbox.live.engine.unsubscribe(id).await.map_err(text)?;
-    if let Unsubscribed::Email { to, subject, body } = &result {
-        let account = mailbox
-            .live
-            .engine
-            .store()
-            .message(id)
-            .map_err(text)?
-            .ok_or_else(|| "That email is no longer here.".to_owned())?
-            .account_id;
-        let draft = Draft {
-            account,
-            to: to.clone(),
-            subject: subject.clone(),
-            body: body.clone(),
-            send_at: now_ms(),
-            ..Default::default()
-        };
+    if let Some(draft) = result.draft(account) {
         let json = serde_json::to_string(&draft).map_err(text)?;
         mailbox
             .live
@@ -1285,24 +1273,13 @@ pub async fn get_message_content(
         .content(id)
         .map_err(text)?
         .ok_or_else(|| format!("no message with id {id}"))?;
-    // Without its calendar text, it's only a listing's hint of an invite.
-    let invite = content
-        .invite
-        .as_deref()
-        .and_then(Invite::from_json)
-        .filter(|i| !i.ics.is_empty());
-    let invite = match invite {
-        Some(invite) => {
-            let account = store.message(id).map_err(text)?.map(|m| m.account_id);
-            let me = match account {
-                Some(account) => store.account(account).map_err(text)?.map(|a| a.email),
-                None => None,
-            };
-            let sent = content.rsvp.as_deref().and_then(Answer::parse);
-            Some(invite.card(&me.unwrap_or_default(), sent))
-        }
+    let account = store.message(id).map_err(text)?.map(|m| m.account_id);
+    let me = match account {
+        Some(account) => store.account(account).map_err(text)?.map(|a| a.email),
         None => None,
     };
+    let me = me.unwrap_or_default();
+    let invite = Invite::stored_card(content.invite.as_deref(), &me, content.rsvp.as_deref());
     Ok(MessageContent {
         text: paragraphs(&content.text),
         html: content.html.map(|html| trackers::strip(&html).into_owned()),

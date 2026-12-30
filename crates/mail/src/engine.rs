@@ -505,9 +505,9 @@ impl Engine {
 
     /// For a second copy of a mailbox, where another one is in charge: of
     /// what changes here, only what the user does goes to the mail servers,
-    /// such as Done, a draft or a reply. Blocked senders' mail is left for
-    /// the other copy to move, which may know better who's blocked, and no
-    /// labels are pushed.
+    /// such as Done, a draft or a reply. Mail from senders blocked before the
+    /// copy was made is left for the other one to move, which may know better
+    /// by now who's blocked, and no labels are pushed.
     pub fn second_copy(mut self) -> Self {
         self.second_copy = true;
         self
@@ -1040,7 +1040,8 @@ impl Engine {
         let now = now_ms();
         let mut pending = self.store().pending(account_id, now, SETTLE_MS)?;
         if self.second_copy {
-            pending.retain(|p| p.place != Place::Blocked);
+            let ours = self.store().blocked_here(account_id)?;
+            pending.retain(|p| p.place != Place::Blocked || ours.contains(&p.id));
         }
         // Saves settle like other changes, so a burst of them goes up once.
         let settled = now - SETTLE_MS;
@@ -6880,6 +6881,22 @@ mod tests {
         assert_eq!((server.counts().0, report.pushed), (1, 0));
         let waiting = engine.store().pending(account.id, now_ms(), 0).unwrap();
         assert_eq!(waiting.len(), 1, "the change is still only here");
+
+        // Unless it's this copy's user who blocked them.
+        let change = spark_store::Change {
+            screen: spark_store::Screen::Sender("ana@x.com".into()),
+            decision: Some(spark_store::Decision::Blocked),
+        };
+        let since_tried = engine.paces_lock()[&account.id].tried.changes.unwrap() + 1;
+        let back = spark_store::Patch {
+            state: Some(spark_store::MessageState::Inbox),
+            ..Default::default()
+        };
+        engine.store().update(blocked, &back, since_tried).unwrap();
+        engine.store().decide(&[change], since_tried).unwrap();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let _ = engine.run(account.id, false).await;
+        assert_eq!(server.counts().0, 2, "connects to move it");
     }
 
     #[tokio::test]

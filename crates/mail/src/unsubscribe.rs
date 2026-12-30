@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 
+use crate::draft::Draft;
 use crate::{Error, Result};
 
 /// What a `List-Unsubscribe` header offers.
@@ -35,6 +36,23 @@ pub enum Unsubscribed {
     },
     /// Only a web page: the caller opens it.
     Page { url: String },
+}
+
+impl Unsubscribed {
+    /// The email the list wants, if it does, to go out from `account` at once.
+    pub fn draft(&self, account: i64) -> Option<Draft> {
+        let Self::Email { to, subject, body } = self else {
+            return None;
+        };
+        Some(Draft {
+            account,
+            to: to.clone(),
+            subject: subject.clone(),
+            body: body.clone(),
+            send_at: spark_store::now_ms(),
+            ..Default::default()
+        })
+    }
 }
 
 /// The links in a `List-Unsubscribe` header, with `List-Unsubscribe-Post`.

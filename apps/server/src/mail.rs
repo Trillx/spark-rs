@@ -10,7 +10,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use spark_store::{
     Category, Folder, FolderRole, GatekeeperMode, MailList, Message, MessageState, Patch, Query,
-    Result, Store,
+    Result, Store, domain_of, is_public_domain,
 };
 
 /// The Inbox's cards, in order.
@@ -77,6 +77,8 @@ pub struct Row {
     pub unread: bool,
     pub pinned: bool,
     pub muted: bool,
+    /// In New Senders, its sender waits to be accepted or blocked.
+    pub waiting: bool,
     pub files: bool,
     /// How many emails it has.
     pub count: usize,
@@ -113,6 +115,15 @@ pub struct Email {
     pub unread: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
+    /// The user wrote it.
+    pub own: bool,
+    /// Its sender waits to be accepted or blocked.
+    pub waiting: bool,
+    pub blocked: bool,
+    /// The sender's domain, if it can be accepted or blocked as a whole.
+    pub domain: Option<String>,
+    /// It's from a mailing list that can be left.
+    pub unsubscribe: bool,
 }
 
 /// What the user can do with a conversation.
@@ -160,6 +171,8 @@ pub enum List {
     Done,
     Spam,
     Trash,
+    /// Mail from senders the user blocked.
+    Blocked,
     /// A server folder, by its stored id.
     Folder(i64),
 }
@@ -177,6 +190,7 @@ impl FromStr for List {
             "done" => Self::Done,
             "spam" => Self::Spam,
             "trash" => Self::Trash,
+            "blocked" => Self::Blocked,
             _ => Self::Folder(
                 name.strip_prefix("folder-")
                     .and_then(|id| id.parse().ok())
@@ -194,6 +208,7 @@ impl List {
             Self::Aside => MailList::State(MessageState::Aside),
             Self::Done => MailList::State(MessageState::Done),
             Self::Trash => MailList::State(MessageState::Deleted),
+            Self::Blocked => MailList::State(MessageState::Blocked),
             Self::Drafts => MailList::Role(FolderRole::Drafts),
             Self::Sent => MailList::Role(FolderRole::Sent),
             Self::Spam => MailList::Role(FolderRole::Spam),
@@ -211,6 +226,7 @@ impl List {
             Self::Done => FolderRole::Archive,
             Self::Spam => FolderRole::Spam,
             Self::Trash => FolderRole::Trash,
+            Self::Blocked => FolderRole::Blocked,
         };
         let mut folders = store.folders()?;
         folders.retain(|f| f.role == Some(role));
@@ -299,6 +315,7 @@ impl Words {
             unread: any(|m| m.unread),
             pinned: any(|m| m.pinned),
             muted: m.muted,
+            waiting: false,
             files: any(|m| m.attachment.is_some()),
             count: conversation.len(),
         }
@@ -396,7 +413,10 @@ pub fn inbox(
         view.total += 1;
         view.unread += usize::from(unread);
         if view.rows.len() < shown(card) {
-            view.rows.push(words.row(m, conversation));
+            view.rows.push(Row {
+                waiting: waits,
+                ..words.row(m, conversation)
+            });
         }
     }
     Ok(CARDS.iter().filter_map(|c| cards.remove(c)).collect())
@@ -540,6 +560,12 @@ pub fn conversation(store: &Store, id: i64) -> Result<Option<Conversation>> {
                 snippet: m.snippet.clone(),
                 unread: m.unread,
                 code: m.sign_in_code.clone(),
+                own: words.own.contains(&m.from_address.to_lowercase()),
+                waiting: m.screening && m.state == MessageState::Inbox,
+                blocked: m.state == MessageState::Blocked,
+                domain: domain_of(&m.from_address).filter(|d| !is_public_domain(d)),
+                // Mail whose header wasn't read for it goes by its category.
+                unsubscribe: m.unsubscribe.unwrap_or(m.category == Category::Newsletters),
             })
             .collect(),
     }))

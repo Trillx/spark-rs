@@ -42,10 +42,10 @@ use tokio::task::JoinHandle;
 pub use attached::{Attach, ChatFile};
 use clock::Tz;
 use errors::{describe, redact};
-pub use sessions::{Answer, Entry, SessionInfo, Status};
+pub use sessions::{Answer, Block, Entry, SessionInfo, Status};
 use sessions::{PARAGRAPH, Session, Sessions, drop_files, forget_thinking, tools_mark};
-pub use tools::NewEvent;
-use tools::{Apply, Card, CardState, EmailFile, EmailRef, FileRef, Prepared};
+use tools::{Apply, EmailFile, EmailRef, FileRef, Prepared};
+pub use tools::{Card, CardState, NewEvent};
 
 /// Model turns in one answer, so a confused model can't loop for ever.
 const MAX_STEPS: usize = 24;

@@ -17,8 +17,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use spark_mail::draft::{Draft, MAX_ATTACHMENTS_BYTES};
 use spark_mail::engine::{folder_has_older, inbox_has_older};
-use spark_mail::{Error, QueuedChange, trackers};
-use spark_store::{Folder, now_ms};
+use spark_mail::invite::{self, Invite};
+use spark_mail::{Error, QueuedChange, template, trackers};
+use spark_store::{Decision, Folder, GatekeeperMode, NewTemplate, now_ms};
 use url::Url;
 
 use crate::ai::{Asked, Refused, Setup};
@@ -88,6 +89,9 @@ pub fn app(server: Arc<Server>) -> Router {
         .route("/api/mail/{id}/body", get(body))
         .route("/api/mail/{id}/images", get(images))
         .route("/api/mail/{id}/files/{index}", get(file))
+        .route("/api/mail/{id}/unsubscribe", post(unsubscribe))
+        .route("/api/mail/{id}/answer", post(answer_invite))
+        .route("/api/gatekeeper", put(gatekeeper).post(decide_senders))
         .route("/api/write", post(write))
         .route("/api/senders", get(senders))
         .route("/api/people", get(people))
@@ -95,6 +99,9 @@ pub fn app(server: Arc<Server>) -> Router {
         .route("/api/send", post(send))
         .route("/api/drafts", post(save_draft))
         .route("/api/drafts/{id}", delete(discard_draft))
+        .route("/api/templates", get(templates).post(save_template))
+        .route("/api/templates/{id}", delete(delete_template))
+        .route("/api/templates/{id}/used", post(template_used))
         .route("/api/outbox", get(outbox))
         .route("/api/outbox/{id}", put(reschedule).delete(take_back))
         .route("/api/outbox/{id}/undo", post(undo_send))
@@ -104,6 +111,7 @@ pub fn app(server: Arc<Server>) -> Router {
         .route("/api/chats/{id}", get(chat).delete(delete_chat))
         .route("/api/chats/{id}/answer", get(more))
         .route("/api/chats/{id}/stop", post(stop))
+        .route("/api/chats/{id}/away", post(away))
         .route("/api/chats/{id}/card", post(decide))
         // Signatures can have pictures in them, beside the files.
         .layer(DefaultBodyLimit::max(MAX_ATTACHMENTS_BYTES as usize * 2))
@@ -198,6 +206,21 @@ const FILES: &[(&str, &str, &[u8])] = &[
         "/provider.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../web/provider.js"),
+    ),
+    (
+        "/invite.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../web/invite.js"),
+    ),
+    (
+        "/senders.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../web/senders.js"),
+    ),
+    (
+        "/templates.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../web/templates.js"),
     ),
     (
         "/app.css",
@@ -332,6 +355,7 @@ async fn state(State(server): State<Arc<Server>>, Extension(device): Extension<D
         "pushKey": server.pusher.public_key(),
         "pushEndpoint": device.push.map(|p| p.endpoint),
         "settings": server.settings()?,
+        "gatekeeper": server.engine.store().gatekeeper_mode()?,
         "accounts": accounts,
         "devices": devices,
         "recent": server.recent()?,
@@ -592,7 +616,15 @@ async fn put_back(State(server): State<Arc<Server>>, Json(was): Json<Vec<Was>>) 
 async fn body(State(server): State<Arc<Server>>, Path(id): Path<i64>) -> Answer {
     // Older mail is stored without its body until it's opened.
     server.engine.fetch_body(id).await?;
-    let content = server.engine.store().content(id)?.ok_or_else(no_email)?;
+    let store = server.engine.store();
+    let content = store.content(id)?.ok_or_else(no_email)?;
+    let account = match store.message(id)? {
+        Some(m) => store.account(m.account_id)?,
+        None => None,
+    };
+    drop(store);
+    let me = account.map(|a| a.email).unwrap_or_default();
+    let invite = Invite::stored_card(content.invite.as_deref(), &me, content.rsvp.as_deref());
     let files: Vec<Value> = content
         .attachments
         .iter()
@@ -604,7 +636,61 @@ async fn body(State(server): State<Arc<Server>>, Path(id): Path<i64>) -> Answer 
         "to": content.to,
         "cc": content.cc,
         "files": files,
+        "invite": invite,
     })))
+}
+
+/// Leaves the mailing list an email came from, or says which page does that.
+async fn unsubscribe(State(server): State<Arc<Server>>, Path(id): Path<i64>) -> Answer {
+    Ok(Json(json!(server.unsubscribe(id).await?)))
+}
+
+#[derive(Deserialize)]
+struct Rsvp {
+    answer: invite::Answer,
+}
+
+/// Answers the invitation an email carries, once its organizer is told.
+async fn answer_invite(
+    State(server): State<Arc<Server>>,
+    Path(id): Path<i64>,
+    Json(Rsvp { answer }): Json<Rsvp>,
+) -> Answer {
+    server.engine.answer_invite(id, answer).await?;
+    Ok(Json(json!({})))
+}
+
+#[derive(Deserialize)]
+struct Gatekeeper {
+    mode: GatekeeperMode,
+}
+
+/// Chooses where mail from new senders waits. Off accepts all who do.
+async fn gatekeeper(State(server): State<Arc<Server>>, Json(new): Json<Gatekeeper>) -> Answer {
+    server.engine.store().set_gatekeeper_mode(new.mode)?;
+    Ok(Json(json!({})))
+}
+
+/// Who to accept or block.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Decisions {
+    Some {
+        changes: Vec<spark_store::Change>,
+    },
+    /// Everyone who waits, in one account or any.
+    All {
+        everyone: Decision,
+        account: Option<i64>,
+    },
+}
+
+async fn decide_senders(State(server): State<Arc<Server>>, Json(asked): Json<Decisions>) -> Answer {
+    let undo = match asked {
+        Decisions::Some { changes } => server.decide(&changes)?,
+        Decisions::All { everyone, account } => server.decide_all(everyone, account)?,
+    };
+    Ok(Json(json!({"undo": undo})))
 }
 
 /// The pictures an email has inside it, by the ids its HTML names them with.
@@ -649,7 +735,10 @@ async fn senders(State(server): State<Arc<Server>>) -> Answer {
     let accounts = store.accounts()?;
     let accounts = accounts.iter().map(|a| {
         let signature = store.signature_for(&a.email)?.map(|s| s.id);
-        Ok(json!({"id": a.id, "label": a.label, "email": a.email, "signature": signature}))
+        Ok(json!({
+            "id": a.id, "label": a.label, "email": a.email, "name": a.name,
+            "signature": signature,
+        }))
     });
     let accounts = accounts.collect::<Result<Vec<Value>, spark_store::Error>>()?;
     Ok(Json(
@@ -676,6 +765,40 @@ async fn people(State(server): State<Arc<Server>>, Query(named): Query<Named>) -
         .iter()
         .map(|c| json!({"name": c.name, "address": c.address}));
     Ok(Json(found.collect()))
+}
+
+/// The emails to start from, in the user's order.
+async fn templates(State(server): State<Arc<Server>>) -> Answer {
+    Ok(Json(json!(server.engine.store().templates()?)))
+}
+
+#[derive(Deserialize)]
+struct Template {
+    name: String,
+    #[serde(default)]
+    subject: String,
+    html: String,
+}
+
+async fn save_template(State(server): State<Arc<Server>>, Json(new): Json<Template>) -> Answer {
+    let kept = template::clean(&new.name, &new.html)?;
+    let saved = server.engine.store().add_template(NewTemplate {
+        name: &kept.name,
+        subject: new.subject.trim(),
+        html: &kept.html,
+        text: &kept.text,
+    })?;
+    Ok(Json(json!(saved)))
+}
+
+async fn delete_template(State(server): State<Arc<Server>>, Path(id): Path<i64>) -> Answer {
+    server.engine.store().remove_template(id)?;
+    Ok(Json(json!({})))
+}
+
+async fn template_used(State(server): State<Arc<Server>>, Path(id): Path<i64>) -> Answer {
+    server.engine.store().template_used(id, now_ms())?;
+    Ok(Json(json!({})))
 }
 
 /// Keeps a file to attach.
@@ -777,8 +900,13 @@ async fn chats(State(server): State<Arc<Server>>) -> Answer {
     Ok(Json(json!(server.ai.assistant.sessions())))
 }
 
-async fn ask_assistant(State(server): State<Arc<Server>>, Json(asked): Json<Asked>) -> Answer {
-    Ok(Json(json!({"id": server.ask_assistant(asked).await?})))
+async fn ask_assistant(
+    State(server): State<Arc<Server>>,
+    Extension(device): Extension<Device>,
+    Json(asked): Json<Asked>,
+) -> Answer {
+    let id = server.ask_assistant(asked, device.id).await?;
+    Ok(Json(json!({"id": id})))
 }
 
 async fn chat(State(server): State<Arc<Server>>, Path(id): Path<String>) -> Answer {
@@ -813,6 +941,17 @@ async fn more(
 /// Stops the answer being written.
 async fn stop(State(server): State<Arc<Server>>, Path(id): Path<String>) -> Answer {
     server.ai.assistant.stop(&id).await;
+    Ok(Json(json!({})))
+}
+
+/// The phone went to sleep, or to another app, with an answer on its way:
+/// it hears when that's there.
+async fn away(
+    State(server): State<Arc<Server>>,
+    Extension(device): Extension<Device>,
+    Path(id): Path<String>,
+) -> Answer {
+    server.ai.leave(&id, device.id);
     Ok(Json(json!({})))
 }
 
@@ -864,6 +1003,17 @@ mod tests {
         let app = app(server.clone());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         (server, at)
+    }
+
+    fn add_account(server: &Server) -> spark_store::Account {
+        let new = spark_store::NewAccount {
+            kind: spark_store::AccountKind::Imap,
+            email: "me@example.com",
+            name: "Me",
+            label: "Work",
+            config: "{}",
+        };
+        server.engine.store().add_account(&new).unwrap()
     }
 
     async fn ask(
@@ -921,6 +1071,22 @@ mod tests {
             (Method::GET, "/api/mail/1/body", None),
             (Method::GET, "/api/mail/1/images", None),
             (Method::GET, "/api/mail/1/files/0", None),
+            (Method::POST, "/api/mail/1/unsubscribe", None),
+            (
+                Method::POST,
+                "/api/mail/1/answer",
+                Some(json!({"answer": "accepted"})),
+            ),
+            (Method::PUT, "/api/gatekeeper", Some(json!({"mode": "off"}))),
+            (
+                Method::POST,
+                "/api/gatekeeper",
+                Some(json!({"everyone": "accepted"})),
+            ),
+            (Method::GET, "/api/templates", None),
+            (Method::POST, "/api/templates", Some(json!({}))),
+            (Method::DELETE, "/api/templates/1", None),
+            (Method::POST, "/api/templates/1/used", None),
             (Method::POST, "/api/write", Some(json!({"start": "new"}))),
             (Method::GET, "/api/senders", None),
             (Method::GET, "/api/people?q=a", None),
@@ -945,6 +1111,7 @@ mod tests {
             (Method::DELETE, "/api/chats/c1", None),
             (Method::GET, "/api/chats/c1/answer", None),
             (Method::POST, "/api/chats/c1/stop", None),
+            (Method::POST, "/api/chats/c1/away", None),
             (
                 Method::POST,
                 "/api/chats/c1/card",
@@ -997,17 +1164,7 @@ mod tests {
         let (server, at) = start(&dir).await;
         let code = server.devices.new_code(now_ms()).unwrap();
         let credential = server.devices.pair(&code, "Phone", now_ms()).unwrap();
-        let account = server
-            .engine
-            .store()
-            .add_account(&spark_store::NewAccount {
-                kind: spark_store::AccountKind::Imap,
-                email: "me@example.com",
-                name: "Me",
-                label: "Work",
-                config: "{}",
-            })
-            .unwrap();
+        let account = add_account(&server);
         for uid in 1..=7 {
             let incoming = spark_store::Incoming {
                 account_id: account.id,
@@ -1092,6 +1249,149 @@ mod tests {
         assert!(gone["error"].is_string());
     }
 
+    #[tokio::test]
+    async fn a_phone_accepts_and_blocks_senders() {
+        let dir = TestDir::new("senders");
+        let (server, at) = start(&dir).await;
+        let code = server.devices.new_code(now_ms()).unwrap();
+        let credential = server.devices.pair(&code, "Phone", now_ms()).unwrap();
+        let ask = async |method, path: &str, body| ask(at, method, path, &credential, body).await;
+        let account = add_account(&server);
+        for (uid, from) in [(1, "ana@parts.example"), (2, "bo@gmail.com")] {
+            let incoming = spark_store::Incoming {
+                account_id: account.id,
+                mailbox: Some("INBOX".into()),
+                uid: Some(uid),
+                message_id: Some(format!("<{uid}@x>")),
+                from_address: from.into(),
+                unread: true,
+                date: uid.into(),
+                ..Default::default()
+            };
+            server.engine.store().add_incoming(&incoming, true).unwrap();
+        }
+        // Each card with the addresses in it.
+        let cards = async || {
+            let (_, inbox) = ask(Method::GET, "/api/inbox", None).await;
+            let cards = inbox["cards"].as_array().unwrap().iter().map(|card| {
+                let rows = card["rows"].as_array().unwrap().iter();
+                json!([
+                    card["card"],
+                    rows.map(|r| &r["address"]).collect::<Vec<_>>()
+                ])
+            });
+            Value::Array(cards.collect())
+        };
+        let decide = async |asked: Value| {
+            let (status, answer) = ask(Method::POST, "/api/gatekeeper", Some(asked)).await;
+            assert_eq!(status, StatusCode::OK, "{answer}");
+            answer["undo"].clone()
+        };
+        let both = json!([["newSenders", ["bo@gmail.com", "ana@parts.example"]]]);
+        assert_eq!(cards().await, both);
+        let (_, inbox) = ask(Method::GET, "/api/inbox", None).await;
+        let rows = &inbox["cards"][0]["rows"];
+        assert_eq!(rows[0]["waiting"], true);
+        let email = async |row: usize| {
+            let path = format!("/api/mail/{}", rows[row]["id"]);
+            ask(Method::GET, &path, None).await.1["emails"][0].clone()
+        };
+        // Anyone can have an address at Gmail.
+        assert_eq!(email(0).await["domain"], Value::Null);
+        let ana = email(1).await;
+        assert_eq!(
+            (&ana["waiting"], &ana["domain"]),
+            (&json!(true), &json!("parts.example"))
+        );
+
+        let domain = json!({"screen": {"domain": "parts.example"}, "decision": "accepted"});
+        let undo = decide(json!({"changes": [domain]})).await;
+        let accepted = json!([
+            ["newSenders", ["bo@gmail.com"]],
+            ["people", ["ana@parts.example"]]
+        ]);
+        assert_eq!(cards().await, accepted);
+        decide(json!({"changes": undo})).await;
+        assert_eq!(cards().await, both);
+
+        assert_eq!(
+            decide(json!({"everyone": "blocked", "account": 99})).await,
+            json!([])
+        );
+        let undo = decide(json!({"everyone": "blocked", "account": account.id})).await;
+        assert_eq!(cards().await, json!([]));
+        assert_eq!(email(1).await["blocked"], true);
+        let (_, blocked) = ask(Method::GET, "/api/list/blocked", None).await;
+        assert_eq!(blocked["rows"].as_array().unwrap().len(), 2);
+        decide(json!({"changes": undo})).await;
+        assert_eq!(cards().await, both);
+
+        let off = json!({"mode": "off"});
+        ask(Method::PUT, "/api/gatekeeper", Some(off)).await;
+        let (_, state) = ask(Method::GET, "/api/state", None).await;
+        assert_eq!(state["gatekeeper"], "off");
+        assert_eq!(cards().await[0][0], "people");
+    }
+
+    #[tokio::test]
+    async fn an_invitation_shows_its_event() {
+        let dir = TestDir::new("invite");
+        let (server, at) = start(&dir).await;
+        let code = server.devices.new_code(now_ms()).unwrap();
+        let credential = server.devices.pair(&code, "Phone", now_ms()).unwrap();
+        let account = add_account(&server);
+        let ics = "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:1\r\n\
+            SUMMARY:Lunch\r\nDTSTART:20270106T120000Z\r\nDTEND:20270106T130000Z\r\n\
+            ORGANIZER:mailto:ana@example.com\r\n\
+            ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:me@example.com\r\n\
+            END:VEVENT\r\nEND:VCALENDAR\r\n";
+        let incoming = spark_store::Incoming {
+            account_id: account.id,
+            message_id: Some("<1@x>".into()),
+            from_address: "ana@example.com".into(),
+            text: "You're invited".into(),
+            invite: Invite::parse(ics).map(|invite| invite.to_json()),
+            ..Default::default()
+        };
+        let id = {
+            let mut store = server.engine.store();
+            store.add_incoming(&incoming, false).unwrap();
+            let id = store.newest_message().unwrap();
+            store.set_rsvp(id, "tentative").unwrap();
+            id
+        };
+        let path = format!("/api/mail/{id}/body");
+        let (_, body) = ask(at, Method::GET, &path, &credential, None).await;
+        let invite = &body["invite"];
+        assert_eq!(invite["summary"], "Lunch");
+        assert_eq!(invite["canAnswer"], true);
+        assert_eq!(invite["answer"], "tentative");
+    }
+
+    #[tokio::test]
+    async fn templates_are_saved_from_a_phone() {
+        let dir = TestDir::new("templates");
+        let (server, at) = start(&dir).await;
+        let code = server.devices.new_code(now_ms()).unwrap();
+        let credential = server.devices.pair(&code, "Phone", now_ms()).unwrap();
+        let ask = async |method, path: &str, body| ask(at, method, path, &credential, body).await;
+        let new = json!({"name": "Thanks", "html": "<div>Hi<script>x</script></div>"});
+        let (_, saved) = ask(Method::POST, "/api/templates", Some(new)).await;
+        assert_eq!(saved["html"], "<div>Hi</div>");
+        let path = format!("/api/templates/{}", saved["id"]);
+        ask(Method::POST, &format!("{path}/used"), None).await;
+        let (_, all) = ask(Method::GET, "/api/templates", None).await;
+        assert_eq!(all[0]["name"], "Thanks");
+        assert!(all[0]["usedAt"].is_i64());
+        let nameless = json!({"name": " ", "html": "<div>Hi</div>"});
+        let (status, why) = ask(Method::POST, "/api/templates", Some(nameless)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(why["error"], "Give the template a name.");
+        ask(Method::DELETE, &path, None).await;
+        let (_, none) = ask(Method::GET, "/api/templates", None).await;
+        assert_eq!(none, json!([]));
+    }
+
     /// An AI provider with OpenAI's API on a free port. Asked to mark mail
     /// done, it wants to; anything else gets two words, the second once
     /// `go` says so.
@@ -1141,17 +1441,7 @@ mod tests {
         let code = server.devices.new_code(now_ms()).unwrap();
         let credential = server.devices.pair(&code, "Phone", now_ms()).unwrap();
         let ask = async |method, path: &str, body| ask(at, method, path, &credential, body).await;
-        let account = server
-            .engine
-            .store()
-            .add_account(&spark_store::NewAccount {
-                kind: spark_store::AccountKind::Imap,
-                email: "me@example.com",
-                name: "Me",
-                label: "Work",
-                config: "{}",
-            })
-            .unwrap();
+        let account = add_account(&server);
         let incoming = spark_store::Incoming {
             account_id: account.id,
             mailbox: Some("INBOX".into()),
@@ -1198,6 +1488,9 @@ mod tests {
         let (status, busy) = ask(Method::POST, "/api/chats", question(Some(chat), "Hi")).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(busy["error"].as_str().unwrap().contains("still answering"));
+        // Left with the answer on its way, and back again.
+        let (status, _) = ask(Method::POST, &format!("{path}/away"), None).await;
+        assert_eq!(status, StatusCode::OK);
         go.notify_one();
         let answer = async || {
             let mut seen = 0;

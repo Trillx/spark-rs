@@ -31,5 +31,7 @@ charge, and the server's engine is a second copy's (`Engine::second_copy`): it
 brings mail in, and only what the user does on a phone goes out to the mail
 servers, where the desktop app picks it up: Done on an email, a draft, a reply,
 or a change the AI Assistant asked for and the user approved.
-It never sends, labels or moves mail by itself. The copy it starts from leaves
+It never sends, labels or moves mail by itself, but for mail from senders the
+user blocked on a phone, which goes to Blocked (`Store::blocked_here`). Those
+the desktop app blocked are its own to move. The copy it starts from leaves
 behind what was queued to go out (`Store::copy`).

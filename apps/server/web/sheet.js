@@ -7,7 +7,8 @@ let open;
 export const closeSheet = () => open?.close();
 
 /**
- * Asks to choose one of `items` ({ label, value, icon, detail, danger, on, types }),
+ * Asks to choose one of `items` ({ label, value, icon, detail, danger, on, types };
+ * with an `href`, one is a link to another site),
  * or, with `field`, to fill in an input, which `done` confirms. Resolves to
  * the value, or to `undefined` if it's closed.
  */
@@ -26,7 +27,7 @@ export function sheet(title, items, { note, field, done } = {}) {
   };
   for (const item of items.filter(Boolean)) {
     const button = el(
-      "button",
+      item.href ? "a" : "button",
       item.danger ? "choice danger" : "choice",
       item.icon && icon(item.icon),
       el("span", "name", item.label),
@@ -35,6 +36,7 @@ export function sheet(title, items, { note, field, done } = {}) {
     );
     if (item.indent) button.style.paddingLeft = `${16 + 20 * item.indent}px`;
     button.disabled = !!item.off;
+    if (item.href) Object.assign(button, { href: item.href, target: "_blank", rel: "noopener noreferrer" });
     button.addEventListener("click", () => {
       choose(item.value);
       if (item.types) holdKeys();

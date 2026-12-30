@@ -1427,6 +1427,8 @@ fn version_27_databases_keep_their_queue_and_give_no_outbox_id_twice() {
                  ALTER TABLE reminders DROP COLUMN due_at;
                  DROP TABLE sent_copies;
                  ALTER TABLE messages DROP COLUMN auto_reply;
+                 ALTER TABLE gatekeeper_senders DROP COLUMN decided_at;
+                 ALTER TABLE gatekeeper_domains DROP COLUMN decided_at;
                  PRAGMA user_version = 27;",
             )
             .unwrap();
@@ -1452,7 +1454,7 @@ fn version_27_databases_keep_their_queue_and_give_no_outbox_id_twice() {
         .conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 34);
+    assert_eq!(version, 35);
     let queued: Vec<_> = store
         .outbox_sends()
         .unwrap()
@@ -4343,6 +4345,8 @@ fn version_21_databases_index_pending_and_snoozed_mail() {
                  ALTER TABLE reminders DROP COLUMN due_at;
                  DROP TABLE sent_copies;
                  ALTER TABLE messages DROP COLUMN auto_reply;
+             ALTER TABLE gatekeeper_senders DROP COLUMN decided_at;
+             ALTER TABLE gatekeeper_domains DROP COLUMN decided_at;
              PRAGMA user_version = 21;",
         )
         .unwrap();
@@ -4406,6 +4410,8 @@ fn version_25_databases_have_every_body() {
                  ALTER TABLE reminders DROP COLUMN due_at;
                  DROP TABLE sent_copies;
                  ALTER TABLE messages DROP COLUMN auto_reply;
+                 ALTER TABLE gatekeeper_senders DROP COLUMN decided_at;
+                 ALTER TABLE gatekeeper_domains DROP COLUMN decided_at;
                  PRAGMA user_version = 25;",
             )
             .unwrap();
@@ -5438,14 +5444,33 @@ fn a_copied_mailbox_leaves_what_waits_to_go_out_behind() {
     };
     store.update(id, &done, 1_000).unwrap();
     store.queue_send(account, "{}", 1_000, &[]).unwrap();
+    let blocked = |screen| Change {
+        screen,
+        decision: Some(Decision::Blocked),
+    };
+    let known = blocked(Screen::Sender("spam@example.net".into()));
+    store.decide(&[known], 1_000).unwrap();
 
-    let copy = Store::copy(&from, &to).unwrap().unwrap();
+    let mut copy = Store::copy(&from, &to).unwrap().unwrap();
     assert_eq!(copy.message(id).unwrap().unwrap().state, MessageState::Done);
     assert!(copy.due_sends(account, 5_000).unwrap().is_empty());
     assert!(copy.pending(account, 5_000, 0).unwrap().is_empty());
+    // Whom it blocks, it knows from the original, until it's told itself.
+    let spam = incoming(account, 2, "spam@example.net");
+    copy.add_incoming(&spam, false).unwrap();
+    store.add_incoming(&spam, false).unwrap();
+    assert!(copy.blocked_here(account).unwrap().is_empty());
+    assert_eq!(store.blocked_here(account).unwrap().len(), 1);
+    let new = blocked(Screen::Domain("example.org".into()));
+    copy.decide(&[new], 2_000).unwrap();
+    let ads = incoming(account, 3, "ads@example.org");
+    let ads = new_id(copy.add_incoming(&ads, false).unwrap());
+    assert_eq!(copy.pending(account, i64::MAX, 0).unwrap().len(), 2);
+    assert_eq!(copy.blocked_here(account).unwrap(), [ads].into());
     // The original still sends and pushes them.
     assert_eq!(store.due_sends(account, 5_000).unwrap().len(), 1);
-    assert_eq!(store.pending(account, 5_000, 0).unwrap().len(), 1);
+    let moves = store.pending(account, 5_000, 0).unwrap();
+    assert!(moves.iter().any(|p| p.id == id));
 
     // One from a newer spark-rs isn't touched, nor a copy written over.
     assert!(Store::copy(&from, &to).is_err());

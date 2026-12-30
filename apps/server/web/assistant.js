@@ -2,7 +2,7 @@
 // provider and writes the answer, which goes on while the phone is asleep;
 // here it's shown as it comes.
 import { bringUpToDate, toast } from "./actions.js";
-import { $, acts, ask, avatar, el, icon, problem, size, still, upload, when } from "./common.js";
+import { $, acts, ask, avatar, el, icon, problem, size, still, tell, upload, when } from "./common.js";
 import { writeDraft } from "./compose.js";
 import { leave, rowGestures } from "./gestures.js";
 import { citedIds, parseAnswer, plainAnswer, revealTo } from "./markdown.js";
@@ -38,6 +38,16 @@ function remembered() {
   } catch {
     return undefined;
   }
+}
+
+/** Has the assistant open with chat `id`, as its notification does. */
+export function pickChat(id) {
+  if (chat.id !== id) {
+    working?.drop();
+    working = undefined;
+    chat = { id: undefined, about: undefined };
+  }
+  localStorage.setItem(KEPT, JSON.stringify({ id, at: Date.now() }));
 }
 
 /** Shows the assistant for `address`: the chat there was, or a new one about another email. */
@@ -207,6 +217,8 @@ async function follow(view, id, entries) {
   let seen = 0;
   let missed = 0;
   while (view === working) {
+    // Asleep, the phone gets a notification instead.
+    if (document.hidden) await new Promise((seen) => document.addEventListener("visibilitychange", seen, { once: true }));
     ends = new AbortController();
     const late = setTimeout(() => ends.abort(), 40_000);
     try {
@@ -234,8 +246,11 @@ async function follow(view, id, entries) {
     }
   }
 }
-// A request from before the phone slept may never end.
-document.addEventListener("visibilitychange", () => document.hidden || ends?.abort());
+document.addEventListener("visibilitychange", () => {
+  // A request from before the phone slept may never end.
+  ends?.abort();
+  if (document.hidden && working && chat.id) tell(`/api/chats/${chat.id}/away`);
+});
 
 $("asker").addEventListener("submit", (e) => {
   e.preventDefault();
