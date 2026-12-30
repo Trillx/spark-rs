@@ -1,5 +1,4 @@
 import { useSyncExternalStore } from "react";
-import { correctionAt } from "./autocorrect";
 import { mentionAt } from "./addresses";
 import { replaceFieldText } from "./undoKeys";
 
@@ -63,9 +62,19 @@ function replace({ node, offset }: Caret, start: number, text: string) {
   return false;
 }
 
+// Both editors share one local dictionary. Keep it out of startup, and never
+// replay a keystroke if the dictionary wasn't ready when it was typed.
+let correctionAt: typeof import("./autocorrect").correctionAt | undefined;
+
 /** For the subject and the editable body. Leave pastes, dictation, IME and restored drafts alone. */
 export function installAutocorrect(element: HTMLElement | null) {
   if (!element) return;
+  if (!correctionAt) {
+    void import("./autocorrect").then(
+      (module) => (correctionAt = module.correctionAt),
+      (error) => console.warn("Couldn't load the spelling dictionary", error),
+    );
+  }
   const root = element;
   let typed: Caret | null = null;
   let undo: { at: Caret; original: string; length: number } | null = null;
@@ -91,7 +100,7 @@ export function installAutocorrect(element: HTMLElement | null) {
     if (at?.node !== typed.node || at.offset !== typed.offset) return false;
     const { node, offset } = at;
     const text = node instanceof HTMLInputElement ? node.value : node.data;
-    const fix = correctionAt(text, offset);
+    const fix = correctionAt?.(text, offset);
     if (!fix) return false;
     if (!(node instanceof HTMLInputElement)) {
       if (mentionAt(text, offset)) return false;

@@ -1,3 +1,4 @@
 *.cmd text eol=crlf
 *.sh text eol=lf
 .githooks/* text eol=lf
+apps/desktop/dictionary/english.json linguist-generated=true

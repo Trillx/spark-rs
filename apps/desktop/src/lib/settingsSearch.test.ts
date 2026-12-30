@@ -57,6 +57,7 @@ test("people's own words find settings", () => {
     ["dark mode", "Theme"],
     ["unsend", "Undo Send"],
     ["spell check", "Autocorrect"],
+    ["dictionary", "Autocorrect"],
     ["startup", "Open at sign-in"],
     ["tracking", "Load remote images"],
     ["popup", "Show meeting pop-up"],

@@ -76,8 +76,8 @@ export const HINTS = {
   },
   composer: {
     autocorrect: {
-      text: "Corrections use a list of common mistakes on this computer. They work offline and don't use your AI provider.",
-      example: "Type “recieve” and press Space. It changes to “receive”.",
+      text: "The dictionary recognizes US, British, Canadian and Australian spellings. If two corrections look equally likely, your word stays as typed.",
+      example: "Type “archtecture” and press Space. It changes to “architecture”.",
     },
     undoSend: {
       text: "The email waits on this computer until the time is up. Undo stops it and opens it again for you to change. Emails you schedule go out at the time you picked.",

@@ -2441,7 +2441,7 @@ function ComposerPage() {
       <Group title="Writing">
         <Row
           label="Autocorrect"
-          description="Fix common English typos as you type in the subject and message. Press Backspace right after a correction to keep what you typed."
+          description="Use an offline English dictionary to correct spelling in the subject and message as you type. Press Backspace after a correction to keep your spelling."
           htmlFor="autocorrect"
           hint={HINTS.composer.autocorrect}
         >

@@ -318,11 +318,13 @@ makes them Small, Medium or Large. Typing @ and a name links the person and
 adds them to To; Undo takes them off again. A reply quotes the original
 with its formatting.
 
-The desktop composer corrects common English typos in the subject and body
-as you type. Try typing `recieve` and pressing Space. If you meant what you
-typed, press Backspace right away to restore it, then Space to carry on.
-Autocorrect works offline, without AI. Turn it off on this computer under
-Settings → Composer → Autocorrect.
+The desktop composer checks spelling as you type in the subject and body.
+Its offline English dictionary recognizes US, British, Canadian and
+Australian spellings. It can fix a missing, extra or mistyped letter or a
+pair of swapped letters. When there's no clear match, it leaves the word
+alone. Try typing `archtecture` and pressing Space. To keep your original
+spelling, press Backspace right away, then Space to carry on. Turn it off
+on this computer under Settings → Composer → Autocorrect.
 
 Templates are in Settings → Templates, and the template button in the
 composer (or Ctrl+Shift+T) puts one in, under Recent once you've used it.
@@ -1161,6 +1163,10 @@ spark-rs is open source under the
 [MIT License](https://git.cafe/michael/spark-rs/blob/main/LICENSE): you can
 use, change and share it freely, as long as the copyright notice stays
 with it.
+
+The offline dictionary uses the [English Speller Database](https://wordlist.aspell.net/)
+and SCOWL. [Dictionary credits and licenses](apps/desktop/dictionary/NOTICE.txt)
+are also in Settings → About.
 
 ---
 

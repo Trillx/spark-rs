@@ -1,4 +1,6 @@
 @import "tailwindcss";
+/* English words in the dictionary aren't class names. */
+@source not "../dictionary";
 
 /* Only the custom themes below, and no modal (the app has its own dialogs).
    Both would add :root:has() rules (daisyUI's modal scroll lock, and

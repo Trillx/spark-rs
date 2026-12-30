@@ -1,5 +1,6 @@
 import { CircleCheck, Download, LoaderCircle, RefreshCw } from "lucide-react";
 import { useState } from "react";
+import dictionaryNotice from "../../dictionary/NOTICE.txt?raw";
 import { HINTS } from "../lib/settingsHints";
 import type { Updates } from "../lib/updates";
 import { ConfirmDialog } from "./Dialog";
@@ -105,6 +106,10 @@ export default function About({ updates }: { updates: Updates }) {
           </p>
         )}
       </section>
+      <details className="mt-5 px-1 text-xs text-text-2">
+        <summary className="cursor-pointer">English dictionary credits and licenses</summary>
+        <pre className="mt-3 select-text whitespace-pre-wrap break-words font-sans leading-5">{dictionaryNotice}</pre>
+      </details>
       {confirm && (
         <ConfirmDialog
           title="Update spark-rs?"

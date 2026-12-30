@@ -72,7 +72,7 @@ Last full check: 2026-10-26.
 | Feature | spark-rs | Notes |
 |---|:-:|---|
 | Monthly Credits | ✅ | No credits to run out of: +AI uses your own Anthropic, OpenAI or OpenAI-compatible key, or a local model through Ollama |
-| Writing Assistant | 🟡 | Writes an email from a few words, and rephrases, shortens, expands, proofreads or changes the tone of a draft, or does what you ask in your own words. Text selected in the draft offers the same from the formatting bar, changing just that text. The phone app has it over the keyboard, for the selected text or all of it. The desktop composer also corrects common English typos in the subject and body as you type, offline without AI. No translation |
+| Writing Assistant | 🟡 | Writes an email from a few words, and rephrases, shortens, expands, proofreads or changes the tone of a draft, or does what you ask in your own words. Text selected in the draft offers the same from the formatting bar, changing just that text. The phone app has it over the keyboard, for the selected text or all of it. The desktop composer also corrects spelling as you type in the subject and body, using an offline English dictionary with US, British, Canadian and Australian spellings. No translation |
 | Quick Replies | ✅ | Interested, Not interested and Thanks, written by AI, on your PC and in the phone app |
 | Email Summaries | 🟡 | Short, detailed or action-point summaries of one email, not of a whole conversation |
 | Translations | ❌ | |

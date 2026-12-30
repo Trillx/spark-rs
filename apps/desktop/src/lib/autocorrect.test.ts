@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import english from "../../dictionary/english.json" with { type: "json" };
 import { correctionAt } from "./autocorrect.ts";
 
 function fixed(text: string, caret = text.length) {
@@ -25,6 +26,37 @@ test("swapped or repeated keys in common email words, only when one word fits", 
   assert.equal(fixed("thansk"), "thanks");
   assert.equal(correctionAt("includde", 8), null);
   assert.equal(correctionAt("responsse", 9), null);
+});
+
+test("the dictionary fixes missing, extra, wrong, repeated and swapped letters outside email vocabulary", () => {
+  assert.equal(fixed("Archtecture"), "Architecture");
+  assert.equal(fixed("a volxcano"), "a volcano");
+  assert.equal(fixed("an elephent"), "an elephant");
+  assert.equal(fixed("the microscoppe"), "the microscope");
+  assert.equal(fixed("a new bicylce"), "a new bicycle");
+  assert.equal(fixed("Hello wrold"), "Hello world");
+  assert.equal(fixed("encyclpoaedia"), "encyclopaedia");
+  assert.equal(fixed("very independant."), "very independent.");
+});
+
+test("recognize regional variants and avoid guessing between competing corrections", () => {
+  for (const term of [
+    "colour", "color", "organise", "organize", "travelling", "traveling", "benefitted", "Aetna", "Jonathon",
+    "organixe", "mathematicial", "asdfgh", "Dear Joshh", "Hello Venmo",
+  ]) {
+    assert.equal(correctionAt(term, term.length), null, term);
+  }
+});
+
+test("every entry in the bundled dictionary is left intact", () => {
+  let count = 0;
+  for (const row of [...english.words, ...english.keep]) {
+    for (const word of row.split(" ")) {
+      assert.equal(correctionAt(word, word.length), null, word);
+      count++;
+    }
+  }
+  assert.ok(count > 150_000);
 });
 
 test("only the word at the caret changes, keeping punctuation and surrounding text", () => {
