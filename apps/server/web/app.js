@@ -1,5 +1,21 @@
-import { $, acts, ask, el, keepCredential, problem, when } from "./common.js";
-import { closeMail, openMail, showInbox } from "./mail.js";
+import { ACTIONS, SWIPES, onChange } from "./actions.js";
+import { $, acts, ask, el, keepCredential, pref, problem, setPref, still, when } from "./common.js";
+import { pullToRefresh } from "./gestures.js";
+import {
+  badge,
+  listTitle,
+  openInbox,
+  openList,
+  openSearch,
+  picking,
+  redraw,
+  refreshLists,
+  showAccounts,
+  showFolders,
+  stopPicking,
+} from "./list.js";
+import { closeMail, onLeave, openMail } from "./reader.js";
+import { closeSheet } from "./sheet.js";
 
 const ios =
   /iPhone|iPad/.test(navigator.userAgent) ||
@@ -9,6 +25,7 @@ const installed = navigator.standalone || matchMedia("(display-mode: standalone)
 
 /** An email's address in the app, which its notification has for a tag. */
 const MAIL = /^mail-(\d+)$/;
+const LIST = /^list-(.+)$/;
 
 function row(title, text, at) {
   return el(
@@ -57,8 +74,9 @@ function showPush(on) {
   $("test").hidden = !on;
 }
 
-function showLists() {
+function showSettings() {
   $("notify").value = state.settings.notify;
+  $("badge").value = state.settings.badge;
   $("recent").replaceChildren(
     ...state.recent.map(({ title, body, at, tag }) => {
       if (!MAIL.test(tag)) return row(title, body, at);
@@ -96,53 +114,132 @@ function showLists() {
   );
 }
 
-const VIEWS = { inbox: "Inbox", reader: "", settings: "Settings" };
+// ---- getting around ----
+
+const VIEWS = ["inbox", "list", "folders", "search", "reader", "settings"];
+const TITLES = { inbox: "Inbox", folders: "Folders", settings: "Settings" };
+/** The views the bar at the bottom goes to, and the ones it shows in. */
+const TABS = { inbox: "inbox", folders: "folders", list: "folders", search: "search" };
 
 /** The view that's open; none until this device is paired. */
 let view;
-/** The Inbox was open just before, so going back is going there. */
-let fromInbox = false;
-/** How far down the Inbox was. */
-let scrolled = 0;
+/** The addresses gone through to get here, this one last. */
+let trail = [];
+/** How far down each was. */
+const scrolled = new Map();
+/** The next address takes this one's place. */
+let replacing = false;
+/** The way back was a swipe, which the phone drew itself. */
+let drawn = false;
 
-/** Opens the view the address says. */
+function viewOf(address) {
+  if (MAIL.test(address)) return "reader";
+  if (LIST.test(address)) return "list";
+  return VIEWS.includes(address) ? address : "inbox";
+}
+
+const titleOf = (address) => {
+  const name = viewOf(address);
+  if (name === "reader") return "Back";
+  return name === "list" ? listTitle() : (TITLES[name] ?? "Search");
+};
+
+/** Goes to `address` in place of the one that's open. */
+function replace(address) {
+  if (location.hash.slice(1) === address) return;
+  replacing = true;
+  location.replace(`#${address}`);
+}
+
+const goBack = () => (trail.length > 1 ? history.back() : replace(""));
+
+/** Opens the view the address says, sliding it in from where it is. */
 function route() {
-  const asked = location.hash.slice(1);
-  const id = MAIL.exec(asked)?.[1];
-  if (view === "inbox") scrolled = scrollY;
-  fromInbox = view === "inbox";
-  view = id ? "reader" : asked === "settings" ? "settings" : "inbox";
-  for (const name in VIEWS) $(name).hidden = name !== view;
-  $("title").textContent = VIEWS[view];
-  $("back").hidden = view === "inbox";
-  $("gear").hidden = view !== "inbox";
-  scrollTo(0, view === "inbox" ? scrolled : 0);
+  const address = location.hash.slice(1);
+  let way = "forward";
+  if (view) scrolled.set(trail.at(-1), scrollY);
+  if (replacing || !trail.length) {
+    way = "none";
+    trail.splice(-1, 1, address);
+  } else if (address === trail.at(-2)) {
+    way = "back";
+    trail.pop();
+  } else if (address !== trail.at(-1)) trail.push(address);
+  replacing = false;
+  const first = !view;
+  view = viewOf(address);
+  if (view === "inbox") openInbox();
+  if (view === "list") openList(LIST.exec(address)[1]);
+  if (view === "search") openSearch();
+  const open = () => showView(address, way);
+  if (first || way === "none" || drawn || still() || !document.startViewTransition) return open();
+  document.documentElement.dataset.way = way;
+  document.startViewTransition(open).finished.finally(() => delete document.documentElement.dataset.way);
+}
+
+function showView(address, way) {
+  closeSheet();
+  stopPicking();
   problem();
-  if (id) openMail(Number(id));
+  for (const name of VIEWS) $(name).hidden = name !== view;
+  if (view === "reader") openMail(Number(MAIL.exec(address)[1]));
   else closeMail();
+  document.body.dataset.view = view;
+  showTitle();
+  for (const tab of $("tabs").children) {
+    if (tab.dataset.tab === TABS[view]) tab.ariaCurrent = "page";
+    else tab.removeAttribute("aria-current");
+  }
+  const lists = view === "inbox" || view === "list" || view === "search";
+  $("scope").classList.toggle("off", !lists);
+  scrollTo(0, way === "forward" ? 0 : (scrolled.get(address) ?? 0));
+}
+
+function showTitle() {
+  const address = location.hash.slice(1);
+  const root = view in TABS && view !== "list";
+  $("title").textContent = view === "reader" ? "" : titleOf(address);
+  $("back").hidden = root;
+  $("back").lastChild.textContent = titleOf(trail.at(-2) ?? "");
 }
 
 /** What a device that isn't paired sees. */
 function showPairing() {
   view = undefined;
+  trail = [];
   closeMail();
-  for (const name of [...Object.keys(VIEWS), "back", "gear"]) $(name).hidden = true;
+  for (const name of [...VIEWS, "back"]) $(name).hidden = true;
+  document.body.dataset.view = "pairing";
+  $("scope").classList.add("off");
   $("title").textContent = "spark-rs";
   $("install").hidden = !ios || installed;
   $("pair").hidden = ios && !installed;
 }
 
-async function load() {
+/** What the server had of this app when it opened. */
+let version;
+
+async function load({ sync = false } = {}) {
   try {
-    [state] = await Promise.all([ask("GET", "/api/state"), showInbox()]);
+    [state] = await Promise.all([ask("GET", "/api/state"), refreshLists({ sync })]);
   } catch (error) {
     if (!error.unpaired) throw error;
     showPairing();
     return;
   }
+  version ??= state.version;
+  // The server was updated, so this page is an old one.
+  if (state.version !== version && view === "inbox" && !picking()) return location.reload();
   $("install").hidden = $("pair").hidden = true;
-  if (!view) route();
-  showLists();
+  if (!view) {
+    route();
+    if (view === "list") await refreshLists();
+  }
+  if (view === "folders") await showFolders();
+  if (view === "list") showTitle();
+  showAccounts();
+  if (typeof badge() === "number") navigator.setAppBadge?.(badge()).catch(() => {});
+  showSettings();
   const mine = await subscription();
   let on = !!mine && !!state.pushEndpoint;
   // The browser gave this device a new address.
@@ -178,23 +275,64 @@ acts($("test"), "click", async () => {
   await load();
   if (!sent) throw new Error("This device's notifications had ended. Turn them on again.");
 });
-acts($("notify"), "change", () => ask("PUT", "/api/settings", { notify: $("notify").value }));
+const settings = () => ask("PUT", "/api/settings", { notify: $("notify").value, badge: $("badge").value });
+acts($("notify"), "change", settings);
+acts($("badge"), "change", settings);
 
-acts($("back"), "click", () => (fromInbox ? history.back() : location.replace("#")));
+for (const name of ["right", "farRight", "left", "farLeft"]) {
+  const choices = SWIPES.map((action) => new Option(ACTIONS[action]?.label ?? "Nothing", action));
+  $(name).append(...choices);
+  $(name).value = pref(name);
+  $(name).addEventListener("change", () => setPref(name, $(name).value));
+}
+$("after").value = pref("after");
+$("after").addEventListener("change", () => setPref("after", $("after").value));
+
+$("back").addEventListener("click", (e) => {
+  e.preventDefault();
+  goBack();
+});
+for (const tab of $("tabs").children) {
+  tab.addEventListener("click", (e) => {
+    e.preventDefault();
+    const to = tab.dataset.tab === "inbox" ? "" : tab.dataset.tab;
+    if (view === tab.dataset.tab) {
+      if (view === "search") $("q").focus();
+      scrollTo({ top: 0, behavior: still() ? "auto" : "smooth" });
+    } else {
+      replace(to);
+      // While the tap still counts: phones show their keyboard only right after one.
+      if (to === "search") setTimeout(() => $("q").focus({ preventScroll: true }));
+    }
+  });
+}
+onLeave((id) => (id === undefined ? goBack() : replace(`mail-${id}`)));
+onChange(() => refresh(), redraw);
+pullToRefresh(
+  $("pull"),
+  () => ["inbox", "list", "folders"].includes(view) && !picking() && !document.querySelector("dialog"),
+  () => load({ sync: true }).then(() => problem(), problem),
+);
 
 if (canPush) {
   navigator.serviceWorker.register("/sw.js").catch(problem);
-  // A notification was tapped.
   navigator.serviceWorker.addEventListener("message", ({ data }) => {
-    if (location.hash === data.open) route();
+    // New mail came, or its notification was tapped.
+    if (!data.open) refresh();
+    else if (location.hash === data.open) openMail(Number(MAIL.exec(data.open.slice(1))[1]));
     else location.hash = data.open;
   });
 }
 history.scrollRestoration = "manual";
+addEventListener("popstate", (e) => {
+  // Safari that can't say may have.
+  drawn = e.hasUAVisualTransition ?? ios;
+});
 addEventListener("hashchange", () => {
   if (!view) return;
   route();
-  if (view === "inbox") refresh();
+  drawn = false;
+  if (view !== "reader" && view !== "settings") refresh();
 });
 document.addEventListener("visibilitychange", () => document.hidden || refresh());
 setInterval(() => document.hidden || !view || refresh(), 30_000);

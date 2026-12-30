@@ -3,7 +3,8 @@
 //! which browsers want for notifications.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::{Arc, LazyLock};
 
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
@@ -13,12 +14,13 @@ use axum::routing::{delete, get, post, put};
 use axum::{Extension, Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use spark_mail::engine::{folder_has_older, inbox_has_older};
 use spark_mail::{Error, trackers};
-use spark_store::now_ms;
+use spark_store::{Folder, now_ms};
 use url::Url;
 
 use crate::devices::Device;
-use crate::mail::{self, Card, Change};
+use crate::mail::{self, Card, Change, List, Was};
 use crate::push::{Note, Subscription};
 use crate::sync::{Server, Settings};
 
@@ -70,8 +72,14 @@ pub fn app(server: Arc<Server>) -> Router {
         .route("/api/test", post(test))
         .route("/api/settings", put(settings))
         .route("/api/devices/{id}", delete(forget))
-        .route("/api/inbox", get(inbox).post(put_back))
-        .route("/api/mail/{id}", get(conversation).post(change))
+        .route("/api/inbox", get(inbox))
+        .route("/api/list/{list}", get(list))
+        .route("/api/folders", get(folders))
+        .route("/api/search", get(search).post(search_servers))
+        .route("/api/sync", post(sync))
+        .route("/api/mail", post(change))
+        .route("/api/undo", post(put_back))
+        .route("/api/mail/{id}", get(conversation))
         .route("/api/mail/{id}/body", get(body))
         .route("/api/mail/{id}/images", get(images))
         .route("/api/mail/{id}/files/{index}", get(file))
@@ -108,9 +116,34 @@ const FILES: &[(&str, &str, &[u8])] = &[
         include_bytes!("../web/body.js"),
     ),
     (
-        "/mail.js",
+        "/gestures.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../web/mail.js"),
+        include_bytes!("../web/gestures.js"),
+    ),
+    (
+        "/sheet.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../web/sheet.js"),
+    ),
+    (
+        "/later.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../web/later.js"),
+    ),
+    (
+        "/actions.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../web/actions.js"),
+    ),
+    (
+        "/list.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../web/list.js"),
+    ),
+    (
+        "/reader.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../web/reader.js"),
     ),
     (
         "/app.css",
@@ -129,6 +162,13 @@ const FILES: &[(&str, &str, &[u8])] = &[
     ),
     ("/icon.png", "image/png", include_bytes!("../web/icon.png")),
 ];
+
+/// Names what `FILES` hold, for an open app to load itself again after an update.
+static VERSION: LazyLock<String> = LazyLock::new(|| {
+    let mut hasher = DefaultHasher::new();
+    FILES.hash(&mut hasher);
+    format!("{:x}", hasher.finish())
+});
 
 /// What a page of ours may do. Emails show in frames of the page, which its
 /// policy holds for too: they bring styles and pictures of their own. The
@@ -234,6 +274,7 @@ async fn state(State(server): State<Arc<Server>>, Extension(device): Extension<D
         })
         .collect();
     Ok(Json(json!({
+        "version": *VERSION,
         "pushKey": server.pusher.public_key(),
         "pushEndpoint": device.push.map(|p| p.endpoint),
         "settings": server.settings()?,
@@ -268,6 +309,7 @@ async fn test(State(server): State<Arc<Server>>, Extension(device): Extension<De
         title: "spark-rs".into(),
         body: "New mail will look like this.".into(),
         tag: "test".into(),
+        badge: None,
     };
     let sent = server
         .notify_one(device.id, &note)
@@ -295,21 +337,147 @@ async fn forget(State(server): State<Arc<Server>>, Path(id): Path<u32>) -> Answe
 const ROWS: usize = 5;
 const SEEN_ROWS: usize = 30;
 
+/// Rows of the other lists.
+const LIST_ROWS: usize = 40;
+
+/// The accounts, by what rows show of them.
+fn accounts(server: &Server) -> Answer<Vec<Value>> {
+    let accounts = server.engine.store().accounts()?;
+    Ok(accounts
+        .iter()
+        .map(|a| json!({"id": a.id, "label": a.label, "color": a.color}))
+        .collect())
+}
+
+/// One account's mail, or everyone's.
+#[derive(Deserialize)]
+struct Of {
+    account: Option<i64>,
+}
+
 /// `rows` has how many the user wants of the cards they asked for more of.
 async fn inbox(
     State(server): State<Arc<Server>>,
-    Query(rows): Query<HashMap<Card, usize>>,
+    Query(of): Query<Of>,
+    Query(rows): Query<HashMap<String, String>>,
 ) -> Answer {
-    let cards = mail::inbox(&server.engine.store(), |card| {
+    let shown = |card| {
+        let name = json!(card);
+        let wanted = rows.get(name.as_str().unwrap_or_default());
         let few = if card == Card::Seen { SEEN_ROWS } else { ROWS };
-        rows.get(&card).copied().unwrap_or(few)
-    })?;
-    let accounts = server.engine.store().accounts()?;
-    let accounts: Vec<Value> = accounts
+        wanted.and_then(|n| n.parse().ok()).unwrap_or(few)
+    };
+    let cards = mail::inbox(&server.engine.store(), of.account, shown)?;
+    let stored = server.engine.store().accounts()?;
+    let older = stored
         .iter()
-        .map(|a| json!({"id": a.id, "label": a.label, "color": a.color}))
+        .any(|a| of.account.is_none_or(|id| a.id == id) && inbox_has_older(a));
+    // The icon's number is for every account.
+    let badge = of
+        .account
+        .is_none()
+        .then(|| anyhow::Ok(mail::badge(&cards, server.settings()?.badge)))
+        .transpose()?;
+    Ok(Json(json!({
+        "accounts": accounts(&server)?, "cards": cards, "older": older, "badge": badge,
+    })))
+}
+
+#[derive(Deserialize)]
+struct Asked {
+    account: Option<i64>,
+    rows: Option<usize>,
+    #[serde(default)]
+    q: String,
+}
+
+fn list_folders(server: &Server, list: &str) -> Answer<(List, Vec<Folder>)> {
+    let missing = || Failed(StatusCode::NOT_FOUND, "There's no such list.".into());
+    let list: List = list.parse().map_err(|()| missing())?;
+    let folders = list.folders(&server.engine.store())?;
+    if matches!(list, List::Folder(_)) && folders.is_empty() {
+        return Err(missing());
+    }
+    Ok((list, folders))
+}
+
+async fn list(
+    State(server): State<Arc<Server>>,
+    Path(name): Path<String>,
+    Query(asked): Query<Asked>,
+) -> Answer {
+    let (list, folders) = list_folders(&server, &name)?;
+    let limit = asked.rows.unwrap_or(LIST_ROWS);
+    let (rows, more) = mail::list(&server.engine.store(), list, asked.account, limit)?;
+    let older = folders
+        .iter()
+        .any(|f| asked.account.is_none_or(|id| f.account_id == id) && folder_has_older(f));
+    let name = folders.first().filter(|_| matches!(list, List::Folder(_)));
+    Ok(Json(json!({
+        "accounts": accounts(&server)?, "name": name.map(|f| &f.name),
+        "rows": rows, "more": more, "older": older,
+    })))
+}
+
+/// Each account's own folders, as they're nested.
+async fn folders(State(server): State<Arc<Server>>) -> Answer {
+    let folders = server.engine.store().folders()?;
+    let folders: Vec<Value> = folders
+        .iter()
+        .filter(|f| f.role.is_none())
+        .map(|f| {
+            json!({
+                "id": f.id, "account": f.account_id, "parent": f.parent_id,
+                "name": f.name, "selectable": f.selectable,
+            })
+        })
         .collect();
-    Ok(Json(json!({"accounts": accounts, "cards": cards})))
+    Ok(Json(
+        json!({"accounts": accounts(&server)?, "folders": folders}),
+    ))
+}
+
+async fn search(State(server): State<Arc<Server>>, Query(asked): Query<Asked>) -> Answer {
+    let limit = asked.rows.unwrap_or(LIST_ROWS);
+    let store = server.engine.store();
+    let (rows, more) = mail::search(&store, &asked.q, asked.account, limit)?;
+    drop(store);
+    Ok(Json(
+        json!({"accounts": accounts(&server)?, "rows": rows, "more": more}),
+    ))
+}
+
+/// Has the mail servers search too, for mail that isn't here. The app
+/// searches here again after.
+async fn search_servers(State(server): State<Arc<Server>>, Json(asked): Json<Asked>) -> Answer {
+    let found = server.search_servers(&asked.q, asked.account).await?;
+    Ok(Json(json!({"found": found})))
+}
+
+#[derive(Deserialize)]
+struct Sync {
+    /// The list to bring up to date too.
+    list: Option<String>,
+    /// Get older mail for it, or for the Inbox.
+    #[serde(default)]
+    older: bool,
+}
+
+/// Checks for new mail, and answers once that's done.
+async fn sync(State(server): State<Arc<Server>>, Json(asked): Json<Sync>) -> Answer {
+    let folders = match &asked.list {
+        Some(list) => {
+            let (_, folders) = list_folders(&server, list)?;
+            if folders.is_empty() {
+                // It's only here.
+                return Ok(Json(json!({})));
+            }
+            folders
+        }
+        None => Vec::new(),
+    };
+    server.refresh(&folders, asked.older).await?;
+    Ok(Json(json!({})))
 }
 
 fn no_email() -> Failed {
@@ -324,19 +492,41 @@ async fn conversation(State(server): State<Arc<Server>>, Path(id): Path<i64>) ->
     Ok(Json(json!(conversation)))
 }
 
-async fn change(
-    State(server): State<Arc<Server>>,
-    Path(id): Path<i64>,
-    Json(what): Json<Change>,
-) -> Answer {
-    let changed = mail::change(&mut server.engine.store(), id, what, now_ms())?;
-    let (account, ids) = changed.ok_or_else(no_email)?;
-    server.push_soon(account);
-    Ok(Json(json!({"ids": ids})))
+#[derive(Deserialize)]
+struct Changes {
+    /// The conversations to change, by an email of each.
+    #[serde(default)]
+    ids: Vec<i64>,
+    /// Or all of an Inbox card's.
+    card: Option<Card>,
+    account: Option<i64>,
+    change: Change,
 }
 
-async fn put_back(State(server): State<Arc<Server>>, Json(ids): Json<Vec<i64>>) -> Answer {
-    let accounts = mail::put_back(&mut server.engine.store(), &ids, now_ms())?;
+async fn change(State(server): State<Arc<Server>>, Json(asked): Json<Changes>) -> Answer {
+    let mut store = server.engine.store();
+    let mut ids = asked.ids;
+    if let [id] = ids[..]
+        && store.message(id)?.is_none()
+    {
+        return Err(no_email());
+    }
+    if let Some(card) = asked.card {
+        let all = |c| if c == card { usize::MAX } else { 0 };
+        let cards = mail::inbox(&store, asked.account, all)?;
+        let rows = cards.iter().flat_map(|view| &view.rows);
+        ids.extend(rows.map(|row| row.id));
+    }
+    let (accounts, was) = mail::change(&mut store, &ids, asked.change, now_ms())?;
+    drop(store);
+    for account in accounts {
+        server.push_soon(account);
+    }
+    Ok(Json(json!({"was": was})))
+}
+
+async fn put_back(State(server): State<Arc<Server>>, Json(was): Json<Vec<Was>>) -> Answer {
+    let accounts = mail::put_back(&mut server.engine.store(), &was, now_ms())?;
     for account in accounts {
         server.push_soon(account);
     }
@@ -452,9 +642,18 @@ mod tests {
             (Method::PUT, "/api/settings", Some(json!({"notify": "off"}))),
             (Method::DELETE, "/api/devices/1", None),
             (Method::GET, "/api/inbox", None),
-            (Method::POST, "/api/inbox", Some(json!([1]))),
+            (Method::GET, "/api/list/done", None),
+            (Method::GET, "/api/folders", None),
+            (Method::GET, "/api/search?q=a", None),
+            (Method::POST, "/api/search", Some(json!({"q": "a"}))),
+            (Method::POST, "/api/sync", Some(json!({}))),
+            (
+                Method::POST,
+                "/api/mail",
+                Some(json!({"ids": [1], "change": "done"})),
+            ),
+            (Method::POST, "/api/undo", Some(json!([]))),
             (Method::GET, "/api/mail/1", None),
-            (Method::POST, "/api/mail/1", Some(json!("done"))),
             (Method::GET, "/api/mail/1/body", None),
             (Method::GET, "/api/mail/1/images", None),
             (Method::GET, "/api/mail/1/files/0", None),
@@ -556,14 +755,45 @@ mod tests {
         let (_, body) = ask(at, Method::GET, &body, &credential, None).await;
         assert_eq!(body["text"], "At noon?");
 
-        let done = Some(json!("done"));
-        let (status, changed) = ask(at, Method::POST, &mail, &credential, done).await;
-        assert_eq!((status, &changed["ids"]), (StatusCode::OK, &json!([id])));
+        let change =
+            async |asked: Value| ask(at, Method::POST, "/api/mail", &credential, Some(asked)).await;
+        let undo = async |was: &Value| {
+            ask(
+                at,
+                Method::POST,
+                "/api/undo",
+                &credential,
+                Some(was.clone()),
+            )
+            .await
+        };
+        let (status, done) = change(json!({"ids": [id], "change": "done"})).await;
+        assert_eq!(
+            (status, &done["was"][0]["id"]),
+            (StatusCode::OK, &json!(id))
+        );
         assert_eq!(get("/api/inbox").await.1["cards"][0]["total"], 6);
-        let ids = Some(changed["ids"].clone());
-        ask(at, Method::POST, "/api/inbox", &credential, ids).await;
+        assert_eq!(get("/api/list/done").await.1["rows"][0]["id"], id);
+        undo(&done["was"]).await;
         assert_eq!(get("/api/inbox").await.1["cards"][0]["total"], 7);
 
+        let (_, all) = change(json!({"card": "people", "change": {"snooze": null}})).await;
+        assert_eq!(all["was"].as_array().unwrap().len(), 7);
+        assert_eq!(get("/api/inbox").await.1["cards"], json!([]));
+        let (_, snoozed) = get("/api/list/snoozed?rows=3").await;
+        assert_eq!(snoozed["rows"].as_array().unwrap().len(), 3);
+        assert_eq!(snoozed["more"], true);
+        undo(&all["was"]).await;
+        assert_eq!(get("/api/inbox?account=99").await.1["cards"], json!([]));
+        assert_eq!(get("/api/inbox").await.1["badge"], 7);
+        let (_, found) = get("/api/search?q=lunch%207").await;
+        assert_eq!(found["rows"][0]["id"], id);
+
+        let (status, _) = change(json!({"ids": [999], "change": "done"})).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        for missing in ["/api/list/other", "/api/list/folder-9"] {
+            assert_eq!(get(missing).await.0, StatusCode::NOT_FOUND, "{missing}");
+        }
         let (status, gone) = get("/api/mail/999").await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert!(gone["error"].is_string());

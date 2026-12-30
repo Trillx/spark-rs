@@ -25,6 +25,7 @@ mod conversations;
 mod drafts;
 mod gatekeeper;
 mod labels;
+mod lists;
 mod priority;
 mod reminders;
 mod rules;
@@ -49,6 +50,7 @@ pub use gatekeeper::{
     Change, Decision, GatekeeperMode, Screen, SenderStatus, domain_of, is_public_domain,
 };
 pub use labels::{AiLabel, Label, LabelDraft, LabelNews, Relabeled, SavedLabel};
+pub use lists::MailList;
 pub use priority::PriorityUndo;
 pub use reminders::{NewReminder, Reminder, ReminderChange, RemovedReminder, Woken, is_forward};
 pub use rules::{
@@ -1696,6 +1698,15 @@ impl Store {
         let updated = Self::update_in(&tx, id, patch, now)?;
         tx.commit()?;
         Ok(updated)
+    }
+
+    /// `update`s several messages, all of them or none.
+    pub fn update_all(&mut self, changes: &[(i64, Patch)], now: i64) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for (id, patch) in changes {
+            Self::update_in(&tx, *id, patch, now)?;
+        }
+        tx.commit()
     }
 
     /// `update`, in the caller's transaction.

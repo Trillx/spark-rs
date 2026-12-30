@@ -5468,3 +5468,70 @@ fn a_copied_mailbox_leaves_what_waits_to_go_out_behind() {
     assert!(!to.exists());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn lists_go_by_conversation_in_their_own_order() {
+    let (mut store, account) = store_with_account();
+    let mut arrives = |uid: u32, to: Option<u32>| {
+        let mail = Incoming {
+            in_reply_to: to.map(|to| format!("<{to}@example.com>")),
+            subject: format!("Message {}", to.unwrap_or(uid)),
+            ..incoming(account, uid, "ana@example.com")
+        };
+        new_id(store.add_incoming(&mail, false).unwrap())
+    };
+    let ids: Vec<i64> = (1..=5)
+        .map(|uid| arrives(uid, (uid == 3).then_some(1)))
+        .collect();
+    let to = |state, snoozed_until| Patch {
+        state: Some(state),
+        snoozed_until,
+        ..Default::default()
+    };
+    let changes = [
+        (ids[0], to(MessageState::Done, None)),
+        (ids[1], to(MessageState::Done, None)),
+        (ids[2], to(MessageState::Done, None)),
+        (ids[3], to(MessageState::Snoozed, None)),
+        (ids[4], to(MessageState::Snoozed, Some(9_000))),
+    ];
+    store.update_all(&changes, 2_000).unwrap();
+    let listed = |store: &Store, list, account, limit| -> Vec<i64> {
+        let listed = store.listed(list, account, limit).unwrap();
+        listed.iter().map(|m| m.id).collect()
+    };
+    // The third email is a reply to the first: they're one conversation.
+    let done = MailList::State(MessageState::Done);
+    assert_eq!(listed(&store, done, None, 9), [ids[2], ids[1]]);
+    assert_eq!(listed(&store, done, Some(account), 1), [ids[2]]);
+    assert!(listed(&store, done, Some(account + 1), 9).is_empty());
+    // Mail snoozed until someday is last.
+    let snoozed = MailList::State(MessageState::Snoozed);
+    assert_eq!(listed(&store, snoozed, None, 9), [ids[4], ids[3]]);
+
+    let folder = |remote: &str, role| RemoteFolder {
+        remote_id: remote.into(),
+        name: remote.into(),
+        role,
+        selectable: true,
+        parent: None,
+    };
+    let folders = [folder("Sent", Some(FolderRole::Sent)), folder("Shop", None)];
+    store.replace_folders(account, &folders).unwrap();
+    let shop = store
+        .folders()
+        .unwrap()
+        .iter()
+        .find(|f| f.role.is_none())
+        .unwrap()
+        .id;
+    let file = Patch {
+        folder: Some(shop),
+        pinned: Some(true),
+        ..Default::default()
+    };
+    store.update(ids[1], &file, 3_000).unwrap();
+    assert_eq!(listed(&store, MailList::Folder(shop), None, 9), [ids[1]]);
+    assert_eq!(listed(&store, MailList::Pinned, Some(account), 9), [ids[1]]);
+    assert!(listed(&store, MailList::Role(FolderRole::Sent), None, 9).is_empty());
+}

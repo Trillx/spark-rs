@@ -39,22 +39,50 @@ main {
   padding: 0 var(--right) 0 var(--left);
 }
 
+/* The page's own pull to refresh, rather than the browser's. */
+html {
+  overscroll-behavior-y: none;
+}
+
 header {
   position: sticky;
-  z-index: 1;
+  z-index: 2;
   top: 0;
   padding-top: env(safe-area-inset-top);
   background: var(--back);
+  view-transition-name: header;
 }
 
-header div {
+#bar,
+#chosen {
   display: flex;
   align-items: center;
   min-height: 52px;
 }
 
-header a {
+#chosen,
+.picking #bar,
+#find,
+#way,
+body:not([data-view="inbox"]) #gear,
+[data-view="search"] #title {
+  display: none;
+}
+
+.picking #chosen,
+[data-view="reader"] #way {
   display: flex;
+}
+
+[data-view="search"] #find {
+  display: block;
+  flex: 1;
+  padding: 4px 0;
+}
+
+#bar a {
+  display: flex;
+  flex: none;
   align-items: center;
   min-height: 44px;
   color: var(--primary);
@@ -76,7 +104,10 @@ header a {
 h1 {
   flex: 1;
   margin: 0;
+  overflow: hidden;
   font-size: 24px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 #back:not([hidden]) + h1 {
@@ -86,8 +117,114 @@ h1 {
   margin-right: 66px;
 }
 
+[data-view="reader"] #back + h1 {
+  margin-right: 0;
+}
+
+#way button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--primary);
+}
+
+#way button:disabled {
+  opacity: 0.35;
+}
+
+#chosen {
+  gap: 8px;
+}
+
+#chosen strong {
+  flex: 1;
+  text-align: center;
+}
+
+#chosen button {
+  min-width: 84px;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: var(--primary);
+}
+
+#q {
+  border-radius: 12px;
+  background: var(--card);
+}
+
+#q:focus {
+  border-color: var(--primary);
+  outline: none;
+}
+
+/* Whose mail the lists show. */
+#scope {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  margin: 0 calc(-1 * var(--right)) 0 calc(-1 * var(--left));
+  padding: 2px var(--right) 10px var(--left);
+  scrollbar-width: none;
+}
+
+#scope.off {
+  display: none;
+}
+
+#scope::-webkit-scrollbar {
+  display: none;
+}
+
+.chip {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  min-height: 34px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: var(--card);
+  font-size: 14px;
+}
+
+.chip[aria-pressed="true"] {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 14%, var(--card));
+  color: var(--primary);
+  font-weight: 600;
+}
+
+/* Pulled down, the page looks for new mail. */
+#pull {
+  display: grid;
+  overflow: hidden;
+  height: 0;
+  place-items: center;
+  color: var(--quiet);
+}
+
+#pull.eases {
+  transition: height 0.2s ease-out;
+}
+
+#pull.turns .icon {
+  animation: turn 0.8s linear infinite;
+}
+
+@keyframes turn {
+  to {
+    rotate: 360deg;
+  }
+}
+
 main {
-  padding-bottom: calc(32px + var(--bottom));
+  /* What the bar at the bottom covers. */
+  padding-bottom: calc(96px + var(--bottom));
 }
 
 h2 {
@@ -214,8 +351,10 @@ time {
   font-weight: 400;
 }
 
-/* The Inbox: a card for each kind of mail, with a row for each conversation. */
-#cards .card {
+/* The lists: a card for each kind of mail in the Inbox, or for a time in the
+   others, with a row for each conversation. */
+#cards .card,
+.rows {
   padding: 0;
   overflow: hidden;
 }
@@ -224,12 +363,13 @@ time {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-height: 48px;
   margin: 0;
-  padding: 12px 14px 8px;
+  padding: 4px 6px 0 14px;
   font-size: 15px;
 }
 
-#cards h2 .icon {
+#cards h2 > .icon {
   width: 24px;
   height: 24px;
   padding: 4px;
@@ -238,23 +378,23 @@ time {
   color: #ffffff;
 }
 
-#cards :is(.priority, .pinned) h2 .icon {
+#cards :is(.priority, .pinned) h2 > .icon {
   background: #ffaa3b;
 }
 
-#cards :is(.invitations, .responses) h2 .icon {
+#cards :is(.invitations, .responses) h2 > .icon {
   background: #f05a5a;
 }
 
-#cards .people h2 .icon {
+#cards .people h2 > .icon {
   background: #007cff;
 }
 
-#cards .notifications h2 .icon {
+#cards .notifications h2 > .icon {
   background: #48c725;
 }
 
-#cards .newsletters h2 .icon {
+#cards .newsletters h2 > .icon {
   background: #a06ad0;
 }
 
@@ -263,13 +403,47 @@ time {
   font-weight: 400;
 }
 
+.all {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--quiet);
+}
+
+.period {
+  margin: 16px 4px 6px;
+  color: var(--quiet);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.slot {
+  position: relative;
+  overflow: hidden;
+}
+
+.slot + .slot,
+h2 + .slot,
+.choice + .choice {
+  border-top: 1px solid var(--line);
+}
+
 .mail {
   position: relative;
-  display: block;
-  padding: 10px 14px 10px 26px;
-  border-top: 1px solid var(--line);
+  display: flex;
+  gap: 12px;
+  padding: 10px 14px 10px 22px;
+  background: var(--card);
   color: inherit;
   text-decoration: none;
+  touch-action: pan-y;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 .mail:active {
@@ -278,13 +452,108 @@ time {
 
 .mail.unread::before {
   position: absolute;
-  top: 17px;
-  left: 10px;
+  top: 25px;
+  left: 7px;
   width: 8px;
   height: 8px;
   border-radius: 50%;
   background: var(--primary);
   content: "";
+}
+
+.said {
+  flex: 1;
+}
+
+.avatar {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+/* A finger's room to choose a row by its circle. */
+.mail .avatar::before {
+  position: absolute;
+  inset: -10px -8px -10px -22px;
+  content: "";
+}
+
+.picking .mail .avatar::after {
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--quiet);
+  border-radius: 50%;
+  background: var(--card);
+  content: "";
+}
+
+.picking .picked .avatar::after {
+  border-color: var(--primary);
+  background: var(--primary)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E")
+    center / 60% no-repeat;
+}
+
+.picked .mail {
+  background: color-mix(in srgb, var(--primary) 10%, var(--card));
+}
+
+/* What a swiped row uncovers. */
+.under {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 22px;
+  background: #8b929c;
+  color: #ffffff;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.under.left {
+  flex-direction: row-reverse;
+}
+
+.under .icon {
+  transition: scale 0.15s;
+}
+
+.under.ready .icon {
+  scale: 1.25;
+}
+
+.under.ready:is(.done, .inbox) {
+  background: #1f9d46;
+}
+
+.under.ready.delete {
+  background: #dc3a3f;
+}
+
+.under.ready.snooze {
+  background: #c96a00;
+}
+
+.under.ready:is(.pin, .unpin) {
+  background: #b07a00;
+}
+
+.under.ready:is(.read, .unread, .move) {
+  background: #0a6fe0;
+}
+
+.under.ready.aside {
+  background: #7b52c7;
 }
 
 .who {
@@ -302,10 +571,35 @@ time {
   font-weight: 650;
 }
 
-.who .icon {
+.who .icon,
+.due .icon {
   width: 14px;
   height: 14px;
   color: var(--quiet);
+}
+
+.due .icon {
+  margin-right: 5px;
+  vertical-align: -2px;
+}
+
+.code {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  margin: 6px 0 2px;
+  border-color: var(--primary);
+  background: none;
+  color: var(--primary);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.code .icon {
+  width: 16px;
+  height: 16px;
 }
 
 .count {
@@ -350,17 +644,137 @@ time {
   font-size: 15px;
 }
 
-#no-mail {
-  padding: 30vh 0;
+.empty {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  padding: 24vh 0;
+  color: var(--quiet);
+}
+
+.empty .icon {
+  width: 40px;
+  height: 40px;
+  opacity: 0.6;
+}
+
+/* A row to tap that isn't mail. */
+.choice {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  min-height: 50px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  text-align: left;
+  text-decoration: none;
+}
+
+.choice .name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.choice .icon {
+  color: var(--primary);
+}
+
+.choice .name ~ .icon {
+  width: 16px;
+  color: var(--quiet);
+}
+
+.choice:active {
+  background: var(--back);
+}
+
+.choice.danger,
+.choice.danger .icon {
+  color: var(--error);
+}
+
+.choice:disabled {
+  opacity: 0.5;
+}
+
+/* What comes up from the bottom to choose from. */
+.asks {
+  width: 100%;
+  max-width: 560px;
+  max-height: 82dvh;
+  margin: auto auto 0;
+  padding: 0 0 calc(10px + var(--bottom));
+  border: 0;
+  border-radius: 18px 18px 0 0;
+  background: var(--card);
+  color: inherit;
+  transition: transform 0.2s ease-out;
+}
+
+.asks[open] {
+  display: flex;
+  flex-direction: column;
+  animation: rise 0.24s cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+
+.asks::backdrop {
+  background: rgb(0 0 0 / 40%);
+  animation: appear 0.2s;
+}
+
+@keyframes rise {
+  from {
+    transform: translateY(100%);
+  }
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+
+.grip {
+  flex: none;
+  width: 36px;
+  height: 5px;
+  margin: 8px auto 6px;
+  border-radius: 3px;
+  background: var(--line);
+}
+
+.asks h2 {
+  flex: none;
+  margin: 0;
+  padding: 4px 16px 10px;
+  overflow: hidden;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.asks > .quiet {
+  margin: 0;
+  padding: 0 16px 10px;
   text-align: center;
 }
 
-/* The reader. */
-#reader {
-  /* What the bar at the bottom covers. */
-  padding-bottom: 64px;
+.asks form {
+  padding: 0 16px;
 }
 
+.choices {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* The reader. */
 #emails h2 {
   margin: 4px 2px 12px;
   font-size: 21px;
@@ -380,9 +794,7 @@ time {
 
 summary {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0 8px;
+  gap: 12px;
   padding: 12px 14px;
   list-style: none;
 }
@@ -391,17 +803,27 @@ summary::-webkit-details-marker {
   display: none;
 }
 
-summary strong {
+summary .who strong {
   flex: 1;
-  overflow-wrap: anywhere;
 }
 
-summary .snippet {
-  flex: 0 0 100%;
+summary .address {
+  display: none;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+
+[open] > summary .address {
+  display: block;
 }
 
 [open] > summary .snippet {
   display: none;
+}
+
+.waits {
+  margin: 0;
+  padding: 16px 14px 30vh;
 }
 
 .inside {
@@ -409,7 +831,7 @@ summary .snippet {
 }
 
 .addresses {
-  margin-top: -8px;
+  margin-top: -4px;
   font-size: 13px;
   overflow-wrap: anywhere;
   white-space: pre-line;
@@ -471,49 +893,71 @@ summary .snippet {
   white-space: nowrap;
 }
 
-#tools {
+/* The bars at the bottom: where to go, or what to do with what's open or selected. */
+#tabs,
+.tools {
   position: fixed;
+  z-index: 2;
   right: 0;
   bottom: 0;
   left: 0;
-  display: flex;
+  display: none;
   justify-content: center;
   padding: 4px var(--right) calc(4px + var(--bottom)) var(--left);
   border-top: 1px solid var(--line);
   background: var(--card);
 }
 
-#tools button {
+body:not(.picking):is([data-view="inbox"], [data-view="list"], [data-view="folders"], [data-view="search"]) #tabs,
+[data-view="reader"] #tools:not(:empty),
+.picking #picks {
+  display: flex;
+}
+
+#tabs {
+  view-transition-name: tabs;
+}
+
+:is(#tabs a, .tools button) {
   display: flex;
   flex: 1;
   flex-direction: column;
   align-items: center;
+  justify-content: center;
   gap: 2px;
   max-width: 140px;
   min-height: 48px;
-  padding: 4px;
+  padding: 4px 0;
   border: 0;
   background: none;
   color: var(--primary);
   font-size: 12px;
+  text-decoration: none;
+}
+
+#tabs a:not([aria-current]) {
+  color: var(--quiet);
 }
 
 #toast {
   position: fixed;
-  z-index: 2;
+  z-index: 3;
   right: var(--right);
-  bottom: calc(16px + var(--bottom));
+  bottom: calc(70px + var(--bottom));
   left: var(--left);
   display: flex;
   align-items: center;
   justify-content: space-between;
   max-width: 420px;
+  min-height: 48px;
   margin: 0 auto;
   padding: 2px 4px 2px 16px;
   border-radius: 12px;
   background: #2f3237;
   color: #ffffff;
   box-shadow: 0 4px 20px rgb(0 0 0 / 30%);
+  animation: appear 0.15s;
+  view-transition-name: toast;
 }
 
 #toast button {
@@ -523,7 +967,71 @@ summary .snippet {
   font-weight: 600;
 }
 
+/* Going to a view slides it in from the right, and back out. */
+::view-transition-group(*),
+::view-transition-old(*),
+::view-transition-new(*) {
+  animation-duration: 0.26s;
+  animation-timing-function: cubic-bezier(0.25, 0.8, 0.35, 1);
+}
+
+[data-way="forward"]::view-transition-new(root) {
+  z-index: 1;
+  animation-name: from-right;
+}
+
+[data-way="forward"]::view-transition-old(root) {
+  animation-name: to-left;
+}
+
+[data-way="back"]::view-transition-new(root) {
+  animation-name: from-left;
+}
+
+[data-way="back"]::view-transition-old(root) {
+  z-index: 1;
+  animation-name: to-right;
+}
+
+@keyframes from-right {
+  from {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes to-left {
+  to {
+    transform: translateX(-25%);
+  }
+}
+
+@keyframes from-left {
+  from {
+    transform: translateX(-25%);
+  }
+}
+
+@keyframes to-right {
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .asks[open],
+  .asks::backdrop,
+  #toast {
+    animation: none;
+  }
+}
+
 /* Settings. */
+.pairs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0 12px;
+}
+
 ul {
   margin: 0;
   padding: 0;

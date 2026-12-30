@@ -52,6 +52,9 @@ pub struct Note {
     pub body: String,
     /// A new notification takes the place of one with the same tag.
     pub tag: String,
+    /// The number for the app's icon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge: Option<usize>,
 }
 
 /// How a delivery ended.

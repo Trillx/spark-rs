@@ -79,14 +79,65 @@ export function icon(name, label) {
   return svg;
 }
 
-export function when(ms) {
-  const date = new Date(ms);
-  const now = new Date();
-  const options =
-    date.toDateString() === now.toDateString()
-      ? { hour: "numeric", minute: "2-digit" }
-      : date.getFullYear() === now.getFullYear()
-        ? { month: "short", day: "numeric" }
-        : { year: "numeric", month: "short", day: "numeric" };
-  return date.toLocaleString(undefined, options);
+/** Settings of this device alone, by name. */
+const PREFS = {
+  right: "done",
+  farRight: "delete",
+  left: "snooze",
+  farLeft: "pin",
+  /** What the reader shows after Done, Delete or Snooze: "list" or "next". */
+  after: "list",
+};
+
+export const pref = (name) => localStorage.getItem(name) ?? PREFS[name];
+
+export const setPref = (name, value) => localStorage.setItem(name, value);
+
+export const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/** Whole days from today's to `ms`'s, negative for the past. */
+export function daysTo(ms) {
+  const day = (at) => new Date(at).setHours(0, 0, 0, 0);
+  return Math.round((day(ms) - day(Date.now())) / 86_400_000);
 }
+
+const words = (ms, options) => new Date(ms).toLocaleString(undefined, options);
+export const time = (ms) => words(ms, { hour: "numeric", minute: "2-digit" });
+const weekday = (ms) => words(ms, { weekday: "short" });
+const day = (ms) => {
+  const year = new Date(ms).getFullYear() !== new Date().getFullYear() && { year: "numeric" };
+  return words(ms, { month: "short", day: "numeric", ...year });
+};
+
+/** When mail came: "9:41 AM", "Yesterday", "Tue", "Oct 18". */
+export function when(ms) {
+  const days = daysTo(ms);
+  if (days >= 0) return time(ms);
+  if (days === -1) return "Yesterday";
+  return days > -7 ? weekday(ms) : day(ms);
+}
+
+/** When something is due: "Today, 6:00 PM", "Tomorrow, 9:00 AM", "Sat, 9:00 AM", "Oct 30, 9:00 AM". */
+export function whenDue(ms) {
+  const days = daysTo(ms);
+  const on = days <= 0 ? "Today" : days === 1 ? "Tomorrow" : days < 7 ? weekday(ms) : day(ms);
+  return `${on}, ${time(ms)}`;
+}
+
+/** A sender's initials in a circle, in a color that's always theirs. */
+export function avatar(name, address) {
+  const words = name.replace(/["'(<]/g, "").split(/[\s,]+/).filter(Boolean);
+  const letters = words.length > 1 ? words[0][0] + words.at(-1)[0] : (words[0] ?? "?").slice(0, 2);
+  const made = el("span", "avatar", letters.toUpperCase());
+  let hash = 0;
+  for (const letter of address) hash = (hash * 31 + letter.charCodeAt(0)) >>> 0;
+  made.style.background = COLORS[hash % COLORS.length];
+  made.ariaHidden = "true";
+  return made;
+}
+
+/** White reads on each, as in the desktop app (apps/desktop/src/lib/format.ts). */
+const COLORS = [
+  "#e11d48", "#047857", "#7c3aed", "#db2777", "#0e7490",
+  "#4f46e5", "#c2410c", "#0f766e", "#15803d", "#a21caf",
+];

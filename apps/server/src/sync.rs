@@ -16,11 +16,12 @@ use serde::{Deserialize, Serialize};
 use spark_alerts::{Alert, NotifyFor, Told};
 use spark_mail::engine::{SETTLE_MS, password_key, token_key};
 use spark_mail::{AccountConfig, CutShort, Engine, Round, Watch};
-use spark_store::{Account, Store, now_ms};
+use spark_store::{Account, Folder, Message, Store, now_ms};
 use tokio::sync::Notify;
 
 use crate::devices::Devices;
 use crate::files::{JsonFile, Secrets};
+use crate::mail::{self, Badge};
 use crate::push::{Delivered, Note, Pusher};
 
 /// How often an inbox IDLE doesn't watch is checked, as in the desktop app.
@@ -35,6 +36,9 @@ const LOOK_EVERY: Duration = Duration::from_secs(5);
 /// How long after a change on a phone it goes to the mail server: Undo has
 /// until then.
 const PUSH_AFTER: Duration = Duration::from_millis(SETTLE_MS as u64 + 500);
+/// How long the app waits for a check it asked for, or a mail server's
+/// answer to a search.
+const REFRESH_WAIT: Duration = Duration::from_secs(20);
 /// Recent notifications the app lists.
 const RECENT: usize = 50;
 /// Of a notification's text, so it fits what push services take (4 KB).
@@ -44,6 +48,7 @@ const BODY_CHARS: usize = 400;
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub notify: NotifyFor,
+    pub badge: Badge,
 }
 
 /// A notification that went out, for the app's list.
@@ -62,6 +67,19 @@ pub struct Status {
     pub signed_in: bool,
     pub last_sync: Option<i64>,
     pub problem: Option<String>,
+    /// When the last check that ended, well or not, began.
+    #[serde(skip)]
+    began: Option<Instant>,
+}
+
+/// What the app wants of an account's next check, beside new mail.
+#[derive(Default)]
+struct Asks {
+    /// Folders to bring up to date, by their stored ids.
+    folders: HashSet<i64>,
+    /// Older mail than there is here, from the Inbox and these folders.
+    older_inbox: bool,
+    older_folders: HashSet<i64>,
 }
 
 pub struct Server {
@@ -73,6 +91,7 @@ pub struct Server {
     recent: JsonFile,
     told: Mutex<Told>,
     status: Mutex<HashMap<i64, Status>>,
+    asks: Mutex<HashMap<i64, Asks>>,
     /// Has an account checked now rather than when it's due.
     wake: Mutex<HashMap<i64, Arc<Notify>>>,
 }
@@ -91,6 +110,7 @@ impl Server {
             recent: JsonFile::new(data.join("recent.json")),
             told: Mutex::new(Told::new()),
             status: Mutex::new(HashMap::new()),
+            asks: Mutex::new(HashMap::new()),
             wake: Mutex::new(HashMap::new()),
         })
     }
@@ -133,15 +153,83 @@ impl Server {
         }
     }
 
-    /// Brings back mail whose snooze is over. The desktop app, which it was
-    /// snoozed in, tells the mail server it's unread again, if it still is
-    /// snoozed there.
-    fn wake_snoozed(&self) -> Result<()> {
-        let store = self.engine.store();
-        for id in store.wake_snoozed(now_ms())? {
-            store.drop_pending(id)?;
+    /// Brings back mail whose snooze is over, and tells the devices. The
+    /// mail servers don't hear it's unread again: mail snoozed in the desktop
+    /// app may be read there by now, which tells them itself if not.
+    fn wake_snoozed(self: &Arc<Self>) -> Result<()> {
+        let back: Vec<Message> = {
+            let store = self.engine.store();
+            let mut back = Vec::new();
+            for id in store.wake_snoozed(now_ms())? {
+                store.drop_pending(id)?;
+                back.extend(store.message(id)?);
+            }
+            back
+        };
+        if self.settings()?.notify != NotifyFor::Off {
+            self.tell(spark_alerts::returned_alerts(&back));
         }
         Ok(())
+    }
+
+    /// Checks for new mail now, along with `folders`, and with `older` for
+    /// older mail there too: in the Inbox if there are no folders. Returns
+    /// once that's done, or `REFRESH_WAIT` is up.
+    pub async fn refresh(&self, folders: &[Folder], older: bool) -> Result<()> {
+        let mut accounts: HashSet<i64> = {
+            let known = self.engine.store().accounts()?;
+            known.into_iter().map(|a| a.id).collect()
+        };
+        accounts.retain(|&id| {
+            self.status(id).signed_in
+                && (folders.is_empty() || folders.iter().any(|f| f.account_id == id))
+        });
+        let asked = Instant::now();
+        for &id in &accounts {
+            {
+                let mut asks = self.asks.lock().unwrap();
+                let asks = asks.entry(id).or_default();
+                let own = folders.iter().filter(|f| f.account_id == id).map(|f| f.id);
+                if older {
+                    asks.older_folders.extend(own);
+                    asks.older_inbox |= folders.is_empty();
+                } else {
+                    asks.folders.extend(own);
+                }
+            }
+            self.waker(id).notify_one();
+        }
+        while asked.elapsed() < REFRESH_WAIT
+            && accounts
+                .iter()
+                .any(|&id| self.status(id).began.is_none_or(|began| began < asked))
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Ok(())
+    }
+
+    /// Puts a search to the accounts' mail servers, which have mail that
+    /// isn't here. Returns how many emails that brought.
+    pub async fn search_servers(&self, query: &str, account: Option<i64>) -> Result<usize> {
+        let mut accounts = self.engine.store().accounts()?;
+        accounts.retain(|a| account.is_none_or(|id| a.id == id) && self.status(a.id).signed_in);
+        let searches = accounts.iter().map(|account| async move {
+            let search = self.engine.search_server(account.id, query);
+            match tokio::time::timeout(REFRESH_WAIT, search).await {
+                Ok(Ok(found)) => found,
+                Ok(Err(e)) => {
+                    eprintln!("spark-server: searching {}: {e}", account.label);
+                    0
+                }
+                Err(_) => {
+                    eprintln!("spark-server: searching {}: no answer", account.label);
+                    0
+                }
+            }
+        });
+        let found = futures_util::future::join_all(searches).await;
+        Ok(found.into_iter().sum())
     }
 
     fn waker(&self, account_id: i64) -> Arc<Notify> {
@@ -200,12 +288,24 @@ impl Server {
         let mut swept: Option<Instant> = None;
         let mut retry = RETRY_AFTER;
         loop {
+            let began = Instant::now();
             let sweep = swept.is_none_or(|at| at.elapsed() >= SWEEP_EVERY);
+            let mut asks = {
+                let mut asks = self.asks.lock().unwrap();
+                asks.remove(&account.id).unwrap_or_default()
+            };
+            if sweep {
+                // For the user's own replies to show in their conversations.
+                let sent = self.engine.sent_folder_id(account.id);
+                asks.folders.extend(sent.ok().flatten());
+            }
             let round = Round {
                 fetch: true,
                 repair: sweep,
                 list_folders: sweep,
-                ..Default::default()
+                folders: asks.folders.into_iter().collect(),
+                older_inbox: asks.older_inbox,
+                older_folders: asks.older_folders.into_iter().collect(),
             };
             // What came in before a round failed is told of now or never.
             let (arrived, failed) = match self.engine.run_round(account.id, &round).await {
@@ -213,6 +313,7 @@ impl Server {
                 Err(CutShort { error, report }) => (report.arrived, Some(error)),
             };
             self.new_mail(account.id, &arrived);
+            self.tell_status(account.id, |status| status.began = Some(began));
             let wait = if let Some(e) = failed {
                 eprintln!("spark-server: checking {}: {e}", account.label);
                 self.tell_status(account.id, |status| status.problem = Some(e.to_string()));
@@ -259,6 +360,11 @@ impl Server {
             notify,
             Some(now_ms()),
         );
+        self.tell(alerts);
+    }
+
+    /// Sends each of `alerts` to the devices, and lists it in the app.
+    fn tell(self: &Arc<Self>, alerts: Vec<Alert>) {
         for alert in alerts {
             let note = note(alert);
             let kept = self.recent.update(|recent: &mut VecDeque<Sent>| {
@@ -277,8 +383,22 @@ impl Server {
         }
     }
 
+    /// The number for the app's icon.
+    fn badge(&self) -> Result<Option<usize>> {
+        let counts = self.settings()?.badge;
+        if counts == Badge::Off {
+            return Ok(None);
+        }
+        let cards = mail::inbox(&self.engine.store(), None, |_| 0)?;
+        Ok(Some(mail::badge(&cards, counts)))
+    }
+
     /// Sends `note` to every device with notifications on, all at once.
     async fn notify(&self, note: &Note) {
+        let note = &Note {
+            badge: self.badge().unwrap_or_default(),
+            ..note.clone()
+        };
         let devices = match self.devices.list() {
             Ok(devices) => devices,
             Err(e) => return eprintln!("spark-server: {e:#}"),
@@ -340,6 +460,7 @@ fn note(alert: Alert) -> Note {
             Some(id) => format!("mail-{id}"),
             None => "mail".into(),
         },
+        badge: None,
     }
 }
 

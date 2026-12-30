@@ -1,11 +1,16 @@
 // Shows notifications while the app is closed, and opens the app from its own
 // copy when the server can't be reached.
-const SHELL = "shell-1";
+const SHELL = "shell-2";
 const FILES = [
   "/",
   "/app.js",
   "/common.js",
-  "/mail.js",
+  "/gestures.js",
+  "/sheet.js",
+  "/later.js",
+  "/actions.js",
+  "/list.js",
+  "/reader.js",
   "/body.js",
   "/app.css",
   "/app.webmanifest",
@@ -17,7 +22,8 @@ addEventListener("install", (event) => {
 });
 
 addEventListener("activate", (event) => {
-  event.waitUntil(clients.claim());
+  const old = (names) => names.filter((name) => name !== SHELL).map((name) => caches.delete(name));
+  event.waitUntil(Promise.all([clients.claim(), caches.keys().then((names) => Promise.all(old(names)))]));
 });
 
 addEventListener("fetch", (event) => {
@@ -36,7 +42,12 @@ addEventListener("fetch", (event) => {
 addEventListener("push", (event) => {
   const note = event.data.json();
   event.waitUntil(
-    registration.showNotification(note.title, { body: note.body, tag: note.tag, icon: "/icon.png" }),
+    Promise.all([
+      registration.showNotification(note.title, { body: note.body, tag: note.tag, icon: "/icon.png" }),
+      typeof note.badge === "number" && navigator.setAppBadge?.(note.badge),
+      // An app that's open shows the new mail.
+      clients.matchAll({ type: "window" }).then((apps) => apps.forEach((app) => app.postMessage({}))),
+    ]),
   );
 });
 
