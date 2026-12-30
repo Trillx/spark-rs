@@ -15,7 +15,7 @@ use spark_mail::imap::Server;
 use spark_mail::invite::{Answer, Card, Invite};
 use spark_mail::sending::{SendingMail, SentContent};
 use spark_mail::unsubscribe::Unsubscribed;
-use spark_mail::{Error, QueuedChange, Service, Untrusted};
+use spark_mail::{Error, QueuedChange, Service, Untrusted, google};
 use spark_mail::{signature, trackers};
 use spark_store::{
     Account, AccountKind, AutoLabel, Category, Change, Contact, DraftFile, DraftSend, DueReminder,
@@ -239,11 +239,22 @@ pub struct AccountView {
     pub label: String,
     pub color: String,
     pub provider: &'static str,
+    pub sign_in: SignIn,
     pub demo: bool,
     pub sync: SyncView,
     /// The server has inbox mail older than what's synced, which
     /// `load_older` reaches back for.
     pub has_older: bool,
+}
+
+/// How an account signs in: with a password, or in the browser at one of
+/// these.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SignIn {
+    Password,
+    Google,
+    Microsoft,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -415,6 +426,7 @@ impl Mailbox {
                 AccountKind::Microsoft => "Microsoft 365",
                 AccountKind::Imap => "IMAP",
             },
+            sign_in: sign_in(&account),
             sync: self.live.status(account.id),
             has_older: inbox_has_older(&account),
             email: account.email,
@@ -426,10 +438,25 @@ impl Mailbox {
     }
 
     fn added(&self, app: &AppHandle, account: Account) -> AccountView {
-        self.live.start(app, account.id);
+        if self.live.started(account.id) {
+            // It was here, and signs in with Google from now on.
+            self.live.sync_now();
+        } else {
+            self.live.start(app, account.id);
+        }
         let _ = app.emit("accounts-changed", ());
         let _ = app.emit("mailbox-changed", ());
         self.account_view(account)
+    }
+}
+
+fn sign_in(account: &Account) -> SignIn {
+    match spark_mail::engine::config(account) {
+        Ok(AccountConfig::Microsoft { .. }) => SignIn::Microsoft,
+        Ok(AccountConfig::Imap {
+            google: Some(_), ..
+        }) => SignIn::Google,
+        _ => SignIn::Password,
     }
 }
 
@@ -1743,6 +1770,43 @@ pub async fn add_gmail_account(
             smtp,
         )
         .await?;
+    Ok(mailbox.added(&app, account))
+}
+
+/// Whether this build can sign in with Google by itself, without the user's
+/// own Google Cloud client.
+#[tauri::command]
+pub fn google_sign_in_ready() -> bool {
+    google::Client::built_in().is_some()
+}
+
+/// Opens Google's sign-in in the browser; resolves when it's done, with the
+/// Gmail account added, or signed in this way if it was here. `client_id` and
+/// `client_secret` are the user's own client; without them it's this build's.
+#[tauri::command]
+pub async fn add_google_account(
+    app: AppHandle,
+    mailbox: State<'_, Mailbox>,
+    client_id: Option<String>,
+    client_secret: Option<String>,
+    label: String,
+) -> Result<AccountView, String> {
+    let client = match client_id {
+        Some(id) => google::Client::new(&id, &client_secret.unwrap_or_default()).map_err(text)?,
+        None => google::Client::built_in()
+            .ok_or("This copy of spark-rs has no Google sign-in of its own.")?,
+    };
+    prepare_account_add(&app, &mailbox)?;
+    let cancelled = mailbox.live.sign_in_cancel();
+    let open_browser = |url: &str| open::that_detached(url).map_err(|e| e.to_string());
+    let sign_in = mailbox
+        .live
+        .engine
+        .add_google_account(&client, &label, open_browser);
+    let account = tokio::select! {
+        result = sign_in => result.map_err(text)?,
+        _ = cancelled => return Err("Sign-in cancelled.".into()),
+    };
     Ok(mailbox.added(&app, account))
 }
 

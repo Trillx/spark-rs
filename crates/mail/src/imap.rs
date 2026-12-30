@@ -55,7 +55,9 @@ use tokio_rustls::client::TlsStream;
 
 use crate::invite::{self, Invite};
 use crate::search::{self, SERVER_HITS};
-use crate::{BLOCKED, Error, OLDER_STEP, Result, Service, attachment, graph, parse, tls, utf7};
+use crate::{
+    BLOCKED, Credential, Error, OLDER_STEP, Result, Service, attachment, graph, parse, tls, utf7,
+};
 
 pub const INBOX: &str = "INBOX";
 /// Messages fetched on the first sync of an account.
@@ -342,8 +344,25 @@ impl AsyncWrite for Stream {
 
 pub type Session = ImapSession<Stream>;
 
-/// Connects and logs in. A wrong password comes back as `Error::Auth`.
-pub async fn login(server: &Server, username: &str, password: &str) -> Result<Session> {
+/// Answers AUTHENTICATE XOAUTH2: the token first, then nothing to the
+/// challenge a refused token gets, which ends the exchange with a NO.
+struct Xoauth2(Option<String>);
+
+impl async_imap::Authenticator for Xoauth2 {
+    type Response = String;
+
+    fn process(&mut self, _challenge: &[u8]) -> String {
+        self.0.take().unwrap_or_default()
+    }
+}
+
+/// Connects and logs in. A wrong password or token comes back as `Error::Auth`.
+pub async fn login(
+    server: &Server,
+    username: &str,
+    credential: impl Into<Credential>,
+) -> Result<Session> {
+    let credential = credential.into();
     let tcp = timeout(
         NETWORK_TIMEOUT,
         TcpStream::connect((server.host.as_str(), server.port)),
@@ -367,7 +386,18 @@ pub async fn login(server: &Server, username: &str, password: &str) -> Result<Se
             Client::new(Stream::Tls(Box::new(tls(server, tcp).await?)))
         }
     };
-    let session = timeout(NETWORK_TIMEOUT, client.login(username, password))
+    let sign_in = async {
+        match credential {
+            Credential::Password(password) => client.login(username, password).await,
+            Credential::Token(token) => {
+                let response = format!("user={username}\x01auth=Bearer {token}\x01\x01");
+                client
+                    .authenticate("XOAUTH2", Xoauth2(Some(response)))
+                    .await
+            }
+        }
+    };
+    let session = timeout(NETWORK_TIMEOUT, sign_in)
         .await
         .map_err(|_| Error::network(&server.host, "timed out"))?;
     session.map_err(|(e, _)| match e {

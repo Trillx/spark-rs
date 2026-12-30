@@ -27,6 +27,7 @@ import {
   LayoutTemplate,
   KeyRound,
   LoaderCircle,
+  LogIn,
   Mail,
   Monitor,
   Moon,
@@ -69,6 +70,7 @@ import {
 import { hasGifKey, saveGifKey } from "../gifs";
 import {
   addGmailAccount,
+  addGoogleAccount,
   addImapAccount,
   addMicrosoftAccount,
   cancelSignIn,
@@ -77,6 +79,7 @@ import {
   getAgentActivity,
   getAgents,
   getPrefs,
+  googleSignInReady,
   onAgentActivity,
   onAgentSending,
   onSettingsChanged,
@@ -84,6 +87,7 @@ import {
   makeDefaultMailApp,
   openExternal,
   previewMeetingPopup,
+  reconnectAccount,
   removeAccount,
   listSignatures,
   renameAccount,
@@ -141,6 +145,7 @@ import type {
   Untrusted,
 } from "../types";
 import AccountMark from "./AccountMark";
+import GoogleMark from "./GoogleMark";
 import About from "./About";
 import { CertificateDialog } from "./Dialog";
 import type { Updates } from "../lib/updates";
@@ -525,7 +530,7 @@ export const INPUT = "input input-sm h-8 w-64 rounded-lg border-hairline bg-base
 export type Provider = "gmail" | "microsoft" | "imap";
 
 const PROVIDERS: { key: Provider; label: string; detail: string; Icon: LucideIcon }[] = [
-  { key: "gmail", label: "Gmail", detail: "With an app password", Icon: Mail },
+  { key: "gmail", label: "Gmail", detail: "Personal or work", Icon: Mail },
   { key: "microsoft", label: "Microsoft 365", detail: "Work or school", Icon: Building2 },
   { key: "imap", label: "Other (IMAP)", detail: "Any mail server", Icon: Server },
 ];
@@ -625,6 +630,21 @@ export function AccountRow({ account: a, now, onChanged }: { account: AccountVie
   /** Esc in the label field: the blur that follows must not save. */
   const discard = useRef(false);
   const busy = status.kind === "busy";
+  const signIn = useBrowserSignIn();
+  const googleReady = useGoogleReady();
+  const signInLabel =
+    a.signIn !== "password" ? "Sign in again" : a.kind === "gmail" && googleReady ? "Sign in with Google" : null;
+
+  function reconnect() {
+    setStatus({ kind: "idle" });
+    void signIn.start(
+      () => reconnectAccount(a.id),
+      () => {
+        setStatus({ kind: "ok", text: `Signed in to ${a.email}.` });
+        onChanged();
+      },
+    );
+  }
 
   async function saveLabel() {
     const next = label.trim();
@@ -692,13 +712,18 @@ export function AccountRow({ account: a, now, onChanged }: { account: AccountVie
               Review the certificate…
             </button>
           )}
+          {a.signIn !== "password" && !signIn.waiting && a.sync.status === "error" && /sign in again/i.test(a.sync.message ?? "") && (
+            <button className="text-xs font-medium leading-[18px] text-primary hover:underline" onClick={reconnect}>
+              Sign in again
+            </button>
+          )}
         </div>
         {a.demo ? (
           <span className="rounded-full bg-base-300 px-2 text-[11px] font-medium leading-[18px] text-text-2">Demo</span>
         ) : (
           <Dropdown
             align="end"
-            width="w-40"
+            width="w-48"
             trigger={({ toggle, open }) => (
               <button
                 className={`btn btn-ghost btn-sm btn-square text-text-2 hover:text-base-content ${open ? "bg-base-content/10" : ""}`}
@@ -721,6 +746,9 @@ export function AccountRow({ account: a, now, onChanged }: { account: AccountVie
                 setMode("rename");
               }}
             />
+            {signInLabel && !signIn.waiting && (
+              <MenuItem label={signInLabel} icon={<LogIn size={14} />} onSelect={reconnect} />
+            )}
             <MenuItem
               label="Remove…"
               icon={<Trash2 size={14} />}
@@ -749,7 +777,13 @@ export function AccountRow({ account: a, now, onChanged }: { account: AccountVie
           </div>
         </div>
       )}
-      {status.kind === "error" && (
+      {signIn.waiting && <BrowserWait onCancel={signIn.cancel} className="mt-3" />}
+      {signIn.error && (
+        <div className="mt-2 flex">
+          <StatusLine status={{ kind: "error", text: signIn.error }} />
+        </div>
+      )}
+      {(status.kind === "error" || status.kind === "ok") && (
         <div className="mt-2 flex">
           <StatusLine status={status} />
         </div>
@@ -868,9 +902,202 @@ function Intro({ children }: { children: ReactNode }) {
   return <p className="mb-4 px-1 text-[13px] leading-5 text-text-2">{children}</p>;
 }
 
-const APP_PASSWORDS_URL = "https://myaccount.google.com/apppasswords";
+/** A sign-in in the browser: waiting for it, giving up on it, and why it failed. Closing what shows it abandons it. */
+function useBrowserSignIn() {
+  const [waiting, setWaiting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const pending = useRef(false);
+  const cancelled = useRef(false);
 
-function GmailForm({ onAdded, onCancel }: FormProps) {
+  useEffect(
+    () => () => {
+      if (pending.current) void cancelSignIn();
+    },
+    [],
+  );
+
+  async function start(signIn: () => Promise<unknown>, done: () => void) {
+    setError(null);
+    setWaiting(true);
+    pending.current = true;
+    cancelled.current = false;
+    try {
+      await signIn();
+      pending.current = false;
+      setWaiting(false);
+      done();
+    } catch (err) {
+      pending.current = false;
+      setWaiting(false);
+      if (!cancelled.current) setError(String(err));
+    }
+  }
+
+  function cancel() {
+    cancelled.current = true;
+    void cancelSignIn();
+  }
+
+  return { waiting, error, start, cancel };
+}
+
+function BrowserWait({ onCancel, className = "" }: { onCancel: () => void; className?: string }) {
+  return (
+    <div role="status" className={`flex items-center gap-3 rounded-2xl border border-hairline px-4 py-3 ${className}`}>
+      <LoaderCircle size={16} className="shrink-0 animate-spin text-primary" />
+      <span className="flex-1 text-[13px] leading-5">Finish signing in in your browser…</span>
+      <button type="button" className="btn btn-sm h-8 rounded-lg" onClick={onCancel}>
+        Cancel
+      </button>
+    </div>
+  );
+}
+
+/** Whether this build has a Google sign-in of its own; null until known. */
+function useGoogleReady() {
+  const [ready, setReady] = useState<boolean | null>(null);
+  useEffect(() => {
+    let gone = false;
+    googleSignInReady().then(
+      (r) => !gone && setReady(r),
+      () => !gone && setReady(false),
+    );
+    return () => {
+      gone = true;
+    };
+  }, []);
+  return ready;
+}
+
+const APP_PASSWORDS_URL = "https://myaccount.google.com/apppasswords";
+const GOOGLE_CLIENT_HELP_URL = "https://git.cafe/michael/spark-rs#sign-in-with-google";
+
+/** With Google in the browser, by this build's client or one of the user's own, or with an app password. */
+function GmailForm(form: FormProps) {
+  const ready = useGoogleReady();
+  const [chosen, setChosen] = useState<"google" | "own" | "password" | null>(null);
+  if (ready === null) return null;
+  const way = chosen ?? (ready ? "google" : "password");
+  if (way === "password") {
+    return (
+      <GmailPasswordForm
+        {...form}
+        other={
+          <TextLink onClick={() => setChosen(ready ? "google" : "own")}>
+            {ready ? "Sign in with Google instead" : "Sign in with Google, using your own Google Cloud client"}
+          </TextLink>
+        }
+      />
+    );
+  }
+  return (
+    <GoogleForm
+      key={way}
+      own={way === "own"}
+      {...form}
+      other={<TextLink onClick={() => setChosen("password")}>Use an app password instead</TextLink>}
+    />
+  );
+}
+
+function TextLink({ onClick, children }: { onClick: () => void; children: ReactNode }) {
+  return (
+    <button type="button" className="text-primary hover:underline" onClick={onClick}>
+      {children}
+    </button>
+  );
+}
+
+/** The last client ID used; the secret goes to the keychain with the account. */
+const GOOGLE_KEY = "spark-rs.google-client";
+
+function GoogleForm({ own, other, onAdded, onCancel }: FormProps & { own: boolean; other: ReactNode }) {
+  const [clientId, setClientId] = useState(() => (own && localStorage.getItem(GOOGLE_KEY)) || "");
+  const [clientSecret, setClientSecret] = useState("");
+  const [label, setLabel] = useState("");
+  const signIn = useBrowserSignIn();
+  const missing = own && (!clientId.trim() || !clientSecret.trim());
+
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    const client = own ? { clientId: clientId.trim(), clientSecret: clientSecret.trim() } : undefined;
+    if (client) localStorage.setItem(GOOGLE_KEY, client.clientId);
+    void signIn.start(() => addGoogleAccount(label.trim() || "Personal", client), onAdded);
+  }
+
+  return (
+    <form onSubmit={submit}>
+      <Intro>
+        {own ? (
+          <>
+            Make an OAuth client of the type "Desktop app" in Google Cloud and enter it here.{" "}
+            <TextLink onClick={() => void openExternal(GOOGLE_CLIENT_HELP_URL)}>How to make one</TextLink>.
+          </>
+        ) : (
+          "You sign in on Google's own page, in your browser. spark-rs never sees your password."
+        )}{" "}
+        If Google warns that it hasn't verified the app, choose Advanced, then "Go to spark-rs".
+      </Intro>
+      <fieldset disabled={signIn.waiting}>
+        <Group title="Gmail">
+          {own && (
+            <>
+              <Row label="Client ID" htmlFor="google-client" hint={HINTS.accounts.googleClient}>
+                <input
+                  id="google-client"
+                  autoFocus
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder="….apps.googleusercontent.com"
+                  value={clientId}
+                  onChange={(e) => setClientId(e.target.value)}
+                  className={INPUT}
+                />
+              </Row>
+              <Row label="Client secret" htmlFor="google-secret" description="Shown with the client ID.">
+                <input
+                  id="google-secret"
+                  type="password"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={clientSecret}
+                  onChange={(e) => setClientSecret(e.target.value)}
+                  className={INPUT}
+                />
+              </Row>
+            </>
+          )}
+          <LabelRow id="google-label" placeholder="Personal" value={label} onChange={setLabel} />
+        </Group>
+      </fieldset>
+      {signIn.waiting ? (
+        <BrowserWait onCancel={signIn.cancel} className="mb-8" />
+      ) : (
+        <div className="mb-8">
+          <div className="flex flex-wrap items-center gap-3">
+            {/* Google's rules for the button set its colors, in either theme. */}
+            <button
+              type="submit"
+              autoFocus={!own}
+              disabled={missing}
+              className="flex h-9 items-center gap-2.5 rounded-lg border border-[#747775] bg-white pl-3 pr-3.5 text-[13px] font-medium text-[#1f1f1f] hover:bg-[#f2f2f2] disabled:opacity-50"
+            >
+              <GoogleMark />
+              Sign in with Google
+            </button>
+            <button type="button" className="btn btn-ghost btn-sm h-8 rounded-lg" onClick={onCancel}>
+              Cancel
+            </button>
+            {signIn.error && <StatusLine status={{ kind: "error", text: signIn.error }} />}
+          </div>
+          <p className="mt-4 px-1 text-[13px] leading-5">{other}</p>
+        </div>
+      )}
+    </form>
+  );
+}
+
+function GmailPasswordForm({ other, onAdded, onCancel }: FormProps & { other: ReactNode }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [label, setLabel] = useState("");
@@ -900,11 +1127,8 @@ function GmailForm({ onAdded, onCancel }: FormProps) {
     <form onSubmit={submit}>
       {trust.dialog}
       <Intro>
-        Google requires an app password for this. Turn on 2-Step Verification, then create one at{" "}
-        <button type="button" className="text-primary hover:underline" onClick={() => void openExternal(APP_PASSWORDS_URL)}>
-          myaccount.google.com/apppasswords
-        </button>
-        .
+        Turn on 2-Step Verification for your Google account, then create an app password at{" "}
+        <TextLink onClick={() => void openExternal(APP_PASSWORDS_URL)}>myaccount.google.com/apppasswords</TextLink>.
       </Intro>
       <fieldset disabled={busy}>
         <Group title="Gmail">
@@ -944,6 +1168,7 @@ function GmailForm({ onAdded, onCancel }: FormProps) {
         error={error}
         onCancel={onCancel}
       />
+      {!busy && <p className="-mt-4 mb-8 px-1 text-[13px] leading-5">{other}</p>}
     </form>
   );
 }
@@ -964,52 +1189,27 @@ function MicrosoftForm({ onAdded, onCancel }: FormProps) {
   const [app, setApp] = useState(savedMicrosoftApp);
   const [shared, setShared] = useState("");
   const [label, setLabel] = useState("");
-  const [waiting, setWaiting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  /** Set while sign-in is pending in the browser; closing the form abandons it. */
-  const pending = useRef(false);
-  const cancelled = useRef(false);
+  const signIn = useBrowserSignIn();
 
-  useEffect(
-    () => () => {
-      if (pending.current) void cancelSignIn();
-    },
-    [],
-  );
-
-  async function submit(e: FormEvent) {
+  function submit(e: FormEvent) {
     e.preventDefault();
     const clientId = app.clientId.trim();
     const tenant = app.tenant.trim();
     localStorage.setItem(MICROSOFT_KEY, JSON.stringify({ clientId, tenant }));
-    setError(null);
-    setWaiting(true);
-    pending.current = true;
-    cancelled.current = false;
-    try {
-      const sharedAddress = shared.trim();
-      await addMicrosoftAccount(clientId, tenant, label.trim() || (sharedAddress ? "" : "Work"), sharedAddress);
-      pending.current = false;
-      onAdded();
-    } catch (err) {
-      pending.current = false;
-      setWaiting(false);
-      if (!cancelled.current) setError(String(err));
-    }
-  }
-
-  function cancel() {
-    cancelled.current = true;
-    void cancelSignIn();
+    const sharedAddress = shared.trim();
+    void signIn.start(
+      () => addMicrosoftAccount(clientId, tenant, label.trim() || (sharedAddress ? "" : "Work"), sharedAddress),
+      onAdded,
+    );
   }
 
   return (
-    <form onSubmit={(e) => void submit(e)}>
+    <form onSubmit={submit}>
       <Intro>
         Use the app registration from your organization's Microsoft Entra admin center (platform: Mobile and desktop,
         redirect URI http://localhost).
       </Intro>
-      <fieldset disabled={waiting}>
+      <fieldset disabled={signIn.waiting}>
         <Group title="Microsoft 365">
           <Row label="Application (client) ID" htmlFor="ms-client" hint={HINTS.accounts.microsoftClient}>
             <input
@@ -1059,21 +1259,15 @@ function MicrosoftForm({ onAdded, onCancel }: FormProps) {
           />
         </Group>
       </fieldset>
-      {waiting ? (
-        <div role="status" className="mb-8 flex items-center gap-3 rounded-2xl border border-hairline px-4 py-3">
-          <LoaderCircle size={16} className="shrink-0 animate-spin text-primary" />
-          <span className="flex-1 text-[13px] leading-5">Finish signing in in your browser…</span>
-          <button type="button" className="btn btn-sm h-8 rounded-lg" onClick={cancel}>
-            Cancel
-          </button>
-        </div>
+      {signIn.waiting ? (
+        <BrowserWait onCancel={signIn.cancel} className="mb-8" />
       ) : (
         <FormActions
           label="Sign in with Microsoft"
           busyLabel="Signing in…"
           busy={false}
           disabled={!app.clientId.trim() || !app.tenant.trim()}
-          error={error}
+          error={signIn.error}
           onCancel={onCancel}
         />
       )}

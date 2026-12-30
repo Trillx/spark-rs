@@ -95,6 +95,7 @@ async fn a_restart_ends_a_watch_on_a_server_that_stopped_answering() {
         username: "me@example.test".into(),
         imap: server.clone(),
         smtp: server,
+        google: None,
     })
     .unwrap();
     let account = store

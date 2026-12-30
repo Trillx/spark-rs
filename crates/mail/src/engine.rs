@@ -26,6 +26,7 @@ use crate::cache::{AttachmentCache, Flight};
 use crate::calendar::{self, Event, EventDraft, Response, Scope, Zone};
 use crate::draft::{self, Draft, Original, OutgoingAttachment};
 use crate::drafts::{self, DraftsReport};
+use crate::google;
 use crate::graph::{self, Graph};
 use crate::imap::{self, Server};
 use crate::invite::{self, Answer, Invite};
@@ -34,7 +35,7 @@ use crate::oauth::{self, App};
 use crate::recurrence::{self, Repeat};
 use crate::sending::{self, SentLately};
 use crate::unsubscribe::{self, Unsubscribed};
-use crate::{Error, OLDER_STEP, Result, Service, parse, search, smtp};
+use crate::{Credential, Error, OLDER_STEP, Result, Service, parse, search, smtp};
 
 /// How long a local change waits before it's pushed: longer than the UI's
 /// Undo toast, so a change undone from it never reaches the server. One
@@ -79,6 +80,11 @@ pub fn token_key(account_id: i64) -> String {
     format!("account:{account_id}:refresh-token")
 }
 
+/// The secret of the Google client an account signed in with (`google::Client`).
+pub fn client_secret_key(account_id: i64) -> String {
+    format!("account:{account_id}:client-secret")
+}
+
 /// Backend settings, stored as the account's `config` JSON.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -88,6 +94,10 @@ pub enum AccountConfig {
         username: String,
         imap: Server,
         smtp: Server,
+        /// Signed in with Google instead of a password: the id of the client
+        /// it was with (`google::Client`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        google: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
     Microsoft {
@@ -421,7 +431,7 @@ pub struct Engine {
     secrets: Arc<dyn Secrets>,
     /// Its rounds only fetch (`read_only`).
     read_only: bool,
-    /// Microsoft access tokens and their expiry (Unix ms), in memory only.
+    /// Microsoft and Google access tokens and their expiry (Unix ms), in memory only.
     tokens: Mutex<HashMap<i64, (String, i64)>>,
     /// How each account's last calendar refresh went.
     calendars: Mutex<HashMap<i64, CalendarStatus>>,
@@ -440,6 +450,8 @@ pub struct Engine {
     files: Option<Arc<AttachmentCache>>,
     /// Where Graph is: `graph::GRAPH`, or a stand-in's address in tests.
     graph_base: String,
+    /// Where Google's sign-in is: Google, or a stand-in in tests.
+    google: google::Endpoints,
     /// Each account's background download pace (`backfill`), in memory only:
     /// a restart starts it again where the sync state says it got to.
     paces: Mutex<HashMap<i64, Pace>>,
@@ -472,6 +484,7 @@ impl Engine {
             standings: Mutex::new(HashMap::new()),
             files: None,
             graph_base: graph::GRAPH.to_owned(),
+            google: google::Endpoints::default(),
             paces: Mutex::new(HashMap::new()),
             bodies: Mutex::new(HashMap::new()),
             failing_sends: Mutex::new(HashMap::new()),
@@ -566,6 +579,7 @@ impl Engine {
             username: email.to_owned(),
             imap,
             smtp,
+            google: None,
         };
         let account = self.store().add_account(&NewAccount {
             kind,
@@ -579,6 +593,165 @@ impl Engine {
             return Err(Error::Config(format!("Couldn't save the password: {e}")));
         }
         Ok(account)
+    }
+
+    /// Signs in to Google in the browser and adds the Gmail account. One
+    /// that's here already, with an app password or an ended sign-in, is
+    /// signed in this way from now on instead of being added again.
+    pub async fn add_google_account(
+        &self,
+        client: &google::Client,
+        label: &str,
+        open_browser: impl FnOnce(&str) -> Result<(), String>,
+    ) -> Result<Account> {
+        let (tokens, person) = google::sign_in(&self.google, client, None, open_browser).await?;
+        let (imap, smtp) = gmail_servers();
+        self.keep_google_account(client, label, tokens, person, imap, smtp)
+            .await
+    }
+
+    /// `add_google_account` once `person` has signed in.
+    async fn keep_google_account(
+        &self,
+        client: &google::Client,
+        label: &str,
+        tokens: oauth::Tokens,
+        person: google::Person,
+        imap: Server,
+        smtp: Server,
+    ) -> Result<Account> {
+        let known =
+            self.store().accounts()?.into_iter().find(|a| {
+                a.kind == AccountKind::Gmail && a.email.eq_ignore_ascii_case(&person.email)
+            });
+        if let Some(account) = known {
+            return self.keep_google_sign_in(account, client, &tokens).await;
+        }
+        let token = Credential::Token(tokens.access_token.clone());
+        let mut session = imap::login(&imap, &person.email, token).await?;
+        let _ = session.logout().await;
+        let config = AccountConfig::Imap {
+            username: person.email.clone(),
+            imap,
+            smtp,
+            google: Some(client.id.clone()),
+        };
+        let account = self.store().add_account(&NewAccount {
+            kind: AccountKind::Gmail,
+            email: &person.email,
+            name: &person.name,
+            label: &default_label(label, AccountKind::Gmail, &person.email),
+            config: &to_json(&config),
+        })?;
+        if let Err(e) = self.save_google_sign_in(account.id, client, &tokens) {
+            let _ = self.remove_account(account.id);
+            return Err(e);
+        }
+        Ok(account)
+    }
+
+    /// Signs in to Google for a Gmail account that's here: again, or instead
+    /// of its app password. `client` is the one to use, or the account's own.
+    /// It must be the same mailbox.
+    pub async fn reconnect_google_account(
+        &self,
+        account_id: i64,
+        client: Option<google::Client>,
+        open_browser: impl FnOnce(&str) -> Result<(), String>,
+    ) -> Result<Account> {
+        let account = self.account(account_id)?;
+        if account.kind != AccountKind::Gmail {
+            return Err(Error::Config(
+                "Only Gmail accounts sign in with Google.".into(),
+            ));
+        }
+        let client = match (client, config(&account)?) {
+            (Some(client), _) => client,
+            (
+                None,
+                AccountConfig::Imap {
+                    google: Some(id), ..
+                },
+            ) => self.google_client(account_id, &id)?,
+            _ => google::Client::built_in().ok_or_else(|| {
+                Error::Config("This copy of spark-rs has no Google sign-in of its own.".into())
+            })?,
+        };
+        let hint = Some(account.email.as_str());
+        let (tokens, person) = google::sign_in(&self.google, &client, hint, open_browser).await?;
+        if !person.email.eq_ignore_ascii_case(&account.email) {
+            return Err(Error::Auth(format!(
+                "That was another account. Sign in as {}.",
+                account.email
+            )));
+        }
+        self.keep_google_sign_in(account, &client, &tokens).await
+    }
+
+    /// Has a Gmail account sign in with `tokens` from now on, once they
+    /// open it: its app password goes.
+    async fn keep_google_sign_in(
+        &self,
+        account: Account,
+        client: &google::Client,
+        tokens: &oauth::Tokens,
+    ) -> Result<Account> {
+        let AccountConfig::Imap {
+            username,
+            imap,
+            smtp,
+            ..
+        } = config(&account)?
+        else {
+            return Err(Error::Config(
+                "Only Gmail accounts sign in with Google.".into(),
+            ));
+        };
+        let token = Credential::Token(tokens.access_token.clone());
+        let mut session = imap::login(&imap, &username, token).await?;
+        let _ = session.logout().await;
+        self.save_google_sign_in(account.id, client, tokens)?;
+        let config = AccountConfig::Imap {
+            username,
+            imap,
+            smtp,
+            google: Some(client.id.clone()),
+        };
+        self.store()
+            .set_account_config(account.id, &to_json(&config))?;
+        let _ = self.secrets.set(&password_key(account.id), "");
+        self.account(account.id)
+    }
+
+    fn save_google_sign_in(
+        &self,
+        account_id: i64,
+        client: &google::Client,
+        tokens: &oauth::Tokens,
+    ) -> Result<()> {
+        let refresh = tokens.refresh_token.as_deref().ok_or_else(|| {
+            Error::Auth("Google didn't allow staying signed in (no refresh token).".into())
+        })?;
+        self.secrets
+            .set(&client_secret_key(account_id), &client.secret)
+            .and_then(|()| self.secrets.set(&token_key(account_id), refresh))
+            .map_err(|e| Error::Config(format!("Couldn't save the sign-in: {e}")))?;
+        self.cache_token(account_id, tokens);
+        Ok(())
+    }
+
+    /// The Google client with this id: this build's, with the secret it has
+    /// now, or the one the account signed in with.
+    fn google_client(&self, account_id: i64, id: &str) -> Result<google::Client> {
+        if let Some(client) = google::Client::built_in().filter(|c| c.id == id) {
+            return Ok(client);
+        }
+        let secret = self
+            .secrets
+            .get(&client_secret_key(account_id))
+            .map_err(|e| Error::Config(format!("Couldn't read the saved sign-in: {e}")))?
+            .ok_or_else(google::signed_out)?;
+        google::Client::new(id, &secret)
     }
 
     /// Signs in to Microsoft in the browser and adds the account.
@@ -759,6 +932,7 @@ impl Engine {
             username,
             mut imap,
             mut smtp,
+            google,
         } = config(&account)?
         else {
             return Err(Error::Config(
@@ -774,6 +948,7 @@ impl Engine {
             username,
             imap,
             smtp,
+            google,
         };
         self.store()
             .set_account_config(account_id, &to_json(&config))?;
@@ -794,6 +969,7 @@ impl Engine {
             .remove(&account_id);
         let _ = self.secrets.set(&password_key(account_id), "");
         let _ = self.secrets.set(&token_key(account_id), "");
+        let _ = self.secrets.set(&client_secret_key(account_id), "");
         Ok(())
     }
 
@@ -897,9 +1073,8 @@ impl Engine {
                 imap: server,
                 ..
             } => {
-                let password = self.password(account_id)?;
                 let mut state: imap::SyncState = from_json(&account.sync_state);
-                let mut session = imap::login(&server, &username, &password).await?;
+                let mut session = self.imap_login(account_id, &server, &username).await?;
                 imap::find_folders(&mut session, &mut state).await?;
                 let pushed = imap::push(&mut session, &self.store, &mut state, pending).await;
                 self.tried(account_id, &pushed, |t| tried_changes(t, pushed.is_err()));
@@ -1216,8 +1391,7 @@ impl Engine {
                 if !imap::backfill_due(&state) {
                     return Ok(Default::default());
                 }
-                let password = self.password(account_id)?;
-                let mut session = imap::login(&server, &username, &password).await?;
+                let mut session = self.imap_login(account_id, &server, &username).await?;
                 let older =
                     imap::backfill_inbox(&mut session, &self.store, account_id, &mut state, since)
                         .await;
@@ -1522,7 +1696,7 @@ impl Engine {
         sent: Option<String>,
         copies: &[SentCopy],
     ) -> Result<bool> {
-        let mut session = imap::login(server, username, &self.password(account.id)?).await?;
+        let mut session = self.imap_login(account.id, server, username).await?;
         let filed = async {
             let mailbox = match sent {
                 Some(mailbox) => mailbox,
@@ -1620,9 +1794,8 @@ impl Engine {
         else {
             return Ok(Watch::Unwatched);
         };
-        let password = self.password(account_id)?;
         let connect = async {
-            let mut session = imap::login(&server, &username, &password).await?;
+            let mut session = self.imap_login(account_id, &server, &username).await?;
             if !imap::can_idle(&mut session).await? {
                 let _ = session.logout().await;
                 return Ok(None);
@@ -1671,8 +1844,7 @@ impl Engine {
                 ..
             } => {
                 let state: imap::SyncState = from_json(&account.sync_state);
-                let mut session =
-                    imap::login(&server, &username, &self.password(account_id)?).await?;
+                let mut session = self.imap_login(account_id, &server, &username).await?;
                 let found =
                     imap::search_server(&mut session, &self.store, &account, &state, &query).await;
                 let _ = session.logout().await;
@@ -1716,8 +1888,7 @@ impl Engine {
                 imap: server,
                 ..
             } => {
-                let mut session =
-                    imap::login(&server, &username, &self.password(account_id)?).await?;
+                let mut session = self.imap_login(account_id, &server, &username).await?;
                 let state: imap::SyncState = from_json(&account.sync_state);
                 let created = imap::create_folder(
                     &mut session,
@@ -1767,8 +1938,7 @@ impl Engine {
                 imap: server,
                 ..
             } => {
-                let mut session =
-                    imap::login(&server, &username, &self.password(account.id)?).await?;
+                let mut session = self.imap_login(account.id, &server, &username).await?;
                 let renamed = imap::rename_folder(&mut session, &folder.remote_id, name).await;
                 let _ = session.logout().await;
                 renamed?
@@ -1808,8 +1978,7 @@ impl Engine {
                 }
                 let mailboxes: Vec<String> =
                     subtree.into_iter().rev().map(|f| f.remote_id).collect();
-                let mut session =
-                    imap::login(&server, &username, &self.password(account.id)?).await?;
+                let mut session = self.imap_login(account.id, &server, &username).await?;
                 let deleted = imap::delete_folders(&mut session, &mailboxes).await;
                 let _ = session.logout().await;
                 deleted?;
@@ -1849,8 +2018,7 @@ impl Engine {
                 } => {
                     let spam = self.role_folder(account_id, FolderRole::Spam)?;
                     let mut state: imap::SyncState = from_json(&account.sync_state);
-                    let mut session =
-                        imap::login(&server, &username, &self.password(account_id)?).await?;
+                    let mut session = self.imap_login(account_id, &server, &username).await?;
                     let deleted = async {
                         imap::find_folders(&mut session, &mut state).await?;
                         let spam = spam.as_ref().map(|f| f.remote_id.as_str());
@@ -1911,8 +2079,7 @@ impl Engine {
                 ..
             } => {
                 let mut state: imap::SyncState = from_json(&account.sync_state);
-                let mut session =
-                    imap::login(&server, &username, &self.password(account.id)?).await?;
+                let mut session = self.imap_login(account.id, &server, &username).await?;
                 let emptied = async {
                     imap::find_folders(&mut session, &mut state).await?;
                     imap::push(&mut session, &self.store, &mut state, pending).await?;
@@ -2089,8 +2256,7 @@ impl Engine {
                     // Uploaded, but where to wasn't learned: can't tell.
                     return Ok(OwnDraft::Changed);
                 };
-                let password = self.password(account.id)?;
-                let mut session = imap::login(&server, &username, &password).await?;
+                let mut session = self.imap_login(account.id, &server, &username).await?;
                 let deleted = self
                     .delete_own_imap_copy(&mut session, id, &mailbox, place, &message_id, may)
                     .await;
@@ -2519,7 +2685,8 @@ impl Engine {
                     .filter(|_| account.kind != AccountKind::Gmail)
                     .map(|id| Ok::<_, Error>((id, draft::sent_copy(&message, draft)?)))
                     .transpose()?;
-                smtp::send(&server, &username, &self.password(account_id)?, message).await?;
+                self.smtp_send(account_id, &server, &username, message)
+                    .await?;
                 // It has gone: failing now would send it twice.
                 if let Some((id, raw)) = copy
                     && let Err(e) = self.store().keep_sent_copy(account_id, id, &raw, now_ms())
@@ -3090,7 +3257,10 @@ impl Engine {
                 username,
                 smtp: server,
                 ..
-            } => smtp::send(&server, &username, &self.password(account.id)?, message).await?,
+            } => {
+                self.smtp_send(account.id, &server, &username, message)
+                    .await?
+            }
             AccountConfig::Microsoft {
                 client_id, tenant, ..
             } => {
@@ -3568,9 +3738,8 @@ impl Engine {
         at: &Location,
         validity: Option<u32>,
     ) -> Result<(Vec<u8>, bool)> {
-        let password = self.password(account.id)?;
         let state: imap::SyncState = from_json(&account.sync_state);
-        let mut session = imap::login(server, username, &password).await?;
+        let mut session = self.imap_login(account.id, server, username).await?;
         let raw = imap::fetch_raw_checked(&mut session, &state, at, validity).await;
         let _ = session.logout().await;
         raw?.ok_or(Error::Gone)
@@ -3613,11 +3782,104 @@ impl Engine {
             })
     }
 
+    /// What opens an IMAP account's servers: its password, or a token from
+    /// its Google sign-in.
+    async fn credential(&self, account_id: i64) -> Result<Credential> {
+        let account = self.account(account_id)?;
+        let AccountConfig::Imap {
+            google: Some(client_id),
+            ..
+        } = config(&account)?
+        else {
+            return Ok(Credential::Password(self.password(account_id)?));
+        };
+        if let Some(token) = self.cached_token(account_id) {
+            return Ok(Credential::Token(token));
+        }
+        let refresh = self
+            .secrets
+            .get(&token_key(account_id))
+            .map_err(|e| Error::Config(format!("Couldn't read the saved sign-in: {e}")))?
+            .ok_or_else(google::signed_out)?;
+        let client = self.google_client(account_id, &client_id)?;
+        let tokens = google::refresh(&self.google, &client, &refresh).await?;
+        self.keep_rotated(account_id, &refresh, &tokens)?;
+        self.cache_token(account_id, &tokens);
+        Ok(Credential::Token(tokens.access_token))
+    }
+
+    /// Whether to sign in once more after `failed`: a token may be refused
+    /// before its time, as after a password change, and a new one says
+    /// whether the sign-in still holds.
+    fn try_new_token(&self, account_id: i64, credential: &Credential, failed: &Error) -> bool {
+        let again = matches!((credential, failed), (Credential::Token(_), Error::Auth(_)));
+        if again {
+            self.tokens_lock().remove(&account_id);
+        }
+        again
+    }
+
+    /// Connects to an account's IMAP server.
+    async fn imap_login(
+        &self,
+        account_id: i64,
+        server: &Server,
+        username: &str,
+    ) -> Result<imap::Session> {
+        let credential = self.credential(account_id).await?;
+        match imap::login(server, username, credential.clone()).await {
+            Err(e) if self.try_new_token(account_id, &credential, &e) => {
+                imap::login(server, username, self.credential(account_id).await?).await
+            }
+            session => session,
+        }
+    }
+
+    /// Sends from an IMAP account. A refused sign-in comes before the
+    /// message, so trying again never sends it twice.
+    async fn smtp_send(
+        &self,
+        account_id: i64,
+        server: &Server,
+        username: &str,
+        message: lettre::Message,
+    ) -> Result<()> {
+        let credential = self.credential(account_id).await?;
+        match smtp::send(server, username, credential.clone(), message.clone()).await {
+            Err(e) if self.try_new_token(account_id, &credential, &e) => {
+                smtp::send(
+                    server,
+                    username,
+                    self.credential(account_id).await?,
+                    message,
+                )
+                .await
+            }
+            sent => sent,
+        }
+    }
+
+    /// The account's access token, unless it's about to run out.
+    fn cached_token(&self, account_id: i64) -> Option<String> {
+        let tokens = self.tokens_lock();
+        let (token, expires_at) = tokens.get(&account_id)?;
+        (*expires_at - 120_000 > now_ms()).then(|| token.clone())
+    }
+
+    /// Saves the refresh token `tokens` came with, if it isn't `refresh`.
+    fn keep_rotated(&self, account_id: i64, refresh: &str, tokens: &oauth::Tokens) -> Result<()> {
+        match &tokens.refresh_token {
+            Some(rotated) if rotated != refresh => self
+                .secrets
+                .set(&token_key(account_id), rotated)
+                .map_err(|e| Error::Config(format!("Couldn't save the sign-in: {e}"))),
+            _ => Ok(()),
+        }
+    }
+
     async fn access_token(&self, account_id: i64, app: &App) -> Result<String> {
-        if let Some((token, expires_at)) = self.tokens_lock().get(&account_id)
-            && *expires_at - 120_000 > now_ms()
-        {
-            return Ok(token.clone());
+        if let Some(token) = self.cached_token(account_id) {
+            return Ok(token);
         }
         let refresh = self
             .secrets
@@ -3640,13 +3902,7 @@ impl Engine {
             _ => oauth::Grant::default(),
         };
         let tokens = oauth::refresh(app, &refresh, grant).await?;
-        if let Some(rotated) = &tokens.refresh_token
-            && rotated != &refresh
-        {
-            self.secrets
-                .set(&token_key(account_id), rotated)
-                .map_err(|e| Error::Config(format!("Couldn't save the sign-in: {e}")))?;
-        }
+        self.keep_rotated(account_id, &refresh, &tokens)?;
         self.cache_token(account_id, &tokens);
         Ok(tokens.access_token)
     }
@@ -3838,7 +4094,7 @@ struct Reach {
     complete: bool,
 }
 
-/// Gmail's servers, for app-password accounts.
+/// Gmail's servers.
 pub fn gmail_servers() -> (Server, Server) {
     (
         Server::new("imap.gmail.com", 993),
@@ -3988,7 +4244,7 @@ mod tests {
     use spark_store::{Added, Attachment, Body, FolderRole, Incoming, OutboxFile, RemoteFolder};
 
     use crate::graph::tests::{Answer, Asked};
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::{TcpListener, TcpStream};
 
     struct TestSecrets;
@@ -4092,6 +4348,7 @@ mod tests {
                     username: "me@example.com".into(),
                     imap: Server::new("127.0.0.1", 993),
                     smtp,
+                    google: None,
                 }),
             })
             .unwrap();
@@ -4383,6 +4640,7 @@ mod tests {
             username: "me@gmail.com".into(),
             imap: Server::new("imap.gmail.com", 993),
             smtp: Server::new("smtp.gmail.com", 465),
+            google: None,
         };
         let json = to_json(&imap);
         assert_eq!(
@@ -4424,6 +4682,7 @@ mod tests {
             username: "me@x.com".into(),
             imap: Server::new("imap.x.com", 993),
             smtp: Server::new("smtp.x.com", 465),
+            google: None,
         };
         let microsoft = AccountConfig::Microsoft {
             client_id: "c".into(),
@@ -4939,6 +5198,7 @@ mod tests {
                     username: "me@example.com".into(),
                     imap: server.clone(),
                     smtp: server.clone(),
+                    google: None,
                 }),
             })
             .unwrap();
@@ -5703,6 +5963,7 @@ mod tests {
                     username: "me@example.com".into(),
                     imap: imap.server.clone(),
                     smtp,
+                    google: None,
                 }),
             })
             .unwrap();
@@ -5754,6 +6015,7 @@ mod tests {
                     username: "me@example.com".into(),
                     imap: imap.server.clone(),
                     smtp,
+                    google: None,
                 }),
             })
             .unwrap();
@@ -7904,5 +8166,409 @@ mod tests {
             .await
             .unwrap();
         assert_eq!((clock.shift, clock.current.as_str()), (0, "2026-10-15"));
+    }
+
+    /// Secrets kept in memory.
+    #[derive(Default)]
+    struct KeptSecrets(Mutex<HashMap<String, String>>);
+
+    impl KeptSecrets {
+        fn at(&self, key: &str) -> Option<String> {
+            self.0.lock().unwrap().get(key).cloned()
+        }
+    }
+
+    impl Secrets for KeptSecrets {
+        fn get(&self, key: &str) -> Result<Option<String>, String> {
+            Ok(self.at(key))
+        }
+
+        fn set(&self, key: &str, value: &str) -> Result<(), String> {
+            let mut kept = self.0.lock().unwrap();
+            if value.is_empty() {
+                kept.remove(key);
+            } else {
+                kept.insert(key.to_owned(), value.to_owned());
+            }
+            Ok(())
+        }
+    }
+
+    /// Google, as far as signing in goes: hands out the access tokens
+    /// "token-1", "token-2"…, and has mail servers that take only the token
+    /// in `good`.
+    #[derive(Clone)]
+    struct FakeGoogle {
+        endpoints: google::Endpoints,
+        imap: Server,
+        smtp: Server,
+        good: Arc<Mutex<String>>,
+        /// The forms posted to the token service.
+        asked: Arc<Mutex<Vec<String>>>,
+        /// What the token service gives in place of a token, once set.
+        refusal: Arc<Mutex<Option<&'static str>>>,
+        scope: Arc<Mutex<&'static str>>,
+        sent: Arc<AtomicUsize>,
+    }
+
+    impl FakeGoogle {
+        async fn start() -> Self {
+            let plain = |port| Server {
+                host: "127.0.0.1".into(),
+                port,
+                security: imap::Security::Plain,
+                trusted_cert: None,
+            };
+            let mut listeners = Vec::new();
+            for _ in 0..3 {
+                listeners.push(TcpListener::bind("127.0.0.1:0").await.unwrap());
+            }
+            let port = |i: usize| listeners[i].local_addr().unwrap().port();
+            let google = Self {
+                endpoints: google::Endpoints {
+                    authorize: "https://accounts.example/auth".into(),
+                    token: format!("http://127.0.0.1:{}/token", port(0)),
+                },
+                imap: plain(port(1)),
+                smtp: plain(port(2)),
+                good: Arc::new(Mutex::new("token-1".into())),
+                asked: Arc::default(),
+                refusal: Arc::default(),
+                scope: Arc::new(Mutex::new("openid https://mail.google.com/")),
+                sent: Arc::default(),
+            };
+            for (i, listener) in listeners.into_iter().enumerate() {
+                let google = google.clone();
+                tokio::spawn(async move {
+                    while let Ok((socket, _)) = listener.accept().await {
+                        let google = google.clone();
+                        tokio::spawn(async move {
+                            match i {
+                                0 => google.tokens(socket).await,
+                                1 => google.imap(socket).await,
+                                _ => google.smtp(socket).await,
+                            }
+                        });
+                    }
+                });
+            }
+            google
+        }
+
+        async fn tokens(&self, socket: TcpStream) {
+            let mut stream = BufReader::new(socket);
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                stream.read_line(&mut line).await.unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = n.trim().parse().unwrap();
+                }
+            }
+            let mut form = vec![0; length];
+            stream.read_exact(&mut form).await.unwrap();
+            let given = {
+                let mut asked = self.asked.lock().unwrap();
+                asked.push(String::from_utf8(form).unwrap());
+                asked.len()
+            };
+            let refusal = *self.refusal.lock().unwrap();
+            let (status, body) = match refusal {
+                Some(error) => ("400 Bad Request", serde_json::json!({ "error": error })),
+                None => (
+                    "200 OK",
+                    serde_json::json!({
+                        "access_token": format!("token-{given}"),
+                        "refresh_token": format!("refresh-{given}"),
+                        "expires_in": 3600,
+                        "scope": *self.scope.lock().unwrap(),
+                        "id_token": format!(
+                            "h.{}.s",
+                            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                                .encode(r#"{"email":"Ana@gmail.example","name":"Ana Ruiz"}"#)
+                        ),
+                    }),
+                ),
+            };
+            let body = body.to_string();
+            let reply = format!(
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
+                 connection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.get_mut().write_all(reply.as_bytes()).await.unwrap();
+        }
+
+        /// Whether `answer` to XOAUTH2 has the good token.
+        fn lets_in(&self, answer: &str) -> bool {
+            let good = self.good.lock().unwrap().clone();
+            STANDARD.decode(answer.trim()).unwrap()
+                == format!("user=Ana@gmail.example\x01auth=Bearer {good}\x01\x01").as_bytes()
+        }
+
+        async fn imap(&self, socket: TcpStream) {
+            let mut stream = BufReader::new(socket);
+            let mut say = "* OK ready\r\n".to_owned();
+            loop {
+                if stream.get_mut().write_all(say.as_bytes()).await.is_err() {
+                    return;
+                }
+                let mut line = String::new();
+                if stream.read_line(&mut line).await.unwrap_or(0) == 0 {
+                    return;
+                }
+                let (tag, command) = line.split_once(' ').unwrap();
+                say = if command.trim() == "AUTHENTICATE XOAUTH2" {
+                    stream.get_mut().write_all(b"+ \r\n").await.unwrap();
+                    let mut answer = String::new();
+                    stream.read_line(&mut answer).await.unwrap();
+                    if self.lets_in(&answer) {
+                        format!("{tag} OK in\r\n")
+                    } else {
+                        // {"status":"400"}, then the client's empty line.
+                        let challenge = b"+ eyJzdGF0dXMiOiI0MDAifQ==\r\n";
+                        stream.get_mut().write_all(challenge).await.unwrap();
+                        let mut empty = String::new();
+                        stream.read_line(&mut empty).await.unwrap();
+                        assert_eq!(empty, "\r\n");
+                        format!("{tag} NO [AUTHENTICATIONFAILED] Invalid credentials\r\n")
+                    }
+                } else if command.starts_with("LOGIN") {
+                    format!("{tag} NO use a token\r\n")
+                } else {
+                    format!("{tag} OK done\r\n")
+                };
+            }
+        }
+
+        async fn smtp(&self, socket: TcpStream) {
+            let mut stream = BufReader::new(socket);
+            let mut say = "220 test ESMTP\r\n";
+            let mut data = false;
+            loop {
+                if stream.get_mut().write_all(say.as_bytes()).await.is_err() {
+                    return;
+                }
+                let mut line = String::new();
+                if stream.read_line(&mut line).await.unwrap_or(0) == 0 {
+                    return;
+                }
+                say = if data {
+                    if line != ".\r\n" {
+                        say = "";
+                        continue;
+                    }
+                    data = false;
+                    self.sent.fetch_add(1, SeqCst);
+                    "250 Queued\r\n"
+                } else if line.starts_with("EHLO") {
+                    "250-test\r\n250 AUTH LOGIN PLAIN XOAUTH2\r\n"
+                } else if let Some(answer) = line.strip_prefix("AUTH XOAUTH2 ") {
+                    if self.lets_in(answer) {
+                        "235 Accepted\r\n"
+                    } else {
+                        "334 eyJzdGF0dXMiOiI0MDAifQ==\r\n"
+                    }
+                } else if line.starts_with("AUTH") {
+                    "535 Use a token\r\n"
+                } else if line.starts_with("DATA") {
+                    data = true;
+                    "354 Continue\r\n"
+                } else {
+                    "250 OK\r\n"
+                };
+            }
+        }
+
+        fn engine(&self) -> (Engine, Arc<KeptSecrets>) {
+            let secrets = Arc::new(KeptSecrets::default());
+            let mut engine = Engine::new(
+                Arc::new(Mutex::new(Store::open_in_memory().unwrap())),
+                secrets.clone(),
+            );
+            engine.google = self.endpoints.clone();
+            (engine, secrets)
+        }
+
+        /// Adds an account as `add_google_account` does, at these servers.
+        async fn add(&self, engine: &Engine) -> Result<Account> {
+            let (tokens, person) =
+                google::sign_in(&engine.google, &google_client(), None, agrees).await?;
+            let (imap, smtp) = (self.imap.clone(), self.smtp.clone());
+            engine
+                .keep_google_account(&google_client(), "", tokens, person, imap, smtp)
+                .await
+        }
+
+        fn asked(&self) -> usize {
+            self.asked.lock().unwrap().len()
+        }
+    }
+
+    fn google_client() -> google::Client {
+        google::Client::new("12-ab.apps.googleusercontent.com", "shh").unwrap()
+    }
+
+    /// Someone who signs in on Google's page, in the browser.
+    fn agrees(page: &str) -> Result<(), String> {
+        let page = url::Url::parse(page).unwrap();
+        let asked: HashMap<_, _> = page.query_pairs().into_owned().collect();
+        assert_eq!(asked["client_id"], google_client().id);
+        assert_eq!(asked["code_challenge_method"], "S256");
+        assert!(asked["scope"].contains("https://mail.google.com/"));
+        let back = url::Url::parse(&asked["redirect_uri"]).unwrap();
+        let state = asked["state"].clone();
+        tokio::spawn(async move {
+            let mut socket = TcpStream::connect(("127.0.0.1", back.port().unwrap()))
+                .await
+                .unwrap();
+            let request = format!("GET /?code=c&state={state} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+            socket.write_all(request.as_bytes()).await.unwrap();
+            let _ = socket.read_to_end(&mut Vec::new()).await;
+        });
+        Ok(())
+    }
+
+    fn a_message() -> lettre::Message {
+        lettre::Message::builder()
+            .from("ana@gmail.example".parse().unwrap())
+            .to("bo@example.com".parse().unwrap())
+            .body("Hi".to_owned())
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_google_account_signs_in_with_tokens() {
+        let google = FakeGoogle::start().await;
+        let (engine, secrets) = google.engine();
+        let account = google.add(&engine).await.unwrap();
+        assert_eq!(
+            (account.kind, &*account.email, &*account.name),
+            (AccountKind::Gmail, "Ana@gmail.example", "Ana Ruiz")
+        );
+        let first = google.asked.lock().unwrap()[0].clone();
+        for part in ["code=c", "code_verifier=", "client_secret=shh"] {
+            assert!(first.contains(part), "{first}");
+        }
+        let id = account.id;
+        assert_eq!(secrets.at(&token_key(id)).as_deref(), Some("refresh-1"));
+        assert_eq!(secrets.at(&client_secret_key(id)).as_deref(), Some("shh"));
+        assert_eq!(secrets.at(&password_key(id)), None);
+
+        // The token it has is used until it's refused; then a new one is
+        // fetched, for reading and for sending.
+        let user = "Ana@gmail.example";
+        engine.imap_login(id, &google.imap, user).await.unwrap();
+        assert_eq!(google.asked(), 1);
+        *google.good.lock().unwrap() = "token-2".into();
+        engine.imap_login(id, &google.imap, user).await.unwrap();
+        assert_eq!(google.asked(), 2);
+        assert!(google.asked.lock().unwrap()[1].contains("refresh_token=refresh-1"));
+        assert_eq!(secrets.at(&token_key(id)).as_deref(), Some("refresh-2"));
+        *google.good.lock().unwrap() = "token-3".into();
+        let sent = engine.smtp_send(id, &google.smtp, user, a_message()).await;
+        sent.unwrap();
+        assert_eq!((google.asked(), google.sent.load(SeqCst)), (3, 1));
+
+        // Google taking the access back asks to sign in again.
+        *google.good.lock().unwrap() = String::new();
+        *google.refusal.lock().unwrap() = Some("invalid_grant");
+        let ended = engine.imap_login(id, &google.imap, user).await;
+        let ended = ended.err().unwrap();
+        assert!(matches!(&ended, Error::Auth(e) if e.contains("Sign in again")));
+        let ended = engine.smtp_send(id, &google.smtp, user, a_message()).await;
+        assert!(matches!(ended, Err(Error::Auth(_))));
+        assert_eq!(google.sent.load(SeqCst), 1);
+
+        // Signing in again mends it.
+        *google.refusal.lock().unwrap() = None;
+        *google.good.lock().unwrap() = format!("token-{}", google.asked() + 1);
+        let again = engine.reconnect_google_account(id, None, agrees).await;
+        assert_eq!(again.unwrap().id, id);
+        engine.imap_login(id, &google.imap, user).await.unwrap();
+
+        engine.remove_account(id).unwrap();
+        assert!(secrets.0.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn signing_in_with_google_replaces_an_app_password() {
+        let google = FakeGoogle::start().await;
+        let (engine, secrets) = google.engine();
+        let add = |kind, email: &str| {
+            let config = to_json(&AccountConfig::Imap {
+                username: "Ana@gmail.example".into(),
+                imap: google.imap.clone(),
+                smtp: google.smtp.clone(),
+                google: None,
+            });
+            let account = engine.store().add_account(&NewAccount {
+                kind,
+                email,
+                name: "Ana",
+                label: "Mine",
+                config: &config,
+            });
+            let id = account.unwrap().id;
+            secrets.set(&password_key(id), "app password").unwrap();
+            id
+        };
+        let id = add(AccountKind::Gmail, "ana@gmail.example");
+
+        // Refused by the mail server: the password stays.
+        *google.good.lock().unwrap() = String::new();
+        assert!(matches!(google.add(&engine).await, Err(Error::Auth(_))));
+        assert!(secrets.at(&password_key(id)).is_some());
+        assert_eq!(secrets.at(&token_key(id)), None);
+
+        *google.good.lock().unwrap() = "token-2".into();
+        let account = google.add(&engine).await.unwrap();
+        assert_eq!((account.id, &*account.label), (id, "Mine"));
+        assert_eq!(engine.store().accounts().unwrap().len(), 1);
+        assert!(account.config.contains(&google_client().id));
+        assert_eq!(secrets.at(&password_key(id)), None);
+        let user = "Ana@gmail.example";
+        engine.imap_login(id, &google.imap, user).await.unwrap();
+
+        // Another person signing in doesn't take an account over.
+        let other = add(AccountKind::Gmail, "bo@gmail.example");
+        let wrong = engine
+            .reconnect_google_account(other, Some(google_client()), agrees)
+            .await;
+        assert!(wrong.unwrap_err().to_string().contains("bo@gmail.example"));
+        assert!(secrets.at(&password_key(other)).is_some());
+        let imap = add(AccountKind::Imap, "ana@example.com");
+        let wrong = engine.reconnect_google_account(imap, None, agrees).await;
+        assert!(matches!(wrong, Err(Error::Config(_))));
+    }
+
+    #[tokio::test]
+    async fn google_without_the_mail_permission_adds_nothing() {
+        let google = FakeGoogle::start().await;
+        *google.scope.lock().unwrap() = "openid email";
+        let (engine, _) = google.engine();
+        let refused = google.add(&engine).await.unwrap_err();
+        assert!(refused.to_string().contains("tick the box"), "{refused}");
+        assert!(engine.store().accounts().unwrap().is_empty());
+    }
+
+    #[test]
+    fn password_accounts_save_nothing_about_google() {
+        let (imap, smtp) = gmail_servers();
+        let config = |google| AccountConfig::Imap {
+            username: "a@b.c".into(),
+            imap: imap.clone(),
+            smtp: smtp.clone(),
+            google,
+        };
+        let plain = to_json(&config(None));
+        assert!(!plain.contains("google\""), "{plain}");
+        for saved in [config(None), config(Some("id".into()))] {
+            let read: AccountConfig = serde_json::from_str(&to_json(&saved)).unwrap();
+            assert_eq!(read, saved);
+        }
     }
 }

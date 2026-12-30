@@ -11,6 +11,7 @@ use spark_mail::CalendarStatus;
 use spark_mail::calendar::{Event, EventDraft, Scope, Zone};
 use spark_mail::recurrence::Repeat;
 use spark_mail::invite::Answer;
+use spark_store::AccountKind;
 use tauri::{AppHandle, Emitter, State};
 
 use crate::mailbox::{AccountView, Mailbox, text};
@@ -285,8 +286,9 @@ pub(crate) fn local_wall(ms: i64) -> String {
     spark_mail::calendar::utc_wall(ms)
 }
 
-/// Signs in to Microsoft again for an existing account, in the system
-/// browser, granting the calendar permission. `cancel_sign_in` stops it.
+/// Signs in again for an existing account, in the system browser: to
+/// Microsoft, granting the calendar permission, or to Google, which may be
+/// instead of the app password it had. `cancel_sign_in` stops it.
 #[tauri::command]
 pub async fn reconnect_account(
     app: AppHandle,
@@ -294,13 +296,26 @@ pub async fn reconnect_account(
     id: i64,
 ) -> Result<AccountView, String> {
     let cancelled = mailbox.live.sign_in_cancel();
-    let sign_in = mailbox.live.engine.reconnect_microsoft_account(id, |url| {
-        open::that_detached(url).map_err(|e| e.to_string())
-    });
+    let engine = &mailbox.live.engine;
+    let open_browser = |url: &str| open::that_detached(url).map_err(|e| e.to_string());
+    let sign_in = async {
+        let gmail = engine
+            .store()
+            .account(id)?
+            .is_some_and(|a| a.kind == AccountKind::Gmail);
+        if gmail {
+            engine
+                .reconnect_google_account(id, None, open_browser)
+                .await
+        } else {
+            engine.reconnect_microsoft_account(id, open_browser).await
+        }
+    };
     let account = tokio::select! {
         result = sign_in => result.map_err(text)?,
         _ = cancelled => return Err("Sign-in cancelled.".into()),
     };
+    mailbox.live.sync_now();
     let _ = app.emit("accounts-changed", ());
     Ok(mailbox.account_view(account))
 }

@@ -19,7 +19,9 @@ use spark_store::{
     Store, domain_of, is_public_domain, now_ms, same_topic,
 };
 
-use crate::mailbox::{AccountView, FolderView, Message, SendingView, SyncView, sending_view};
+use crate::mailbox::{
+    AccountView, FolderView, Message, SendingView, SignIn, SyncView, sending_view,
+};
 
 /// The demo's two accounts, "personal" and "work" in the JSON.
 pub fn accounts() -> Vec<AccountView> {
@@ -31,6 +33,7 @@ pub fn accounts() -> Vec<AccountView> {
         label: label.into(),
         color: color.into(),
         provider,
+        sign_in: SignIn::Password,
         demo: true,
         sync: SyncView::default(),
         has_older: false,

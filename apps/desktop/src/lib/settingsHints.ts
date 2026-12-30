@@ -21,6 +21,10 @@ export const HINTS = {
       text: "A separate password that Google makes for one app. Your usual Google password doesn't work here.",
       example: "Google shows \"abcd efgh ijkl mnop\". Paste it with or without the spaces.",
     },
+    googleClient: {
+      text: "Tells Google which app is signing in. It's in Google Cloud, under Clients, on the client you made. Google counts the sign-ins as that client's.",
+      example: "It looks like 1234567890-abc123def456.apps.googleusercontent.com.",
+    },
     microsoftClient: {
       text: "Tells Microsoft which app is signing in. It's on the app registration's Overview page. If you can't open the admin center, ask IT for it.",
       example: "It looks like 1a2b3c4d-0000-1111-2222-333344445555.",

@@ -1,5 +1,5 @@
-//! Mail backends for spark-rs: IMAP/SMTP (Gmail with an app password, or any
-//! server) and Microsoft Graph (Microsoft 365 with OAuth), feeding the same
+//! Mail backends for spark-rs: IMAP/SMTP (Gmail with a Google sign-in or an
+//! app password, or any server) and Microsoft Graph (Microsoft 365 with OAuth), feeding the same
 //! store. `engine` ties them together for the apps.
 
 pub mod attachment;
@@ -8,6 +8,7 @@ pub mod calendar;
 pub mod draft;
 pub mod drafts;
 pub mod engine;
+pub mod google;
 pub mod graph;
 pub mod imap;
 pub mod invite;
@@ -81,6 +82,26 @@ pub struct Untrusted {
     pub fingerprint: String,
     /// Why the system refused it, e.g. "it has expired".
     pub reason: String,
+}
+
+/// What an IMAP or SMTP server is signed in to with.
+#[derive(Clone)]
+pub enum Credential {
+    Password(String),
+    /// An OAuth access token (`google`), presented with XOAUTH2.
+    Token(String),
+}
+
+impl From<&str> for Credential {
+    fn from(password: &str) -> Self {
+        Self::Password(password.to_owned())
+    }
+}
+
+impl From<&String> for Credential {
+    fn from(password: &String) -> Self {
+        Self::Password(password.clone())
+    }
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;

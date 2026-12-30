@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
-use spark_mail::engine::{password_key, token_key};
+use spark_mail::engine::{client_secret_key, password_key, token_key};
 use spark_store::{Account, Store, now_ms};
 use tokio::net::TcpListener;
 
@@ -226,6 +226,7 @@ pub fn import(folders: &Folders, file: &Path, replace: bool) -> Result<()> {
     for id in sync::changed_accounts(&old, &accounts) {
         secrets.set(&password_key(id), "")?;
         secrets.set(&token_key(id), "")?;
+        secrets.set(&client_secret_key(id), "")?;
     }
     for left in &sides(&mailbox)[1..] {
         let _ = std::fs::remove_file(left);

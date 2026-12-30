@@ -23,7 +23,7 @@ Last full check: 2026-10-26.
 
 | Feature | spark-rs | Notes |
 |---|:-:|---|
-| Unlimited Email Accounts | ✅ | Microsoft 365 through Microsoft Graph, Gmail, and any IMAP server |
+| Unlimited Email Accounts | ✅ | Microsoft 365 through Microsoft Graph, Gmail, and any IMAP server. Gmail signs in with an app password or with Google in the browser (Google sign-in isn't tried with a real account yet, and needs a Google Cloud client: your own, or one in the build) |
 | Cross-Device Sync | 🟡 | Mail, read, Done, pins and folders go through your mail servers, so every device sees them, and so do your own labels in Gmail and Microsoft 365 accounts. `spark-server`, on a Linux computer of your own that's always on, notifies your phone of new mail; one command installs it and sets it up step by step (not yet tried with a real account or phone). Missing: mail in the phone's web app, and syncing snooze, Set Aside, reminders, rules, Priority and Gatekeeper decisions, which stay on the computer you set them on |
 | Smart Inbox | ✅ | Priority, Pins, Invitations, People, Responses, Notifications and Newsletters as cards (each can be turned off or show more), or as one focused list; a sender can be moved to another category; a starred folder's unread mail shows as a card of its own, unless Settings → Inbox turns that off |
 | Unified Inbox | ✅ | Every account in one inbox, with a row per account to see one alone; Set Aside, Reminders and the other lists then show only that account's mail too |
@@ -61,7 +61,7 @@ Last full check: 2026-10-26.
 | Feature | spark-rs | Notes |
 |---|:-:|---|
 | Unlimited Calendar Connections | ✅ | Every calendar of every Microsoft 365 account you add |
-| Multi-Provider Support | 🟡 | Microsoft 365 only; Gmail calendars need Google sign-in, which spark-rs doesn't have yet |
+| Multi-Provider Support | 🟡 | Microsoft 365 only; Google sign-in opens your mail, but not Google calendars yet |
 | Create Events | 🟡 | New Event (Ctrl+E), dragging on the grid, Edit, Delete, Duplicate and Copy/Paste in Microsoft 365 calendars, with people to invite, an alert, a Teams call and repeat rules (presets and Custom, with All Future); events move and resize by dragging; not yet tried with a real Microsoft 365 account |
 | Zoom Integration | 🟡 | Join from the calendar and the meeting pop-up; adding a Zoom call to an event needs a Zoom sign-in spark-rs doesn't have |
 | Google Meet Integration | 🟡 | Join from the calendar and the meeting pop-up; adding a Meet call needs a Google calendar |

@@ -278,7 +278,12 @@ impl Server {
 /// Whether the server has what it takes to open `account`.
 pub fn signed_in(secrets: &Secrets, account: &Account) -> bool {
     let key = match spark_mail::engine::config(account) {
-        Ok(AccountConfig::Microsoft { .. }) => token_key(account.id),
+        Ok(
+            AccountConfig::Microsoft { .. }
+            | AccountConfig::Imap {
+                google: Some(_), ..
+            },
+        ) => token_key(account.id),
         _ => password_key(account.id),
     };
     matches!(secrets.get(&key), Ok(Some(_)))

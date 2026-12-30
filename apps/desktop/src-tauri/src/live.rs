@@ -297,6 +297,10 @@ impl Live {
         }
     }
 
+    pub fn started(&self, account_id: i64) -> bool {
+        self.workers.lock().unwrap().contains_key(&account_id)
+    }
+
     pub fn stop(&self, account_id: i64) {
         if let Some(worker) = self.workers.lock().unwrap().remove(&account_id) {
             worker.abort();

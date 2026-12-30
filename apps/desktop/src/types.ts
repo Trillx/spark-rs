@@ -43,6 +43,8 @@ export interface AccountView {
   color: string;
   /** "Gmail", "Microsoft 365" or "IMAP". */
   provider: string;
+  /** With a password, or in the browser at Google or Microsoft. */
+  signIn: "password" | "google" | "microsoft";
   /** The built-in demo accounts, shown while no real account exists. */
   demo: boolean;
   sync: SyncStatus;

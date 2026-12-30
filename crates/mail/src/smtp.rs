@@ -1,4 +1,5 @@
-//! Sending over SMTP with a password (a Gmail app password, or the account's own).
+//! Sending over SMTP with a password (a Gmail app password, or the account's
+//! own) or a Google sign-in's token.
 //!
 //! A server whose certificate the user chose to trust (see `tls`) is sent
 //! to over a connection of our own: TLS without the issuer check, then the
@@ -15,7 +16,7 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 use crate::imap::{Security, Server};
-use crate::{Error, Result, Service, tls};
+use crate::{Credential, Error, Result, Service, tls};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 /// How long checking a server's certificate may take. Adding an account
@@ -25,13 +26,18 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 pub async fn send(
     server: &Server,
     username: &str,
-    password: &str,
+    credential: impl Into<Credential>,
     message: lettre::Message,
 ) -> Result<()> {
+    let (secret, mechanisms): (_, &[Mechanism]) = match credential.into() {
+        Credential::Password(p) => (p, &[Mechanism::Plain, Mechanism::Login]),
+        Credential::Token(t) => (t, &[Mechanism::Xoauth2]),
+    };
+    let credentials = Credentials::new(username.to_owned(), secret);
     if let Some(trusted) = &server.trusted_cert
         && server.security != Security::Plain
     {
-        return send_trusting(server, trusted, username, password, message).await;
+        return send_trusting(server, trusted, credentials, mechanisms, message).await;
     }
     let builder = match server.security {
         Security::Tls => AsyncSmtpTransport::<Tokio1Executor>::relay(&server.host),
@@ -43,7 +49,8 @@ pub async fn send(
     .map_err(|e| Error::network(&server.host, e))?;
     let transport = builder
         .port(server.port)
-        .credentials(Credentials::new(username.to_owned(), password.to_owned()))
+        .credentials(credentials)
+        .authentication(mechanisms.to_vec())
         .timeout(Some(TIMEOUT))
         .build();
     let Err(e) = transport.send(message).await else {
@@ -51,15 +58,17 @@ pub async fn send(
     };
     // lettre reports a refused certificate as a connection failure: find
     // out whether it was the certificate, and which one.
-    if !e.is_permanent() && !e.is_transient() {
+    if !e.is_permanent() && !e.is_transient() && !e.is_client() {
         check_certificate(server).await?;
     }
     Err(refused(server, e))
 }
 
 fn refused(server: &Server, e: lettre::transport::smtp::Error) -> Error {
-    if e.is_permanent() && e.to_string().contains("authentication") {
-        Error::Auth("The mail server didn't accept the password for sending.".into())
+    // A refused token is a challenge, which lettre has no answer to.
+    let challenged = e.is_client() && e.to_string().contains("challenge");
+    if challenged || e.is_permanent() && e.to_string().contains("authentication") {
+        Error::Auth("The mail server didn't accept the sign-in for sending.".into())
     } else if e.is_permanent() {
         Error::Server(format!("The mail server refused the message: {e}"))
     } else {
@@ -72,8 +81,8 @@ fn refused(server: &Server, e: lettre::transport::smtp::Error) -> Error {
 async fn send_trusting(
     server: &Server,
     trusted: &str,
-    username: &str,
-    password: &str,
+    credentials: Credentials,
+    mechanisms: &[Mechanism],
     message: lettre::Message,
 ) -> Result<()> {
     let network = |e: lettre::transport::smtp::Error| Error::network(&server.host, e);
@@ -113,12 +122,7 @@ async fn send_trusting(
         ));
     }
     let sent = async {
-        connection
-            .auth(
-                &[Mechanism::Plain, Mechanism::Login],
-                &Credentials::new(username.to_owned(), password.to_owned()),
-            )
-            .await?;
+        connection.auth(mechanisms, &credentials).await?;
         connection
             .send(message.envelope(), &message.formatted())
             .await

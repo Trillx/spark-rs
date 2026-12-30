@@ -5,8 +5,8 @@ use std::net::Ipv4Addr;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, anyhow, bail};
-use spark_mail::engine::{gmail_servers, password_key};
-use spark_mail::{AccountConfig, Engine, Error, Service, imap};
+use spark_mail::engine::{client_secret_key, gmail_servers, password_key};
+use spark_mail::{AccountConfig, Engine, Error, Service, google, imap};
 use spark_store::{Account, AccountKind, Store};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -18,11 +18,32 @@ use crate::terminal::Terminal;
 use crate::web;
 
 const GMAIL_PASSWORDS: &str = "https://myaccount.google.com/apppasswords";
+const GOOGLE_HELP: &str = "https://git.cafe/michael/spark-rs#sign-in-with-google";
 const MICROSOFT_HELP: &str = "https://git.cafe/michael/spark-rs#accounts";
 
 /// Signs in to an account the mailbox has already.
 pub async fn sign_in(folders: &Folders, account: &Account, terminal: &mut Terminal) -> Result<()> {
     match spark_mail::engine::config(account)? {
+        AccountConfig::Imap {
+            google: Some(id), ..
+        } => {
+            let known = google::Client::built_in().is_some_and(|c| c.id == id)
+                || folders
+                    .secrets()?
+                    .get(&client_secret_key(account.id))
+                    .is_ok_and(|secret| secret.is_some());
+            let client = if known {
+                None
+            } else {
+                println!("{} signs in with this Google client:\n{id}", account.email);
+                let secret = terminal.password("Its client secret:")?;
+                Some(google::Client::new(&id, &secret)?)
+            };
+            let engine = engine(folders)?;
+            let (open, port) = browser();
+            let sign_in = engine.reconnect_google_account(account.id, client, open);
+            in_browser(terminal, port, sign_in).await?;
+        }
         AccountConfig::Imap { username, imap, .. } => {
             let gmail = account.kind == AccountKind::Gmail;
             if gmail {
@@ -61,6 +82,21 @@ pub async fn add(folders: &Folders, terminal: &mut Terminal) -> Result<()> {
     ];
     let engine = engine(folders)?;
     let account = match terminal.choose("What kind of account?", &kinds).await? {
+        0 if with_google(terminal).await? => {
+            let client = match google::Client::built_in() {
+                Some(client) => client,
+                None => {
+                    println!(
+                        "This takes a client of your own from Google Cloud.\nHow: {GOOGLE_HELP}"
+                    );
+                    let id = terminal.need("Client ID:").await?;
+                    google::Client::new(&id, &terminal.password("Client secret:")?)?
+                }
+            };
+            let (open, port) = browser();
+            let adding = engine.add_google_account(&client, "", open);
+            in_browser(terminal, port, adding).await?
+        }
         0 => {
             let email = new_address(&engine, terminal).await?;
             println!("Gmail wants an app password. Make one at {GMAIL_PASSWORDS}");
@@ -127,6 +163,13 @@ pub async fn add(folders: &Folders, terminal: &mut Terminal) -> Result<()> {
     Ok(())
 }
 
+/// Whether to sign in to Gmail with Google in a browser, rather than with an
+/// app password.
+async fn with_google(terminal: &mut Terminal) -> Result<bool> {
+    let ways = ["With Google, in a browser", "With an app password"];
+    Ok(terminal.choose("How do you sign in?", &ways).await? == 0)
+}
+
 fn engine(folders: &Folders) -> Result<Engine> {
     let store = Store::open(&folders.mailbox())?;
     Ok(Engine::new(Arc::new(Mutex::new(store)), folders.secrets()?).read_only())
@@ -160,7 +203,7 @@ fn server(typed: &str, usual: u16) -> Result<imap::Server> {
     Ok(imap::Server::new(host, port))
 }
 
-/// Has the user open Microsoft's sign-in page, and says which port of this
+/// Has the user open Google's or Microsoft's sign-in page, and says which port of this
 /// computer the page comes back to.
 fn browser() -> (
     impl FnOnce(&str) -> Result<(), String>,
@@ -175,14 +218,14 @@ fn browser() -> (
             "2. The browser ends on a page at localhost that can't open. Copy that \
              page's whole address, paste it here and press Enter:\n"
         );
-        let port = redirect_port(address).ok_or("Microsoft's address has no port")?;
+        let port = redirect_port(address).ok_or("The sign-in address has no port")?;
         let _ = tell_port.send(port);
         Ok(())
     };
     (open, port)
 }
 
-/// Microsoft's sign-in ends at an address on the computer the browser runs
+/// The sign-in ends at an address on the computer the browser runs
 /// on, which isn't this one: the user pastes it here, and it's passed on to
 /// the sign-in that waits for it.
 async fn in_browser<T>(
@@ -241,7 +284,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn finds_the_port_microsoft_comes_back_to() {
+    fn finds_the_port_the_browser_comes_back_to() {
         let address = "https://login.microsoftonline.com/t/oauth2/v2.0/authorize?client_id=a&redirect_uri=http%3A%2F%2Flocalhost%3A40123&state=x";
         assert_eq!(redirect_port(address), Some(40123));
         assert_eq!(redirect_port("https://example.com/"), None);

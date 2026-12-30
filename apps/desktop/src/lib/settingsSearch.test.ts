@@ -17,7 +17,7 @@ const marked = all(/data-setting=(?:\{[^}]*\? undefined : )?"([^"]+)"/g);
 const NOT_LISTED = new Set([
   // Adding an account
   ...["Gmail", "Microsoft 365", "Account", "Servers", "Email", "Password", "App password", "Label", "Shared mailbox"],
-  ...["Application (client) ID", "Directory (tenant) ID", "IMAP (incoming)", "SMTP (outgoing)"],
+  ...["Application (client) ID", "Directory (tenant) ID", "Client ID", "Client secret", "IMAP (incoming)", "SMTP (outgoing)"],
   // Making a label
   "Name",
   "All signatures",

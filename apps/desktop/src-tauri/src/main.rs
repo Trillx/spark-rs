@@ -155,6 +155,8 @@ fn main() {
             mailbox::prioritize_senders,
             mailbox::undo_prioritize,
             mailbox::add_gmail_account,
+            mailbox::google_sign_in_ready,
+            mailbox::add_google_account,
             mailbox::add_imap_account,
             mailbox::trust_certificate,
             mailbox::add_microsoft_account,

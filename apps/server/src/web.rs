@@ -241,7 +241,7 @@ async fn forget(State(server): State<Arc<Server>>, Path(id): Path<u32>) -> Answe
     Ok(Json(json!({})))
 }
 
-/// The address someone pasted from the browser after Microsoft's sign-in,
+/// The address someone pasted from the browser after signing in,
 /// if it's the one the sign-in at `port` waits for.
 pub fn pasted_redirect(pasted: &str, port: u16) -> Option<Url> {
     let url = Url::parse(pasted.trim()).ok()?;

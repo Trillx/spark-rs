@@ -31,9 +31,9 @@ and the +AI tools, rebuilt as a Windows app with a Rust core. Windows on ARM
 It differs from Spark on purpose in a few places. AI runs on your own
 Anthropic, OpenAI or OpenAI-compatible account. The app talks to your mail
 servers itself, so snooze, Set Aside, reminders, Priority and new-sender
-screening stay on the computer you set them on. Gmail signs in with an app
-password. Nothing goes through spark-rs's servers, because there aren't any;
-notifications on your phone come from [a server of your own](#your-phone).
+screening stay on the computer you set them on. Nothing goes through
+spark-rs's servers, because there aren't any; notifications on your phone come
+from [a server of your own](#your-phone).
 
 Created in [T3 Code](https://t3.codes).
 
@@ -55,7 +55,8 @@ Created in [T3 Code](https://t3.codes).
   you have and the ones still to come; notifications can be just for
   Priority mail.
 - **Work and personal mail together.** Microsoft 365 through Microsoft Graph,
-  Gmail with an app password, and any IMAP server, in one inbox.
+  Gmail by signing in with Google or with an app password, and any IMAP
+  server, in one inbox.
 - **Fast triage.** Done, snooze, pin, Set Aside, Remind Me and Priority on
   single keys, snooze and reminder times typed in words ("fri 3pm"),
   Ctrl+K for every command, ? for every shortcut, and Ctrl+Z to step back
@@ -205,16 +206,28 @@ typing, or press `Ctrl+F`: other words for it work too, such as "startup" for
 Open at sign-in. `Enter` opens its page and lights it up.
 
 Mail is stored in `mail.sqlite` in the app's local data folder
-(`%LOCALAPPDATA%\dev.sparkrs.desktop` on Windows). Passwords and Microsoft
-sign-ins are kept in Windows Credential Manager under `spark-rs`, never in
-files. Removing an account deletes its local mail and saved sign-in; nothing
+(`%LOCALAPPDATA%\dev.sparkrs.desktop` on Windows). Passwords and Google
+and Microsoft sign-ins are kept in Windows Credential Manager under
+`spark-rs`, never in files. Removing an account deletes its local mail and saved sign-in; nothing
 is deleted on the server.
 
-**Gmail.** Google requires an app password for mail apps: turn on 2-Step
-Verification, create one at <https://myaccount.google.com/apppasswords>, then
-choose **Gmail** and enter your address and the 16 letters. spark-rs uses
-`imap.gmail.com:993` and `smtp.gmail.com:465` and checks the login before
-saving.
+**Gmail.** There are two ways in, and both use `imap.gmail.com:993` and
+`smtp.gmail.com:465`, checked before the account is saved:
+
+- **With an app password.** Turn on 2-Step Verification, create one at
+  <https://myaccount.google.com/apppasswords>, then choose **Gmail** and enter
+  your address and the 16 letters.
+- **With Google**, in your browser: choose **Gmail** → **Sign in with Google**.
+  Leave the Gmail box ticked on Google's page. This takes a Google client,
+  which some builds come with; for the others,
+  [make your own](#sign-in-with-google).
+
+To move an account from its app password to Google sign-in, choose **Sign in
+with Google** in its **…** menu in Settings → Accounts, or add it again with
+your own client: its mail and settings stay, and the app password is deleted
+from this computer. Google ends a sign-in when you change your password or
+don't use it for six months; the account then says so, with **Sign in again**
+next to it.
 
 **Microsoft 365 (work or school).** This needs an app registration in your
 organization's Microsoft Entra tenant (<https://entra.microsoft.com> → App
@@ -365,6 +378,32 @@ the organizer at once (there's no undo window), and Change lets you pick
 another. Replies and cancellations show as a banner over the event. The email
 itself is behind the ⋯ button under the card. Answering doesn't change your
 own calendar: on Microsoft 365, Outlook keeps showing the meeting as tentative.
+
+### Sign in with Google
+
+A build that doesn't come with a Google client (its Gmail form asks for an app
+password first) can use one of your own. Making one is free:
+
+1. Create a project at <https://console.cloud.google.com>, open **Google Auth
+   Platform** in it, and fill in the app's name (`spark-rs`) and your address.
+   The audience is **External**, or **Internal** if it's only for your own
+   Google Workspace organization.
+2. Under **Audience**, publish the app, so its status is **In production**.
+   While it's **Testing**, only the test users you list can sign in, and
+   Google signs them out every 7 days.
+3. Under **Clients**, create a client of the type **Desktop app**, and copy its
+   client ID and client secret.
+4. In spark-rs, choose **Gmail** → **Sign in with Google, using your own Google
+   Cloud client**, and enter both.
+
+Unless the app is internal or Google has verified it, Google warns that it
+hasn't: choose **Advanced**, then **Go to spark-rs**. An unverified app can
+have 100 users in all, which is plenty for yourself and your family.
+
+To build a client into your own builds, set `SPARK_GOOGLE_CLIENT_ID` and
+`SPARK_GOOGLE_CLIENT_SECRET` when compiling. Google doesn't treat a desktop
+app's client secret as a secret, since everyone with the app has it, but it
+still doesn't belong in the repository.
 
 ## Calendar
 
@@ -949,7 +988,9 @@ use `build-N`. Both feed the same updater. To trigger either workflow by hand,
 use `gh workflow run mirror.yml -R Trillx/spark-rs` (or `release.yml`).
 
 The updater key and its password live in the GitHub Actions secrets
-`TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
+`TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. With
+`SPARK_GOOGLE_CLIENT_ID` and `SPARK_GOOGLE_CLIENT_SECRET` there too, releases
+come with [Sign in with Google](#sign-in-with-google).
 Keep a backup of both in the owner's password manager. The matching public
 key is committed in `tauri.conf.json`. Never commit the private key or its
 password. Losing them requires a new key and a manual reinstall for users;

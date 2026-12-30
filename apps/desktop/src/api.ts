@@ -94,6 +94,35 @@ export function addGmailAccount(
   return Promise.reject(DESKTOP_ONLY);
 }
 
+let googleReady: Promise<boolean> | undefined;
+
+/** Whether this build can sign in with Google by itself, without the user's own Google Cloud client. */
+export function googleSignInReady(): Promise<boolean> {
+  googleReady ??= isTauri() ? invoke("google_sign_in_ready") : Promise.resolve(true);
+  return googleReady;
+}
+
+/** A Google Cloud client of the user's own. */
+export interface GoogleClient {
+  clientId: string;
+  clientSecret: string;
+}
+
+/**
+ * Opens the system browser for Google sign-in, with this build's client or the user's own; resolves once it finishes,
+ * which can take minutes. A Gmail account that's here already is signed in this way from then on.
+ */
+export function addGoogleAccount(label: string, client?: GoogleClient): Promise<AccountView> {
+  if (isTauri()) {
+    return invoke("add_google_account", {
+      label,
+      clientId: client?.clientId ?? null,
+      clientSecret: client?.clientSecret ?? null,
+    });
+  }
+  return Promise.reject(DESKTOP_ONLY);
+}
+
 const noTrust = { trustedImap: null, trustedSmtp: null };
 
 /** A rejection's text: a `Failure`'s message, or the error itself. */
@@ -154,16 +183,17 @@ export function addMicrosoftAccount(
 }
 
 /**
- * Signs in to Microsoft again for an existing account, in the system
- * browser, to grant the calendar permission. Resolves once it's done, which
- * can take minutes; `cancelSignIn` abandons it.
+ * Signs in again for an existing account, in the system browser: to
+ * Microsoft, which also grants the calendar permission, or to Google, instead
+ * of the app password a Gmail account may have. Resolves once it's done,
+ * which can take minutes; `cancelSignIn` abandons it.
  */
 export function reconnectAccount(id: AccountId): Promise<AccountView> {
   if (isTauri()) return invoke("reconnect_account", { id });
   return Promise.reject(DESKTOP_ONLY);
 }
 
-/** Abandons a pending Microsoft sign-in; `addMicrosoftAccount` then rejects. */
+/** Abandons a pending sign-in in the browser; what waits for it then rejects. */
 export function cancelSignIn(): Promise<void> {
   if (isTauri()) return invoke("cancel_sign_in");
   return Promise.resolve();
@@ -1355,6 +1385,7 @@ const BROWSER_ACCOUNTS: AccountView[] = [
     label: "Personal",
     color: "#0ea5e9",
     provider: "Gmail",
+    signIn: "password",
     demo: true,
     sync: { status: "idle" },
     hasOlder: false,
@@ -1367,6 +1398,7 @@ const BROWSER_ACCOUNTS: AccountView[] = [
     label: "Work",
     color: "#f59e0b",
     provider: "Microsoft 365",
+    signIn: "password",
     demo: true,
     sync: { status: "idle" },
     hasOlder: false,

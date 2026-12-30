@@ -117,6 +117,48 @@ pub async fn sign_in(
     shared: bool,
     open_browser: impl FnOnce(&str) -> Result<(), String>,
 ) -> Result<Tokens> {
+    let scope = scopes(Grant {
+        calendar: true,
+        shared,
+    });
+    let mut params = vec![
+        ("client_id", app.client_id.as_str()),
+        ("response_mode", "query"),
+        ("scope", &scope),
+        ("prompt", "select_account"),
+    ];
+    if let Some(hint) = login_hint {
+        params.push(("login_hint", hint));
+    }
+    let code = code_from_browser(&app.endpoint("authorize"), &params, open_browser).await?;
+    token_request(
+        app,
+        &scope,
+        &[
+            ("grant_type", "authorization_code"),
+            ("code", &code.code),
+            ("redirect_uri", &code.redirect_uri),
+            ("code_verifier", &code.verifier),
+        ],
+    )
+    .await
+}
+
+/// What a sign-in in the browser comes back with, to trade for tokens.
+pub(crate) struct Code {
+    pub code: String,
+    pub verifier: String,
+    pub redirect_uri: String,
+}
+
+/// Opens the sign-in page at `endpoint`, asked for with `params` besides the
+/// redirect, state and PKCE challenge, and waits for the browser to come back
+/// to a localhost port with a code.
+pub(crate) async fn code_from_browser(
+    endpoint: &str,
+    params: &[(&str, &str)],
+    open_browser: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<Code> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let port = listener.local_addr()?.port();
     // Browsers may resolve localhost to ::1 first.
@@ -126,28 +168,14 @@ pub async fn sign_in(
     let verifier = random_token(32);
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
     let state = random_token(16);
-    let scope = scopes(Grant {
-        calendar: true,
-        shared,
-    });
-    let mut url = url::Url::parse_with_params(
-        &app.endpoint("authorize"),
-        [
-            ("client_id", app.client_id.as_str()),
-            ("response_type", "code"),
-            ("redirect_uri", &redirect_uri),
-            ("response_mode", "query"),
-            ("scope", &scope),
-            ("state", &state),
-            ("code_challenge", &challenge),
-            ("code_challenge_method", "S256"),
-            ("prompt", "select_account"),
-        ],
-    )
-    .expect("the authorize URL is valid");
-    if let Some(hint) = login_hint {
-        url.query_pairs_mut().append_pair("login_hint", hint);
-    }
+    let mut url = url::Url::parse_with_params(endpoint, params).expect("the sign-in URL is valid");
+    url.query_pairs_mut().extend_pairs([
+        ("response_type", "code"),
+        ("redirect_uri", &redirect_uri),
+        ("state", &state),
+        ("code_challenge", &challenge),
+        ("code_challenge_method", "S256"),
+    ]);
     open_browser(url.as_str())
         .map_err(|e| Error::Config(format!("Couldn't open the browser: {e}")))?;
 
@@ -157,17 +185,11 @@ pub async fn sign_in(
     )
     .await
     .map_err(|_| Error::Auth("Sign-in timed out. Try again.".into()))??;
-    token_request(
-        app,
-        &scope,
-        &[
-            ("grant_type", "authorization_code"),
-            ("code", &code),
-            ("redirect_uri", &redirect_uri),
-            ("code_verifier", &verifier),
-        ],
-    )
-    .await
+    Ok(Code {
+        code,
+        verifier,
+        redirect_uri,
+    })
 }
 
 /// Trades a refresh token for a new access token, with the permissions the
@@ -233,7 +255,7 @@ async fn handle_redirect(mut stream: TcpStream, state: &str) -> Option<Result<St
     outcome
 }
 
-/// Reads the code (or Microsoft's error) from the redirect's request target.
+/// Reads the code (or the provider's error) from the redirect's request target.
 fn redirect_outcome(target: &str, state: &str) -> Option<Result<String>> {
     let url = url::Url::parse(&format!("http://localhost{target}")).ok()?;
     if url.path() != "/" {

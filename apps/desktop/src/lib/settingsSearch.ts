@@ -47,10 +47,10 @@ export const SETTINGS: SettingEntry[] = [
     page: "accounts",
     label: "Add an account",
     keywords:
-      "new connect mailbox gmail google app password microsoft 365 outlook office exchange shared mailbox client tenant id imap smtp server port sign in login",
+      "new connect mailbox gmail google oauth browser app password microsoft 365 outlook office exchange shared mailbox client tenant id imap smtp server port sign in login",
   },
   { page: "accounts", label: "First-run setup", keywords: "welcome wizard onboarding start over run again" },
-  { page: "accounts", label: "Rename or remove an account", at: "Your accounts", keywords: "delete disconnect name label color sign out log out" },
+  { page: "accounts", label: "Rename or remove an account", at: "Your accounts", keywords: "delete disconnect name label color sign out log out sign in again with google reconnect expired" },
 
   { page: "composer", group: "Replies", label: "Reply in the conversation", keywords: "inline floating window full screen forward" },
   { page: "composer", group: "Sending", label: "Undo Send", keywords: "unsend recall take back delay seconds cancel" },
