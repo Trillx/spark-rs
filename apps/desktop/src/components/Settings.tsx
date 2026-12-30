@@ -128,6 +128,7 @@ import {
 } from "../lib/terminal";
 import type { ThemePref } from "../lib/theme";
 import { saveReplyInline, useReplyInline } from "../lib/replyPlace";
+import { saveAutocorrect, useAutocorrect } from "../lib/typing";
 import { saveRowHeight, useRowHeight, type RowHeight } from "../lib/rowHeight";
 import { signatureLabel } from "../lib/signatures";
 import type {
@@ -2417,6 +2418,7 @@ const UNDO_SEND_SECONDS = [5, 10, 15, 30, 60];
 function ComposerPage() {
   const { prefs, status, change } = usePrefs();
   const replyInline = useReplyInline();
+  const autocorrect = useAutocorrect();
   const accounts = useAccounts().filter((a) => !a.demo);
   const [mail, setMail] = useState<{ supported: boolean; default: boolean } | null>(null);
   const [mailStatus, setMailStatus] = useState<Status>({ kind: "idle" });
@@ -2436,6 +2438,16 @@ function ComposerPage() {
   };
   return (
     <>
+      <Group title="Writing">
+        <Row
+          label="Autocorrect"
+          description="Fix common English typos as you type in the subject and message. Press Backspace right after a correction to keep what you typed."
+          htmlFor="autocorrect"
+          hint={HINTS.composer.autocorrect}
+        >
+          <Switch id="autocorrect" on={autocorrect} onToggle={() => saveAutocorrect(!autocorrect)} />
+        </Row>
+      </Group>
       <Group title="Replies">
         <Row
           label="Reply in the conversation"

@@ -56,6 +56,7 @@ export const SETTINGS: SettingEntry[] = [
 
   { page: "server", label: "Connect to your server", or: "Connection", keywords: "devices computers tailscale pair pairing code web app cloud disconnect" },
 
+  { page: "composer", group: "Writing", label: "Autocorrect", keywords: "auto correct spelling spell check spellcheck typos typing mistakes" },
   { page: "composer", group: "Replies", label: "Reply in the conversation", keywords: "inline floating window full screen forward" },
   { page: "composer", group: "Sending", label: "Undo Send", keywords: "unsend recall take back delay seconds cancel" },
   { page: "composer", group: "Sending", label: "Mark as Done after sending replies", keywords: "send and archive" },

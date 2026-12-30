@@ -59,6 +59,7 @@ import { remindAfter } from "../lib/reminders";
 import { IMAGE_SIZES, fillPlaceholders, textToHtml, type ImageSize } from "../lib/richText";
 import { placeholderValues, recentTemplates } from "../lib/templates";
 import { IS_MAC } from "../lib/shortcuts";
+import { installAutocorrect, useAutocorrect } from "../lib/typing";
 import AiMark from "./AiMark";
 import AiMenu, { type AiRequest } from "./AiMenu";
 import { DateTimeDialog } from "./Dialog";
@@ -304,6 +305,7 @@ export default function Composer({
 
   // Replies arrive with a recipient, so they start in the body; anything else starts in To.
   const [startInTo] = useState(() => !draft.to);
+  const autocorrect = useAutocorrect();
 
   const [suggest, setSuggest] = useState(true);
   useEffect(() => {
@@ -476,12 +478,14 @@ export default function Composer({
       />
       <Field>
         <input
+          ref={autocorrect ? installAutocorrect : undefined}
           className="min-w-0 flex-1 bg-transparent font-medium outline-none placeholder:font-normal placeholder:text-text-3"
           placeholder="Subject"
+          spellCheck
           value={draft.subject}
           onChange={(e) => onChange({ subject: e.target.value })}
           onKeyDown={(e) => {
-            if (e.key === "Enter") {
+            if (e.key === "Enter" && !e.nativeEvent.isComposing) {
               e.preventDefault();
               editorRef.current?.focus("start");
             }
@@ -501,6 +505,7 @@ export default function Composer({
         <div aria-busy={busy}>
           <RichEditor
             ref={editorRef}
+            autocorrect={autocorrect}
             html={draft.bodyHtml ?? textToHtml(draft.body)}
             onChange={onBodyChange}
             placeholder={busy ? "" : "Enter text"}

@@ -318,6 +318,12 @@ makes them Small, Medium or Large. Typing @ and a name links the person and
 adds them to To; Undo takes them off again. A reply quotes the original
 with its formatting.
 
+The desktop composer corrects common English typos in the subject and body
+as you type. Try typing `recieve` and pressing Space. If you meant what you
+typed, press Backspace right away to restore it, then Space to carry on.
+Autocorrect works offline, without AI. Turn it off on this computer under
+Settings → Composer → Autocorrect.
+
 Templates are in Settings → Templates, and the template button in the
 composer (or Ctrl+Shift+T) puts one in, under Recent once you've used it.
 Placeholders fill in the first recipient's name and yours; a custom one

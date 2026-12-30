@@ -51,6 +51,7 @@ import { undoDarkMode } from "../lib/signatures";
 import { TERMINAL_FONT, TERMINAL_FONT_FACE, contrast, useTerminalPrefs } from "../lib/terminal";
 import { useDarkTheme, useTerminalTheme } from "../lib/theme";
 import { tipAttrs, type Tip } from "../lib/tooltip";
+import { installAutocorrect } from "../lib/typing";
 import { undoOnKey } from "../lib/undoKeys";
 import { forwardWheelZoom } from "../lib/wheelZoom";
 import { AiEditPanel, type AiEdit } from "./AiMenu";
@@ -127,6 +128,7 @@ const RichEditor = forwardRef<
     onChange: (html: string, text: string, inputType: string) => void;
     placeholder?: string;
     readOnly?: boolean;
+    autocorrect?: boolean;
     /** Smallest height, in px. */
     minHeight?: number;
     /** Where the caret goes once it's loaded, if anywhere. */
@@ -148,6 +150,7 @@ const RichEditor = forwardRef<
     onChange,
     placeholder = "",
     readOnly = false,
+    autocorrect = false,
     minHeight = 0,
     autoFocus,
     scroller,
@@ -695,6 +698,10 @@ const RichEditor = forwardRef<
       placeHandles(null);
     }
   }, [wired, readOnly]);
+
+  useEffect(() => {
+    if (wired && autocorrect && !readOnly) return installAutocorrect(wired);
+  }, [wired, autocorrect, readOnly]);
 
   useEffect(() => {
     wired?.setAttribute("data-placeholder", placeholder);

@@ -10,6 +10,7 @@ type Field = HTMLInputElement | HTMLTextAreaElement;
 type Command = "undo" | "redo";
 
 const histories = new WeakMap<Field, ReturnType<typeof fieldHistory>>();
+let before: { field: Field; state: FieldState; replacement?: boolean } | null = null;
 
 /** By name: what's in a frame isn't one of this page's own elements, so `instanceof` won't do. */
 function isField(target: EventTarget | null): target is Field {
@@ -21,7 +22,6 @@ const stateOf = (f: Field): FieldState => ({ value: f.value, start: f.selectionS
 /** Makes undo and redo work in this window's text fields; an editor's frame calls `undoOnKey` itself. */
 export function installUndoKeys() {
   if (!IS_LINUX) return;
-  let before: { field: Field; state: FieldState } | null = null;
   // Capturing, to come before the field's own handler, which may change it.
   window.addEventListener("beforeinput", (e) => (before = isField(e.target) ? { field: e.target, state: stateOf(e.target) } : null), true);
   window.addEventListener(
@@ -32,12 +32,24 @@ export function installUndoKeys() {
       if (!isField(field) || before?.field !== field || !kind || kind.startsWith("history")) return;
       let history = histories.get(field);
       if (!history) histories.set(field, (history = fieldHistory()));
-      history.changed(before.state, stateOf(field), kind);
+      history.changed(before.state, stateOf(field), before.replacement ? "insertReplacementText" : kind);
       before = null;
     },
     true,
   );
   window.addEventListener("keydown", undoOnKey, true);
+}
+
+/** Replace text up to the caret in one undo step, including in Linux's per-field history. */
+export function replaceFieldText(field: HTMLInputElement, start: number, text: string) {
+  const end = field.selectionEnd!;
+  const previous = before;
+  if (IS_LINUX) before = { field, state: stateOf(field), replacement: true };
+  field.setSelectionRange(start, end);
+  if (field.ownerDocument.execCommand("insertText", false, text)) return true;
+  field.setSelectionRange(end, end);
+  before = previous;
+  return false;
 }
 
 /** Undoes or redoes when that's what the key asks for, where it was pressed. Returns whether it was. */

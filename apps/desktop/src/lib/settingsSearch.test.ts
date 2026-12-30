@@ -56,6 +56,7 @@ test("people's own words find settings", () => {
   for (const [query, label] of [
     ["dark mode", "Theme"],
     ["unsend", "Undo Send"],
+    ["spell check", "Autocorrect"],
     ["startup", "Open at sign-in"],
     ["tracking", "Load remote images"],
     ["popup", "Show meeting pop-up"],
