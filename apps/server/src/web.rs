@@ -17,6 +17,7 @@ use axum::{Extension, Json, Router};
 use futures_util::{Stream, StreamExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use spark_assistant::{AppAnswer, AppCall, ConnectedApp};
 use spark_mail::draft::{Draft, MAX_ATTACHMENTS_BYTES};
 use spark_mail::engine::{folder_has_older, inbox_has_older};
 use spark_mail::invite::{self, Invite};
@@ -142,6 +143,8 @@ pub fn app(server: Arc<Server>) -> Router {
         )
         .route("/api/connections/{id}/sign-in", post(sign_in_to))
         .route("/api/connections/{id}/tools", post(read_tools))
+        .route("/api/apps", get(apps))
+        .route("/api/apps/run", post(run_app_tool))
         .route("/api/chats", get(chats).post(ask_assistant))
         .route("/api/chats/{id}", get(chat).delete(delete_chat))
         .route("/api/chats/{id}/live", get(live))
@@ -1240,6 +1243,21 @@ async fn sign_in_to(
     Ok(Json(begun.map_err(failed)?))
 }
 
+/// The connected apps for the assistant of a computer, which asks its AI
+/// provider itself.
+async fn apps(State(server): State<Arc<Server>>) -> Json<Vec<ConnectedApp>> {
+    server.connections.keep_read();
+    Json(server.connections.apps())
+}
+
+async fn run_app_tool(
+    State(server): State<Arc<Server>>,
+    Json(call): Json<AppCall>,
+) -> Answer<Json<AppAnswer>> {
+    let ran = server.connections.run(&call).await;
+    Ok(Json(ran.map_err(failed)?))
+}
+
 async fn read_tools(State(server): State<Arc<Server>>, Path(id): Path<u32>) -> Answer {
     server.connections.read_tools(id).await.map_err(failed)?;
     connection(State(server), Path(id)).await
@@ -1975,6 +1993,15 @@ mod tests {
         assert_eq!(none, json!([]));
     }
 
+    fn call(tool: &str, approved: bool) -> AppCall {
+        AppCall {
+            app: "Job Shop".into(),
+            tool: tool.into(),
+            input: json!({}),
+            approved,
+        }
+    }
+
     /// An app with a job shop's tools on a free port, that lets in who
     /// signed in to it: the first token lasts for one request.
     async fn shop() -> SocketAddr {
@@ -2110,7 +2137,7 @@ mod tests {
         // The first token is turned down by now, so it's renewed.
         let ran = server
             .connections
-            .run("Job Shop", "get-job", &json!({}))
+            .run(&call("get-job", false))
             .await
             .unwrap();
         assert_eq!(ran.text, "\"get-job\" ran");
@@ -2138,10 +2165,7 @@ mod tests {
         );
         set(json!({"tool": {"name": "set-due-date", "rule": null}, "changes": "off"})).await;
         assert_eq!(asks(), [("get-job".into(), true)]);
-        let off = server
-            .connections
-            .run("Job Shop", "set-due-date", &json!({}))
-            .await;
+        let off = server.connections.run(&call("set-due-date", true)).await;
         assert!(off.is_err());
         assert_eq!(
             set(json!({"changes": "allow"})).await.0,
@@ -2168,10 +2192,17 @@ mod tests {
         let code = server.devices.new_code(now_ms()).unwrap();
         let phone = server.devices.pair(&code, "Phone", now_ms()).unwrap();
         let shop = shop().await;
-        let add = async |key: &str| {
-            let new = json!({"url": format!("http://{shop}/mcp"), "key": key});
+        let add_at = async |path: &str, key: &str| {
+            let new = json!({"url": format!("http://{shop}{path}"), "key": key});
             ask(at, Method::POST, "/api/connections", &phone, Some(new)).await
         };
+        let add = async |key: &str| add_at("/mcp", key).await;
+        let (_, why) = add_at("/elsewhere", "the key").await;
+        let why = why["error"].as_str().unwrap().to_owned();
+        assert!(
+            why.starts_with("There's no MCP server at that address."),
+            "{why}"
+        );
         let (status, why) = add("wrong").await;
         assert_eq!(
             (status, &why["error"]),
@@ -2183,11 +2214,21 @@ mod tests {
         assert!(server.connections.names().is_empty());
         let (_, added) = add(" pasted ").await;
         assert_eq!(added, json!({"id": 1}));
-        let ran = server
-            .connections
-            .run("Job Shop", "set-due-date", &json!({}))
-            .await;
-        assert_eq!(ran.unwrap().text, "\"set-due-date\" ran");
+        // A computer's assistant asks for the tools, and has them run here.
+        let (_, apps) = ask(at, Method::GET, "/api/apps", &phone, None).await;
+        let tool = &apps[0]["tools"][1];
+        assert_eq!(
+            (&apps[0]["name"], &tool["name"], &tool["asks"]),
+            (&json!("Job Shop"), &json!("set-due-date"), &json!(true))
+        );
+        let run = async |approved: bool| {
+            let call = json!(call("set-due-date", approved));
+            ask(at, Method::POST, "/api/apps/run", &phone, Some(call)).await
+        };
+        let (status, why) = run(false).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{why}");
+        assert!(why["error"].as_str().unwrap().contains("approve"), "{why}");
+        assert_eq!(run(true).await.1["text"], "\"set-due-date\" ran");
         let bad = json!({"url": "http://example.com/mcp"});
         let (status, _) = ask(at, Method::POST, "/api/connections", &phone, Some(bad)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);

@@ -46,6 +46,12 @@ export interface EventCard {
   calendar: string;
 }
 
+/** What a card would send to another app: all of it, for the user to read. */
+export interface AppCard {
+  app: string;
+  inputs: { name: string; value: string }[];
+}
+
 /** Something in the chat for the user to act on. */
 export type Card =
   | {
@@ -59,6 +65,8 @@ export type Card =
       note?: string;
       /** The event it adds to the calendar. */
       event?: EventCard;
+      /** The run of another app's tool it's for. */
+      app?: AppCard;
     }
   | { type: "draft"; id: string; draft: DraftCard };
 

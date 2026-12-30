@@ -10,9 +10,10 @@ use std::fmt;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+pub use reqwest::Method;
 use reqwest::{Client, RequestBuilder, StatusCode};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use spark_store::{Answer, Ask, Store, now_ms};
 use tokio::sync::Notify;
 use tokio::time::sleep;
@@ -198,6 +199,23 @@ impl Link {
             .bearer_auth(&self.credential)
             .json(&Asking { ask: about, wait })
             .timeout(ANSWER_WAIT);
+        ask(&self.address, request).await
+    }
+
+    /// Asks the server's `path` something, with a `body` if it takes one, and
+    /// waits up to `wait` for the answer.
+    pub async fn ask<T: for<'de> Deserialize<'de>>(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        wait: Duration,
+    ) -> Result<T> {
+        let mut request = self.http.request(method, url(&self.address, path));
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        let request = request.bearer_auth(&self.credential).timeout(wait);
         ask(&self.address, request).await
     }
 

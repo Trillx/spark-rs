@@ -8,6 +8,7 @@ mod automation;
 mod background;
 mod calendar;
 mod chime;
+mod connections;
 mod demo;
 mod files;
 mod gifs;
@@ -74,6 +75,7 @@ fn main() {
             app.manage(ai::AiState::new(config_dir.clone(), ai::Keys::platform()));
             app.manage(gifs::Gifs::platform());
             app.manage(server::Server::platform());
+            app.manage(connections::Connections::default());
             app.manage(ai::assistant::AssistantState::new(
                 app.path().app_local_data_dir()?.join("assistant"),
             ));
@@ -256,6 +258,8 @@ fn main() {
             server::connect_server,
             server::disconnect_server,
             server::retry_server,
+            connections::connections,
+            connections::connected_apps,
             updates::get_updates,
             updates::check_for_updates,
             updates::install_update,

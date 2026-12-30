@@ -34,6 +34,7 @@ import {
   Moon,
   SquareTerminal,
   Palette,
+  Plug,
   Pencil,
   Plus,
   RefreshCw,
@@ -157,6 +158,7 @@ import SignatureFrame, { type SignatureFrameHandle } from "./SignatureFrame";
 import TemplatesPage, { type TemplateDraft } from "./TemplatesPage";
 import InboxAutomationPage from "./InboxAutomationPage";
 import RulesPage from "./RulesPage";
+import ConnectionsPage from "./ConnectionsPage";
 import ServerPage from "./ServerPage";
 import LabelsPage from "./LabelsPage";
 import { matchShortcut } from "../lib/shortcuts";
@@ -172,6 +174,7 @@ export type SettingsPage =
   | "signatures"
   | "templates"
   | "ai"
+  | "connections"
   | "automation"
   | "rules"
   | "labels"
@@ -193,6 +196,7 @@ const NAV: { key: SettingsPage; label: string; Icon: LucideIcon }[][] = [
     { key: "signatures", label: "Signatures", Icon: SignatureIcon },
     { key: "templates", label: "Templates", Icon: LayoutTemplate },
     { key: "ai", label: "AI", Icon: Sparkles },
+    { key: "connections", label: "Connections", Icon: Plug },
     { key: "automation", label: "Inbox Automation", Icon: WandSparkles },
     { key: "rules", label: "Rules", Icon: ListFilter },
     { key: "labels", label: "Labels", Icon: Tag },
@@ -389,6 +393,7 @@ export default function Settings({
               {page === "signatures" && <SignaturesPage />}
               {page === "templates" && <TemplatesPage start={newTemplate} onStarted={onNewTemplateTaken} />}
               {page === "ai" && <AiPage />}
+              {page === "connections" && <ConnectionsPage onOpenServer={() => openPage("server")} />}
               {page === "automation" && <InboxAutomationPage onOpenAi={() => openPage("ai")} />}
               {page === "rules" && <RulesPage />}
               {page === "labels" && <LabelsPage onOpenAi={() => openPage("ai")} />}

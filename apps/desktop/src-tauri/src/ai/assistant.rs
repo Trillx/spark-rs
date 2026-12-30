@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use spark_assistant::{
-    Answer, App, Assistant, AssistantEvent, Attach, NewEvent, Question, Screen, SessionInfo,
-    SessionView,
+    Answer, App, AppAnswer, AppCall, Assistant, AssistantEvent, Attach, ConnectedApp, NewEvent,
+    Question, Screen, SessionInfo, SessionView,
 };
 use spark_mail::calendar::OwnZone;
 use spark_mail::engine::Engine;
@@ -15,6 +15,7 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use super::{AiState, Unready};
+use crate::connections::{self, Connections};
 use crate::mailbox::Mailbox;
 use crate::prefs::PrefsState;
 
@@ -58,6 +59,15 @@ impl App for Desktop {
     fn calendar_changed(&self) {
         let _ = self.0.emit("calendar-changed", ());
     }
+
+    /// Settings → Connections.
+    fn apps(&self) -> Vec<ConnectedApp> {
+        self.0.state::<Connections>().apps()
+    }
+
+    async fn ask_app(&self, call: &AppCall) -> Result<AppAnswer, String> {
+        connections::run(&self.0, call).await
+    }
 }
 
 /// Asks the assistant, in chat `session` or a new one, about `text`,
@@ -94,6 +104,7 @@ pub async fn assistant_send(
             return Ok(None);
         }
     };
+    connections::refresh(&app).await;
     let question = Question {
         session,
         text,

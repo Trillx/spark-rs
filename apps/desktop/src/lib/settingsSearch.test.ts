@@ -5,7 +5,7 @@ import { rankCommands } from "./commandRank.ts";
 import { PAGE_KEYWORDS, SETTINGS, findSetting, type SettingEntry } from "./settingsSearch.ts";
 
 const read = (name: string) => readFileSync(new URL(`../components/${name}.tsx`, import.meta.url), "utf8");
-const source = ["Settings", "InboxAutomationPage", "LabelsPage", "RulesPage", "TemplatesPage", "ServerPage", "About"].map(read).join("\n");
+const source = ["Settings", "InboxAutomationPage", "LabelsPage", "RulesPage", "TemplatesPage", "ServerPage", "ConnectionsPage", "About"].map(read).join("\n");
 
 /** The names written out on the pages: those of rows, of groups, and the ones given for the search. */
 const all = (pattern: RegExp) => [...source.matchAll(pattern)].map((m) => m[1]);
@@ -22,6 +22,9 @@ const NOT_LISTED = new Set([
   "Name",
   // Connecting to a server
   ...["Server address", "Pairing code"],
+  // Connecting an app, and one that's connected
+  ...["The app's MCP address", "API key, if it gave you one", "To look something up, the assistant", "To change something, it"],
+  ...["Your server", "It needs your server", "Sign in in your browser", "What it may do", "Sign in", "This connection", "Tools", "Disconnect"],
   "All signatures",
   "No mail accounts yet",
   "spark-cli is missing",
@@ -65,6 +68,7 @@ test("people's own words find settings", () => {
     ["drafts", "Auto-Drafts"],
     ["auto drafts", "Auto-Drafts"],
     ["iphone", "Connect to your server"],
+    ["erp", "Connect an app"],
   ]) {
     assert.equal(found(query)[0], label, query);
   }

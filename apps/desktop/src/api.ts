@@ -18,6 +18,10 @@ import type {
   AgentSendingEvent,
   AgentsView,
   ServerView,
+  ConnectionBegun,
+  ConnectionChange,
+  ConnectionSummary,
+  ConnectionView,
   AccountView,
   AutoLabel,
   Category,
@@ -1318,6 +1322,28 @@ export function disconnectServer(): Promise<ServerView> {
 /** Tries a server that can't be reached again now. */
 export function retryServer(): Promise<void> {
   return isTauri() ? invoke("retry_server") : Promise.reject(DESKTOP_ONLY);
+}
+
+// ---- other apps for the assistant ----
+// The user's server has them; each of these asks it.
+
+const connections = <T>(asks: { do: string; [more: string]: unknown }): Promise<T> =>
+  isTauri() ? invoke("connections", { asks }) : Promise.reject(DESKTOP_ONLY);
+
+export const listConnections = () => connections<ConnectionSummary[]>({ do: "list" });
+export const getConnection = (id: number) => connections<ConnectionView>({ do: "one", id });
+/** Connects the app at `url`, with an API key or, if that's empty and it wants one, a sign-in on its own page. */
+export const addConnection = (url: string, key: string) => connections<ConnectionBegun>({ do: "add", url, key });
+export const signInToConnection = (id: number, key: string) => connections<ConnectionBegun>({ do: "signIn", id, key });
+export const changeConnection = (id: number, change: ConnectionChange) =>
+  connections<ConnectionView>({ do: "change", id, change });
+/** Asks the app again what it can do. */
+export const readConnectionTools = (id: number) => connections<ConnectionView>({ do: "readTools", id });
+export const removeConnection = (id: number) => connections<unknown>({ do: "remove", id });
+
+/** The names of the apps the assistant can use now. */
+export function connectedApps(): Promise<string[]> {
+  return isTauri() ? invoke("connected_apps") : Promise.resolve([]);
 }
 
 // ---- updates ----

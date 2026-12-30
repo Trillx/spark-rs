@@ -39,8 +39,10 @@ desktop app stays as it is, in charge of itself.
 - **Connections live on it.** The other apps the AI Assistant can use (over
   MCP) are signed in to from the server, and only it asks them. Copying the
   sign-ins to each device wouldn't work: what renews one is good for once, so
-  two holders would sign each other out. Changes wait for the user's approval
-  unless they allowed that one tool.
+  two holders would sign each other out. A computer's own assistant asks the
+  server for the apps' tools, and to run them. Changes wait for the user's
+  approval unless they allowed that one tool, and the server refuses one that
+  doesn't say it was approved.
 
 **On the way there.** Shared state is done. Rules, Auto-Labels and Auto-Drafts
 still run in the desktop app, so the server's engine is a second copy's

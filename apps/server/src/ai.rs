@@ -17,8 +17,8 @@ use spark_alerts::NotifyFor;
 use spark_assistant::errors::{describe, redact};
 use spark_assistant::settings::{AiSettings, Preset};
 use spark_assistant::{
-    Answer, App, AppAnswer, Assistant, Attach, Block, Card, CardState, ConnectedApp, Question,
-    Screen, Status, clock::Tz,
+    Answer, App, AppAnswer, AppCall, Assistant, Attach, Block, Card, CardState, ConnectedApp,
+    Question, Screen, Status, clock::Tz,
 };
 use spark_mail::Engine;
 use spark_mail::calendar::OwnZone;
@@ -373,8 +373,8 @@ impl App for Phone {
         self.server.connections.apps()
     }
 
-    async fn ask_app(&self, app: &str, tool: &str, input: &Value) -> Result<AppAnswer, String> {
-        self.server.connections.run(app, tool, input).await
+    async fn ask_app(&self, call: &AppCall) -> Result<AppAnswer, String> {
+        self.server.connections.run(call).await
     }
 }
 

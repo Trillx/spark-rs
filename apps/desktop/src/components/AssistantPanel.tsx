@@ -58,11 +58,16 @@ const PACE_MS = 30;
 /** The status line shows once nothing new has come for this long, so it doesn't flicker between bursts. */
 const QUIET_MS = 500;
 
-/** What the pill and the empty chat suggest asking. */
-export function assistantSuggestions(open: { subject: string; attachment?: string } | null): string[] {
+/** What the pill and the empty chat suggest asking, of the connected `apps` too. */
+export function assistantSuggestions(open: { subject: string; attachment?: string } | null, apps: string[]): string[] {
   const general = ["Find emails waiting for my reply", "Summarize my unread emails", "What's on my calendar today?"];
   if (!open) return general;
-  return ["Summarize this email", "Draft a reply to this email", open.attachment ? "Summarize the attachments" : general[0]];
+  return [
+    "Summarize this email",
+    "Draft a reply to this email",
+    open.attachment ? "Summarize the attachments" : general[0],
+    ...apps.slice(0, 2).map((app) => `Find out more about this in ${app}`),
+  ];
 }
 
 /**
@@ -1221,6 +1226,16 @@ function ActionView({ card, onDecide }: { card: Extract<Card, { type: "action" }
           {card.event.location && <span className="truncate text-text-2">{card.event.location}</span>}
           <span className="truncate text-xs text-text-2">{card.event.calendar}</span>
         </div>
+      )}
+      {card.app && card.app.inputs.length > 0 && (
+        <dl className="max-h-64 select-text overflow-y-auto border-l-2 border-secondary pl-2 text-[13px]">
+          {card.app.inputs.map(({ name, value }, i) => (
+            <Fragment key={i}>
+              <dt className="mt-1.5 text-xs text-text-2 first:mt-0">{name}</dt>
+              <dd className="whitespace-pre-wrap break-words">{value}</dd>
+            </Fragment>
+          ))}
+        </dl>
       )}
       {card.emails.length > 0 && (
         <ul className="flex flex-col gap-1">

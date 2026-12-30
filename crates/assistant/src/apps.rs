@@ -24,7 +24,7 @@ const RESULT_CHARS: usize = 60_000;
 const ABOUT_CHARS: usize = 1_500;
 
 /// An app the user connected.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ConnectedApp {
     /// What the user and the model call it; no two have the same.
     pub name: String,
@@ -34,7 +34,7 @@ pub struct ConnectedApp {
     pub tools: Vec<AppTool>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct AppTool {
     pub name: String,
     /// What the user reads: "Get job details".
@@ -46,7 +46,7 @@ pub struct AppTool {
 }
 
 /// What a tool of an app's returned.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct AppAnswer {
     pub text: String,
     pub pictures: Vec<Shown>,
@@ -306,11 +306,13 @@ fn cut(text: &str, chars: usize) -> (&str, bool) {
 }
 
 /// A run of a tool of an app's.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AppCall {
     pub app: String,
     pub tool: String,
     pub input: Value,
+    /// The user approved this very run.
+    pub approved: bool,
 }
 
 /// What to do for a call of `USE`: run it, or have the user approve it.
@@ -338,6 +340,7 @@ pub fn prepare(apps: &[ConnectedApp], id: &str, input: &Value) -> Result<Asked, 
         app: app.name.clone(),
         tool: tool.name.clone(),
         input: given,
+        approved: tool.asks,
     };
     if !tool.asks {
         return Ok(Asked::Runs(run));

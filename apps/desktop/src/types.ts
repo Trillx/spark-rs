@@ -392,6 +392,55 @@ export interface ServerView {
   last: number | null;
 }
 
+/** What the assistant may do with a tool of another app. */
+export type ToolRule = "allow" | "ask" | "off";
+
+/** Another app connected for the assistant, in Settings → Connections. */
+export interface ConnectionSummary {
+  id: number;
+  name: string;
+  /** Its host. */
+  address: string;
+  /** It wants the user to sign in (again). */
+  signedOut: boolean;
+  /** Why its tools couldn't be read. */
+  problem: string | null;
+  tools: number;
+  /** How many of them aren't off. */
+  on: number;
+}
+
+export interface ConnectionTool {
+  name: string;
+  title: string;
+  does: string;
+  /** It only looks something up. */
+  looks: boolean;
+  /** Its own rule; null when it's as the others of its kind. */
+  rule: ToolRule | null;
+}
+
+export interface ConnectionView extends ConnectionSummary {
+  lookups: ToolRule;
+  changes: ToolRule;
+  /** Signed in to with a key the user pasted. */
+  pasted: boolean;
+  list: ConnectionTool[];
+}
+
+export interface ConnectionChange {
+  name?: string;
+  lookups?: ToolRule;
+  changes?: ToolRule;
+  tool?: { name: string; rule: ToolRule | null };
+}
+
+/** What connecting or signing in began: `signIn` is the app's own page for it, if there's one to go to. */
+export interface ConnectionBegun {
+  id: number;
+  signIn?: string;
+}
+
 /** Something an agent did, from spark-rs's record of them (Settings → Agents → Agent activity). */
 export interface AgentActivity {
   id: number;

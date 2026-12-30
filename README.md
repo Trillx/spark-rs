@@ -584,13 +584,14 @@ for you to approve or skip. You can turn single tools off, have lookups ask too,
 or let a change you trust go ahead. An app that doesn't say which of its tools
 only look is judged by their names, and anything unclear asks.
 
-The server holds the sign-ins, encrypted, so an app you connect on one device is
-there on every device that uses the server; the desktop app can't use them yet.
-What the assistant finds goes to your AI provider, as your emails do, so connect
-only apps whose data may go there. Some apps let in only programs they've
-approved, and those can't be connected. For Fulcrum, the address is
-`https://your-site.fulcrumpro.com/api/mcp`, and your user needs its Connect OAuth
-permission.
+On your PC the same is in Settings → Connections, once the PC is connected to
+your server (see the next part). The server holds the sign-ins, encrypted, so an
+app you connect on one device is there on all of them, with the same rules. What
+the assistant finds goes to your AI provider, as your emails do, so connect only
+apps whose data may go there. Some apps let in only programs they've approved,
+and those can't be connected. For Fulcrum, the address is
+`https://your-site.fulcrumpro.com/api/mcp`, and your user needs its Connect
+OAuth permission.
 
 ### Your PC and your phone together
 
@@ -872,6 +873,10 @@ AI on an attachment in an email. Then ask about them, or press Enter with
 nothing typed for a summary. A question takes up to 10 files. The chat keeps
 its own copy of files that aren't from an email.
 
+With a server of your own, it can use your other apps too, such as your ERP or
+CRM: connect them in Settings → Connections, and ask it to find out more about
+an email there. See Connections under the phone app for how that works.
+
 Ask it to tidy up and it proposes the change on a card: mark emails Done,
 snooze, pin, set aside or delete them, set or clear reminders, or accept or
 block senders. Ask it to add something to your calendar, such as a webinar
@@ -953,7 +958,9 @@ of its attachments, and what its tools find while it answers: the sender,
 subject, date and snippet of emails it searches or lists, the full text of
 emails it reads, the attachments and pictures it opens, and your calendar
 events for the days it checks. A file goes as its text, or as the picture or
-PDF itself. The rest of a chat goes too when you continue it.
+PDF itself. The rest of a chat goes too when you continue it. What it finds in the
+apps you connected goes to your provider as well, and the app gets what the
+assistant looks up or changes there.
 Nothing is sent in the background unless you turn on Inbox Automation: then
 each new Inbox email in those accounts is sent (sender, recipients, date,
 subject and text, a few at a time), and for a draft, the earlier emails of

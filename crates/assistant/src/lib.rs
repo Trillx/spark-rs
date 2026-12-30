@@ -49,8 +49,8 @@ use spark_store::{AccountKind, Store, now_ms};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
-pub use apps::{AppAnswer, AppTool, ConnectedApp, readable};
-use apps::{AppCall, Asked};
+use apps::Asked;
+pub use apps::{AppAnswer, AppCall, AppTool, ConnectedApp, readable};
 pub use attached::{Attach, ChatFile};
 use clock::Tz;
 use errors::{describe, redact};
@@ -320,13 +320,8 @@ pub trait App: Send + Sync + 'static {
         Vec::new()
     }
     /// Runs a tool of one of them. Err says why it couldn't.
-    fn ask_app(
-        &self,
-        app: &str,
-        _tool: &str,
-        _input: &Value,
-    ) -> impl Future<Output = Result<AppAnswer, String>> + Send {
-        std::future::ready(Err(format!("{app} isn't connected.")))
+    fn ask_app(&self, call: &AppCall) -> impl Future<Output = Result<AppAnswer, String>> + Send {
+        std::future::ready(Err(format!("{} isn't connected.", call.app)))
     }
 }
 
@@ -760,7 +755,7 @@ impl<A: App> Host for AppHost<'_, A> {
     }
 
     async fn ask_app(&self, run: &AppCall) -> Result<AppAnswer, String> {
-        self.app.ask_app(&run.app, &run.tool, &run.input).await
+        self.app.ask_app(run).await
     }
 
     fn save(&self, live: &Live) {

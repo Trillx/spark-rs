@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use spark_assistant::{AppAnswer, AppTool, ConnectedApp, readable};
+use spark_assistant::{AppAnswer, AppCall, AppTool, ConnectedApp, readable};
 use spark_mcp::oauth::{self, Pending, Refused, Returned, Tokens};
 use spark_mcp::{Challenge, Client, Error, ToolInfo, check_address};
 use spark_store::now_ms;
@@ -25,6 +25,8 @@ const TOOLS_LAST_MS: i64 = 6 * 60 * 60 * 1000;
 const NAME_CHARS: usize = 40;
 /// Of what a tool does, in the list of them.
 const DOES_CHARS: usize = 200;
+const NOT_THERE: &str =
+    "There's no MCP server at that address. Copy it whole from the app's own settings or help.";
 const GONE: &str = "That connection is no longer here.";
 
 /// What the assistant may do with a tool.
@@ -370,6 +372,9 @@ impl Connections {
                 let begun = oauth::begin(&url, &challenge, redirect, None).await;
                 (Some(begun.map_err(text)?), challenge.scopes)
             }
+            Err(Error::Http {
+                status: 404 | 405, ..
+            }) => return Err(NOT_THERE.into()),
             Err(e) => return Err(text(e)),
         };
         let added = self.list.update(|saved: &mut Saved| {
@@ -536,7 +541,7 @@ impl Connections {
             join(&mut c.scopes, scopes);
         });
         format!(
-            "{} wants the user to sign in again: Settings → Connections in the phone app.",
+            "{} wants the user to sign in again: Settings → Connections.",
             connection.name
         )
     }
@@ -648,13 +653,22 @@ impl Connections {
     }
 
     /// Runs a tool of an app's for the assistant.
-    pub async fn run(self: &Arc<Self>, app: &str, tool: &str, input: &Value) -> Said<AppAnswer> {
-        let connection = self.all()?.into_iter().find(|c| c.name == app);
+    pub async fn run(self: &Arc<Self>, call: &AppCall) -> Said<AppAnswer> {
+        let AppCall {
+            app, tool, input, ..
+        } = call;
+        let connection = self.all()?.into_iter().find(|c| c.name == *app);
         let connection = connection.ok_or_else(|| format!("{app} isn't connected anymore."))?;
         let tools = self.tools(connection.id);
-        let tool = tools.into_iter().find(|t| t.name == tool);
+        let tool = tools.into_iter().find(|t| t.name == *tool);
         let tool = tool.filter(|t| connection.rule(t) != Rule::Off);
         let tool = tool.ok_or_else(|| format!("{app} doesn't have that tool anymore."))?;
+        // The user may have changed that since it was asked for, on another device.
+        if connection.rule(&tool) == Rule::Ask && !call.approved {
+            return Err(
+                "The user wants to approve this now. Ask them to repeat the question.".into(),
+            );
+        }
         let asked = |live: Arc<Live>, token: Option<String>| {
             let (tool, input) = (tool.clone(), input.clone());
             async move { live.client.call(token.as_deref(), &tool, &input).await }

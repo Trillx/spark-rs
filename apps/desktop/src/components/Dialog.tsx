@@ -52,6 +52,7 @@ export function PromptDialog({
   label,
   initial = "",
   placeholder,
+  secret = false,
   confirmLabel,
   children,
   onSubmit,
@@ -62,6 +63,8 @@ export function PromptDialog({
   label?: string;
   initial?: string;
   placeholder?: string;
+  /** Hides what's typed. */
+  secret?: boolean;
   confirmLabel: string;
   /** More to choose or read, under the field. */
   children?: ReactNode;
@@ -85,6 +88,7 @@ export function PromptDialog({
         {label && <p className="mt-1 text-[13px] text-text-2">{label}</p>}
         <input
           ref={input}
+          type={secret ? "password" : "text"}
           className="input input-sm mt-4 w-full"
           value={value}
           placeholder={placeholder}

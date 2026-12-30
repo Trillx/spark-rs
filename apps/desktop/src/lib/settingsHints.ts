@@ -60,6 +60,20 @@ export const HINTS = {
       example: "Your phone shows K7RM-2XQD. Type it here with or without the dash.",
     },
   },
+  connections: {
+    address: {
+      text: "Where an app lets AI assistants in. Look for \"MCP\" or \"Connect to Claude\" on its help pages. It has to be on the web and start with https://.",
+      example: "For Fulcrum it's https://your-site.fulcrumpro.com/api/mcp, with your own site's name.",
+    },
+    lookups: {
+      text: "Tools that only read, such as finding a job. An app that doesn't say which ones those are is judged by their names, and unclear ones count as changes.",
+      example: "You ask where job 1042 is. With Goes ahead, the assistant looks it up and answers right away.",
+    },
+    changes: {
+      text: "Before anything changes in the app, a card shows all that would be sent, for you to approve or skip. You can let single tools go ahead below.",
+      example: "You ask to move a job a week. A card shows the job and its new date, and nothing happens until you approve.",
+    },
+  },
   composer: {
     undoSend: {
       text: "The email waits on this computer until the time is up. Undo stops it and opens it again for you to change. Emails you schedule go out at the time you picked.",

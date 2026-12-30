@@ -8,7 +8,7 @@ import { Group, INPUT, Row, StatusLine, TextLink, useNow, type Status } from "./
 const HELP_URL = "https://git.cafe/michael/spark-rs#your-phone";
 
 /** The user's server, as the connection to it stands. */
-function useServer() {
+export function useServer() {
   const [server, setServer] = useState<ServerView | null>(null);
   useEffect(() => {
     const load = () => void getServer().then(setServer);
@@ -59,7 +59,7 @@ function Connected({ server, onChange }: { server: ServerView; onChange: (server
       <Group
         title="Connection"
         hint={HINTS.server.shared}
-        note="Snoozes, Set Aside, Priority, muted conversations, reminders, accepted and blocked senders, templates and signatures are the same on both. Rules, labels, emails waiting to be sent and AI settings stay on each."
+        note="Snoozes, Set Aside, Priority, muted conversations, reminders, accepted and blocked senders, templates and signatures are the same on both. The apps in Connections are the server's, so both have them. Rules, labels, emails waiting to be sent and AI settings stay on each."
       >
         <Row
           label={server.address!}

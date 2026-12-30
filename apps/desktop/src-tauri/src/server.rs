@@ -90,6 +90,17 @@ impl Server {
         Ok(saved.and_then(|json| serde_json::from_str(&json).ok()))
     }
 
+    /// The server this computer is paired with, if any.
+    pub fn link(&self) -> Result<Option<Link>, String> {
+        let saved = self.saved()?;
+        Ok(saved.map(|saved| Link::new(saved.address, saved.credential)))
+    }
+
+    /// Whether it last answered: asking a server that doesn't takes a while.
+    pub fn answers(&self) -> bool {
+        matches!(self.view().is, Is::Connecting | Is::Connected)
+    }
+
     fn view(&self) -> ServerView {
         self.view.lock().unwrap().clone()
     }

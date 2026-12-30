@@ -95,6 +95,7 @@ import {
 } from "./ai";
 import {
   cancelSend,
+  connectedApps,
   createFolder,
   decideSenders,
   deleteFolder,
@@ -116,6 +117,7 @@ import {
   onAgentSending,
   onFoldersChanged,
   onMailboxChanged,
+  onServerChanged,
   onSharedChanged,
   onOpenCalendar,
   onOpenMessage,
@@ -620,6 +622,17 @@ const placeOf = (v: ListView) => JSON.stringify([v.folder, v.account, v.sub, v.s
 
 /** Failures stay up longer than undo toasts. */
 const ERROR_TOAST_MS = 10_000;
+/** The names of the other apps the assistant can use, read again as the server's connection changes and Settings closes. */
+function useConnectedApps(settingsOpen: boolean): string[] {
+  const [apps, setApps] = useState<string[]>([]);
+  useEffect(() => {
+    if (settingsOpen || THREAD_WINDOW !== null) return;
+    const load = () => void connectedApps().then(setApps, () => {});
+    return onServerChanged(load, load);
+  }, [settingsOpen]);
+  return apps;
+}
+
 /** How many lists a batch Unsubscribe asks at once: each asks the mail server for its email's headers first. */
 const UNSUBSCRIBE_AT_ONCE = 3;
 /** The composer saves its draft after this long without typing. */
@@ -791,6 +804,7 @@ export default function App() {
   /** The session as last changed, for listeners and timers that outlive a render. */
   const homeRef = useRef(homeSession);
   const lastSettingsPage = useRef<SettingsPage>("accounts");
+  const apps = useConnectedApps(settingsPage !== null);
   const [theme, setTheme] = useState<ThemePref>(loadTheme);
   /** Settings → Appearance → Minimize old emails. */
   const [minimize, setMinimize] = useState(loadMinimize);
@@ -5755,7 +5769,7 @@ export default function App() {
             </section>
           )}
           {!assistantOpen && !draft && !homeShown && !calendarOpen && !pickedRows.length && windowWidth >= ASSISTANT_MIN_WIDTH && (
-            <AssistantPill small={!twoColumns || openMessage !== null} suggestions={assistantSuggestions(openMessage)} onAsk={(q) => openAssistant(q)} />
+            <AssistantPill small={!twoColumns || openMessage !== null} suggestions={assistantSuggestions(openMessage, apps)} onAsk={(q) => openAssistant(q)} />
           )}
           <AssistantPanel
             open={assistantOpen}
@@ -5764,7 +5778,7 @@ export default function App() {
             screen={{ openEmail: openMessage?.id }}
             withFiles={conversation.filter((m) => m.attachment).map((m) => m.id)}
             name={(accounts.find((a) => !a.demo)?.name ?? accounts[0]?.name ?? "").split(/\s+/)[0]}
-            suggestions={assistantSuggestions(openMessage)}
+            suggestions={assistantSuggestions(openMessage, apps)}
             onClose={() => setAssistantOpen(false)}
             onOpenEmail={openAssistantEmail}
             onOpenFile={openFile}

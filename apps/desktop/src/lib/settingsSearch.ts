@@ -27,6 +27,7 @@ export const PAGE_KEYWORDS: Record<SettingsPage, string> = {
   signatures: "sign off footer",
   templates: "canned saved replies snippets",
   ai: "artificial intelligence assistant summary +ai",
+  connections: "apps integrations mcp erp crm assistant",
   automation: "ai automatic",
   rules: "filters automatic sort",
   labels: "tags categories",
@@ -83,6 +84,21 @@ export const SETTINGS: SettingEntry[] = [
   { page: "ai", group: "Connection", label: "Effort", keywords: "thinking reasoning speed cost", when: "With Anthropic" },
   { page: "ai", label: "Test connection", keywords: "check try" },
   { page: "ai", label: "Privacy", keywords: "data sent what is shared" },
+
+  {
+    page: "connections",
+    label: "Connect an app",
+    keywords: "integration mcp server erp crm fulcrum hubspot jira notion sign in api key",
+    when: "With your server connected",
+    or: "Your server",
+  },
+  {
+    page: "connections",
+    label: "Your apps",
+    keywords: "disconnect remove rename tools permissions rules allow ask approve sign in again",
+    when: "With an app connected",
+    or: "Your server",
+  },
 
   { page: "automation", label: "Auto-Labels", keywords: "automatic labeling sort categories" },
   {
